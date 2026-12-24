@@ -8,6 +8,10 @@ final class GPU {
     private var libraries: [String: MTLLibrary] = [:]
     private var scratch: [String: MTLBuffer] = [:]
     private(set) var timings: [(stage: String, seconds: Double)] = []
+    /// While true, stages collect in one command buffer until `commit`, instead of each running on its own.
+    var isDeferred = false
+    private var open: MTLCommandBuffer?
+    private var submitted: [MTLCommandBuffer] = []
 
     init(device: MTLDevice) throws {
         guard device.supportsFamily(.apple7) else {
@@ -33,13 +37,20 @@ final class GPU {
         guard let url = Bundle.module.url(forResource: file, withExtension: "metal", subdirectory: "Shaders") else {
             throw KataError.gpu("missing shader \(file).metal")
         }
-        return try device.makeLibrary(source: String(contentsOf: url, encoding: .utf8), options: nil)
+        var source = try String(contentsOf: url, encoding: .utf8)
+        if file != "Primitives" {
+            let common = url.deletingLastPathComponent().appending(path: "Common.metal")
+            source = try String(contentsOf: common, encoding: .utf8) + "\n#line 1\n" + source
+        }
+        return try device.makeLibrary(source: source, options: nil)
     }
 
     /// A shared-memory buffer of at least `length` bytes. A name's contents last until it is requested larger.
     func buffer(_ name: String, length: Int) throws -> MTLBuffer {
         if let existing = scratch[name], existing.length >= length { return existing }
-        guard let new = device.makeBuffer(length: max(length, 16), options: .storageModeShared) else {
+        // Training grows some buffers a little at a time, so leave room when replacing one.
+        let room = scratch[name] == nil ? length : length + length / 2
+        guard let new = device.makeBuffer(length: max(room, 16), options: .storageModeShared) else {
             throw KataError.gpu("cannot allocate \(length) bytes for \(name)")
         }
         new.label = name
@@ -56,15 +67,41 @@ final class GPU {
 
     func resetTimings() { timings = [] }
 
-    /// Encodes one stage, waits for it, and records its GPU time.
+    /// Encodes one stage. Unless deferred, also waits for it and records its GPU time.
     func run(_ stage: String, _ encode: (MTLCommandBuffer) throws -> Void) throws {
-        guard let commands = queue.makeCommandBuffer() else { throw KataError.gpu("no command buffer") }
+        if isDeferred {
+            let commands = try open ?? makeCommands()
+            open = commands
+            return try encode(commands)
+        }
+        let commands = try makeCommands()
         commands.label = stage
         try encode(commands)
         commands.commit()
+        try wait(for: commands, stage)
+        timings.append((stage, commands.gpuEndTime - commands.gpuStartTime))
+    }
+
+    /// Submits deferred stages. After `wait: true`, the CPU can read everything encoded so far.
+    func commit(wait: Bool) throws {
+        if let open {
+            open.commit()
+            submitted.append(open)
+            self.open = nil
+        }
+        guard wait else { return }
+        defer { submitted = [] }
+        for commands in submitted { try self.wait(for: commands, "deferred stages") }
+    }
+
+    private func makeCommands() throws -> MTLCommandBuffer {
+        guard let commands = queue.makeCommandBuffer() else { throw KataError.gpu("no command buffer") }
+        return commands
+    }
+
+    private func wait(for commands: MTLCommandBuffer, _ stage: String) throws {
         commands.waitUntilCompleted()
         if let error = commands.error { throw KataError.gpu("\(stage): \(error.localizedDescription)") }
-        timings.append((stage, commands.gpuEndTime - commands.gpuStartTime))
     }
 }
 
@@ -82,18 +119,24 @@ extension MTLCommandBuffer {
         try body(encoder)
     }
 
-    func clear(_ buffer: MTLBuffer, length: Int) throws {
+    func copy(_ source: MTLBuffer, to target: MTLBuffer, at offset: Int = 0, length: Int) throws {
+        guard let encoder = makeBlitCommandEncoder() else { throw KataError.gpu("no blit encoder") }
+        encoder.copy(from: source, sourceOffset: 0, to: target, destinationOffset: offset, size: length)
+        encoder.endEncoding()
+    }
+
+    func clear(_ buffer: MTLBuffer, offset: Int = 0, length: Int) throws {
         guard length > 0 else { return }
         guard let encoder = makeBlitCommandEncoder() else { throw KataError.gpu("no blit encoder") }
-        encoder.fill(buffer: buffer, range: 0..<length, value: 0)
+        encoder.fill(buffer: buffer, range: offset..<offset + length, value: 0)
         encoder.endEncoding()
     }
 }
 
 extension MTLComputeCommandEncoder {
-    func set(_ pipeline: MTLComputePipelineState, _ buffers: [Int: MTLBuffer]) {
+    func set(_ pipeline: MTLComputePipelineState, _ buffers: [Int: MTLBuffer], offsets: [Int: Int] = [:]) {
         setComputePipelineState(pipeline)
-        for (index, buffer) in buffers { setBuffer(buffer, offset: 0, index: index) }
+        for (index, buffer) in buffers { setBuffer(buffer, offset: offsets[index] ?? 0, index: index) }
     }
 
     func setValue(_ value: Int, index: Int) {

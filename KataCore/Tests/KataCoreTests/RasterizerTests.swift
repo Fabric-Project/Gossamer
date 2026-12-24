@@ -23,6 +23,12 @@ import KataCore
         }
     }
 
+    /// Colors that vary with direction, up to degree 3.
+    static func rest(count: Int, seed: UInt64 = 21) -> [Float] {
+        var rng = SeededGenerator(state: seed)
+        return (0..<count * 45).map { _ in .random(in: -0.3...0.3, using: &rng) }
+    }
+
     /// Cutoffs off, so the GPU computes the same function as the reference.
     static let exact: RenderSettings = {
         var settings = RenderSettings()
@@ -34,7 +40,11 @@ import KataCore
 
     static let reference = ReferenceRenderer(camera: camera, background: [0.2, 0.4, 0.6])
 
-    static func doubles(_ splats: [Splat]) -> [Double] { splats.flatMap(\.floats).map(Double.init) }
+    static func doubles(_ splats: [Splat], rest: [Float] = []) -> [Double] {
+        splats.enumerated().flatMap { i, splat in
+            (splat.floats + (rest.isEmpty ? [Float](repeating: 0, count: 45) : Array(rest[i * 45..<(i + 1) * 45]))).map(Double.init)
+        }
+    }
 
     static func worstError(_ image: [SIMD4<Float>], _ expected: [SIMD3<Double>]) -> Double {
         guard image.count == expected.count else { return .infinity }
@@ -45,9 +55,9 @@ import KataCore
     }
 
     @Test func imageMatchesReference() throws {
-        let splats = Self.scene()
-        let image = try rasterizer.render(splats, camera: Self.camera, settings: Self.exact)
-        #expect(Self.worstError(image, Self.reference.render(Self.doubles(splats))) < 2e-5)
+        let splats = Self.scene(), rest = Self.rest(count: splats.count)
+        let image = try rasterizer.render(splats, rest: rest, camera: Self.camera, settings: Self.exact)
+        #expect(Self.worstError(image, Self.reference.render(Self.doubles(splats, rest: rest))) < 2e-5)
     }
 
     @Test func defaultCutoffsStayCloseToReference() throws {
@@ -66,19 +76,18 @@ import KataCore
         #expect(image.allSatisfy { $0 == SIMD4(0.2, 0.4, 0.6, 1) })
     }
 
-    @Test(arguments: Accumulation.allCases)
-    func gradientsMatchFiniteDifferences(accumulation: Accumulation) throws {
-        let splats = Self.scene()
+    @Test func gradientsMatchFiniteDifferences() throws {
+        let splats = Self.scene(), rest = Self.rest(count: splats.count)
         let target = Self.reference.render(Self.doubles(Self.scene(seed: 99)))
-        let expected = Self.reference.numericalGradient(Self.doubles(splats), target: target)
-        let actual = try rasterizer.gradients(splats, camera: Self.camera, settings: Self.exact,
-                                              accumulation: accumulation) { image in
+        let expected = Self.reference.numericalGradient(Self.doubles(splats, rest: rest), target: target)
+        let actual = try rasterizer.gradients(splats, rest: rest, camera: Self.camera, settings: Self.exact) { image in
             zip(image, target).map { SIMD4($0.x - Float($1.x), $0.y - Float($1.y), $0.z - Float($1.z), 0) }
         }
         try #require(actual.count == expected.count)
-        let groups = ["position": 0..<3, "logScale": 3..<6, "rotation": 6..<10, "opacity": 10..<11, "dc": 11..<14]
+        let groups = ["position": 0..<3, "logScale": 3..<6, "rotation": 6..<10, "opacity": 10..<11, "dc": 11..<14,
+                      "degree 1": 14..<23, "degree 2": 23..<38, "degree 3": 38..<59]
         for (name, range) in groups {
-            let indices = expected.indices.filter { range.contains($0 % Splat.floatCount) }
+            let indices = expected.indices.filter { range.contains($0 % ReferenceRenderer.width) }
             let largest = indices.map { abs(expected[$0]) }.max()!
             let worst = indices.map { abs(expected[$0] - Double(actual[$0])) }.max()!
             #expect(largest > 1e-3, "\(name) gradient is too small to test")
@@ -86,14 +95,22 @@ import KataCore
         }
     }
 
-    @Test func accumulationMethodsAgreeWithDefaultCutoffs() throws {
-        let splats = Self.scene(count: 2000)
-        let results = try Accumulation.allCases.map {
-            try rasterizer.gradients(splats, camera: Self.camera, settings: RenderSettings(), accumulation: $0) { $0 }
-        }
-        try #require(results[0].count == splats.count * Splat.floatCount && results[1].count == results[0].count)
-        let largest = results[0].map(abs).max()!
-        #expect(largest > 0)
-        #expect(zip(results[0], results[1]).allSatisfy { abs($0 - $1) <= 1e-4 * largest })
+    /// A long diagonal splat touches few of the tiles in its bounding box.
+    @Test func onlyTilesTouchedByTheEllipseAreListed() throws {
+        let camera = Camera(focal: [200, 200], center: [128, 128], width: 256, height: 256)
+        let q = Float(sin(Double.pi / 8)), w = Float(cos(Double.pi / 8)) // 45 degrees about the view axis
+        let splat = Splat(position: [0, 0, 2], logScale: [log(0.3), log(0.004), log(0.004)], rotation: [w, 0, 0, q],
+                          opacityLogit: 4, dc: [1, 1, 1])
+        var settings = RenderSettings()
+        settings.minAlpha = 1 / 256
+        let image = try rasterizer.render([splat], camera: camera, settings: settings)
+        let lit = Set(image.indices.filter { image[$0].w < 1 }.map { $0 / 256 / 8 * 16 + $0 % 256 / 16 })
+        #expect(lit.count > 20)
+        #expect(rasterizer.pairCount >= lit.count && rasterizer.pairCount < lit.count * 2)
+        #expect(rasterizer.pairCount < 16 * 32 / 4)
+
+        settings.coverage = 0.25 // InstantGS's compact boxes: half the radius
+        _ = try rasterizer.render([splat], camera: camera, settings: settings)
+        #expect(rasterizer.pairCount < lit.count * 2 / 3)
     }
 }

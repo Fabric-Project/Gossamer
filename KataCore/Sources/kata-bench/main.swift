@@ -1,4 +1,4 @@
-// Times one view's forward and backward pass on synthetic scenes, for both ways of accumulating gradients.
+// Times one view's forward and backward pass on synthetic scenes.
 // Run with: swift run -c release kata-bench
 import Foundation
 import KataCore
@@ -38,27 +38,17 @@ let rasterizer = try Rasterizer(device: device)
 print("\(device.name), \(camera.width)x\(camera.height), median GPU milliseconds of 5 runs")
 for (name, count, pixels) in [("small splats", 1_500_000, Float(0.8)), ("medium splats", 1_500_000, 2), ("large splats", 700_000, 5)] {
     let splats = scene(count: count, pixels: pixels)
-    var samples: [Accumulation: [String: [Double]]] = [:]
+    var samples: [String: [Double]] = [:]
     var order: [String] = []
     for run in 0..<6 {
-        for accumulation in Accumulation.allCases {
-            _ = try rasterizer.gradients(splats, camera: camera, settings: RenderSettings(), accumulation: accumulation) { image in
-                image.map { SIMD4($0.x - 0.5, $0.y - 0.5, $0.z - 0.5, 0) }
-            }
-            if run == 0 { continue } // Warm-up: allocations and shader loading.
-            order = rasterizer.timings.map(\.stage)
-            for (stage, seconds) in rasterizer.timings { samples[accumulation, default: [:]][stage, default: []].append(seconds * 1000) }
+        _ = try rasterizer.gradients(splats, camera: camera, settings: RenderSettings()) { image in
+            image.map { SIMD4($0.x - 0.5, $0.y - 0.5, $0.z - 0.5, 0) }
         }
+        if run == 0 { continue } // Warm-up: allocations and shader loading.
+        order = rasterizer.timings.map(\.stage)
+        for (stage, seconds) in rasterizer.timings { samples[stage, default: []].append(seconds * 1000) }
     }
-    let pairs = Double(rasterizer.pairCount)
-    print("\n\(name): \(count) splats, \(rasterizer.pairCount) pairs (\(String(format: "%.1f", pairs / Double(count))) per splat)")
-    print("stage".padding(toLength: 18, withPad: " ", startingAt: 0) + "    atomic   records")
-    var totals = [0.0, 0.0]
-    for stage in order {
-        let times = [Accumulation.atomic, .records].map { median(samples[$0]![stage]!) }
-        totals[0] += times[0]
-        totals[1] += times[1]
-        print(stage.padding(toLength: 18, withPad: " ", startingAt: 0) + String(format: "%10.2f%10.2f", times[0], times[1]))
-    }
-    print("total".padding(toLength: 18, withPad: " ", startingAt: 0) + String(format: "%10.2f%10.2f", totals[0], totals[1]))
+    print("\n\(name): \(count) splats, \(rasterizer.pairCount) pairs")
+    for stage in order { print(stage.padding(toLength: 18, withPad: " ", startingAt: 0) + String(format: "%10.2f", median(samples[stage]!))) }
+    print("total".padding(toLength: 18, withPad: " ", startingAt: 0) + String(format: "%10.2f", order.reduce(0) { $0 + median(samples[$1]!) }))
 }

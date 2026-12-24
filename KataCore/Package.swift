@@ -9,6 +9,7 @@ let package = Package(
         // Shaders ship as source and compile at launch, because `swift build` does not compile .metal files.
         .target(name: "KataCore", resources: [.copy("Shaders")]),
         .executableTarget(name: "kata-bench", dependencies: ["KataCore"]),
+        .executableTarget(name: "kata-train", dependencies: ["KataCore"]),
         .testTarget(name: "KataCoreTests", dependencies: ["KataCore"]),
     ]
 )

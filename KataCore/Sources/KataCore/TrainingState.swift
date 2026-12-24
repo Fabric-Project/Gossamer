@@ -1,0 +1,116 @@
+import Dispatch
+import Foundation
+import Metal
+import simd
+
+/// Matches `DensityStatistics` in Optimizer.metal.
+struct DensityStatistics {
+    var gradientSum: Float = 0, absoluteGradientSum: Float = 0
+    var views: UInt32 = 0, everVisible: UInt32 = 0
+    var momentStart: Int32 = 0
+}
+
+/// Splats plus everything training remembers about them.
+final class TrainingState {
+    /// A new splat made from an existing one, whose harmonics it copies.
+    struct Child {
+        var parent: Int32
+        var splat: Splat
+    }
+
+    static let momentCount = 14, squareCount = 12, restSquareCount = 15
+
+    let model: SplatModel
+    private(set) var moments, squares, restMoments, restSquares, statistics, detail, probes: MTLBuffer
+    /// Last step at which all moments were reset.
+    var momentsZeroedStep = 0
+
+    private let device: MTLDevice
+    private var spares: [Int: MTLBuffer] = [:]
+
+    init(device: MTLDevice, geometry: [Float], rest: [Float]?, step: Int) throws {
+        self.device = device
+        model = try SplatModel(device: device, geometry: geometry, rest: rest)
+        let n = model.count
+        func zeros(_ bytes: Int) throws -> MTLBuffer {
+            guard let buffer = device.makeBuffer(length: max(n * bytes, 4), options: .storageModeShared) else {
+                throw KataError.gpu("cannot allocate \(n) splats")
+            }
+            return buffer // New shared buffers are zero-filled.
+        }
+        moments = try zeros(Self.momentCount * 4)
+        squares = try zeros(Self.squareCount * 4)
+        restMoments = try zeros(SplatModel.restCount * 4)
+        restSquares = try zeros(Self.restSquareCount * 4)
+        statistics = try zeros(MemoryLayout<DensityStatistics>.stride)
+        detail = try zeros(MemoryLayout<DetailStatistics>.stride)
+        probes = try zeros(MemoryLayout<DetailProbe>.stride * Detail.cellCount)
+        for i in 0..<n { densityRecords[i].momentStart = Int32(step) }
+    }
+
+    var splats: UnsafeMutablePointer<Float> { model.geometry.contents().assumingMemoryBound(to: Float.self) }
+    var densityRecords: UnsafeMutablePointer<DensityStatistics> { statistics.contents().assumingMemoryBound(to: DensityStatistics.self) }
+    var detailRecords: UnsafeMutablePointer<DetailStatistics> { detail.contents().assumingMemoryBound(to: DetailStatistics.self) }
+    var probeRecords: UnsafeMutablePointer<DetailProbe> { probes.contents().assumingMemoryBound(to: DetailProbe.self) }
+
+    /// Replaces the splats by `survivors`, which keep all their data, and `children`, which start without any history.
+    /// The result is in Morton order. The GPU must be idle.
+    func rebuild(survivors: [Int32], children: [Child], step: Int) throws {
+        let old = splats
+        let positions = survivors.map { i in SIMD3(old[Int(i) * 14], old[Int(i) * 14 + 1], old[Int(i) * 14 + 2]) } + children.map(\.splat.position)
+        let order = mortonOrder(positions).map(Int32.init)
+
+        func gather(_ buffer: inout MTLBuffer, _ id: Int, stride: Int, child: @Sendable (UnsafeMutableRawPointer, Child, UnsafeRawPointer) -> Void) throws {
+            let length = max(order.count * stride, 4)
+            var target = spares[id]
+            if target == nil || target!.length < length { target = device.makeBuffer(length: length + length / 3, options: .storageModeShared) }
+            guard let target else { throw KataError.gpu("cannot allocate \(order.count) splats") }
+            nonisolated(unsafe) let (from, to) = (UnsafeRawPointer(buffer.contents()), target.contents())
+            concurrentChunks(order.count) { range in
+                for i in range {
+                    let source = Int(order[i]), output = to + i * stride
+                    if source < survivors.count {
+                        output.copyMemory(from: from + Int(survivors[source]) * stride, byteCount: stride)
+                    } else {
+                        child(output, children[source - survivors.count], from)
+                    }
+                }
+            }
+            spares[id] = buffer
+            buffer = target
+        }
+        try gather(&model.geometry, 0, stride: 56) { output, child, _ in child.splat.write(to: output.assumingMemoryBound(to: Float.self)) }
+        try gather(&model.rest, 1, stride: SplatModel.restCount * 4) { $0.copyMemory(from: $2 + Int($1.parent) * SplatModel.restCount * 4, byteCount: SplatModel.restCount * 4) }
+        func gatherHistory(_ buffer: inout MTLBuffer, _ id: Int, stride: Int) throws {
+            try gather(&buffer, id, stride: stride) { output, _, _ in memset(output, 0, stride) }
+        }
+        try gatherHistory(&moments, 2, stride: Self.momentCount * 4)
+        try gatherHistory(&squares, 3, stride: Self.squareCount * 4)
+        try gatherHistory(&restMoments, 4, stride: SplatModel.restCount * 4)
+        try gatherHistory(&restSquares, 5, stride: Self.restSquareCount * 4)
+        try gather(&statistics, 6, stride: MemoryLayout<DensityStatistics>.stride) { output, _, _ in
+            output.storeBytes(of: DensityStatistics(momentStart: Int32(step)), as: DensityStatistics.self)
+        }
+        try gatherHistory(&detail, 7, stride: MemoryLayout<DetailStatistics>.stride)
+        try gatherHistory(&probes, 8, stride: MemoryLayout<DetailProbe>.stride * Detail.cellCount)
+        model.count = order.count
+    }
+
+    func zeroMoments(step: Int) {
+        momentsZeroedStep = step
+        for (buffer, floats) in [(moments, Self.momentCount), (squares, Self.squareCount), (restMoments, SplatModel.restCount), (restSquares, Self.restSquareCount)] {
+            memset(buffer.contents(), 0, model.count * floats * 4)
+        }
+    }
+
+    func zeroStatistics() {
+        memset(statistics.contents(), 0, model.count * MemoryLayout<DensityStatistics>.stride)
+        memset(detail.contents(), 0, model.count * MemoryLayout<DetailStatistics>.stride)
+        memset(probes.contents(), 0, model.count * MemoryLayout<DetailProbe>.stride * Detail.cellCount)
+    }
+}
+
+/// Runs `body` on all cores over consecutive ranges covering `0..<count`.
+func concurrentChunks(_ count: Int, size: Int = 8192, _ body: @Sendable (Range<Int>) -> Void) {
+    DispatchQueue.concurrentPerform(iterations: (count + size - 1) / size) { body($0 * size..<min(($0 + 1) * size, count)) }
+}

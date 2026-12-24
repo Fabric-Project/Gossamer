@@ -1,8 +1,14 @@
+import Metal
 import simd
 
 /// One trainable Gaussian. The GPU reads and writes the same 14 tightly packed floats, in this order.
 public struct Splat: Equatable, Sendable {
     public static let floatCount = 14
+
+    init(floats f: [Float]) {
+        self.init(position: [f[0], f[1], f[2]], logScale: [f[3], f[4], f[5]], rotation: [f[6], f[7], f[8], f[9]],
+                  opacityLogit: f[10], dc: [f[11], f[12], f[13]])
+    }
 
     public var position: SIMD3<Float>
     public var logScale: SIMD3<Float>
@@ -21,9 +27,43 @@ public struct Splat: Equatable, Sendable {
         self.dc = dc
     }
 
+    init(at p: UnsafePointer<Float>) {
+        self.init(position: [p[0], p[1], p[2]], logScale: [p[3], p[4], p[5]], rotation: [p[6], p[7], p[8], p[9]],
+                  opacityLogit: p[10], dc: [p[11], p[12], p[13]])
+    }
+
+    func write(to p: UnsafeMutablePointer<Float>) {
+        for k in 0..<3 { (p[k], p[3 + k], p[11 + k]) = (position[k], logScale[k], dc[k]) }
+        for k in 0..<4 { p[6 + k] = rotation[k] }
+        p[10] = opacityLogit
+    }
+
+    /// Unit vectors of the splat's own axes, as columns.
+    var axes: simd_float3x3 { simd_float3x3(simd_quatf(ix: rotation.y, iy: rotation.z, iz: rotation.w, r: rotation.x).normalized) }
+
     public var floats: [Float] {
         [position.x, position.y, position.z, logScale.x, logScale.y, logScale.z,
          rotation.x, rotation.y, rotation.z, rotation.w, opacityLogit, dc.x, dc.y, dc.z]
+    }
+}
+
+/// Every splat of a scene, in GPU buffers.
+final class SplatModel {
+    /// Degree 1 to 3 spherical harmonics: 15 coefficients of RGB.
+    static let restCount = 45
+
+    var geometry, rest: MTLBuffer
+    var count: Int
+
+    init(device: MTLDevice, geometry: [Float], rest: [Float]?) throws {
+        count = geometry.count / Splat.floatCount
+        precondition(rest == nil || rest!.count == count * Self.restCount)
+        guard let g = device.makeBuffer(length: max(geometry.count * 4, 4), options: .storageModeShared),
+              let r = device.makeBuffer(length: max(count * Self.restCount * 4, 4), options: .storageModeShared)
+        else { throw KataError.gpu("cannot allocate \(count) splats") }
+        geometry.withUnsafeBytes { if $0.count > 0 { g.contents().copyMemory(from: $0.baseAddress!, byteCount: $0.count) } }
+        rest?.withUnsafeBytes { if $0.count > 0 { r.contents().copyMemory(from: $0.baseAddress!, byteCount: $0.count) } }
+        (self.geometry, self.rest) = (g, r)
     }
 }
 
@@ -47,28 +87,34 @@ public struct Camera: Sendable {
         self.width = width
         self.height = height
     }
+
+    /// The same view at another image size.
+    public func resized(width: Int, height: Int) -> Camera {
+        let scale = SIMD2(Float(width) / Float(self.width), Float(height) / Float(self.height))
+        return Camera(rotation: rotation, translation: translation, focal: focal * scale, center: center * scale, width: width, height: height)
+    }
+
+    /// Camera center in world space.
+    public var position: SIMD3<Float> {
+        -(rotation.0 * translation.x + rotation.1 * translation.y + rotation.2 * translation.z)
+    }
 }
 
 public struct RenderSettings: Sendable {
     public var background: SIMD3<Float> = .zero
     /// Contributions below this alpha are dropped, which also bounds each splat's footprint.
-    public var minAlpha: Float = 1 / 255
+    public var minAlpha: Float = 1 / 256
     /// A pixel stops blending once its transmittance reaches this.
-    public var stopTransmittance: Float = 1 / 255
+    public var stopTransmittance: Float = 1 / 8192
+    /// Scales the squared radius of the ellipse that decides which tiles a splat is drawn in. Below 1, faint rims are
+    /// cut off at tile edges in exchange for speed. Render with the value used in training.
+    public var coverage: Float = 1
 
     public init() {}
 }
 
-/// How per-tile gradients are summed into per-splat gradients.
-public enum Accumulation: String, CaseIterable, Sendable {
-    /// Every (tile, splat) pair adds to the splat's record with float atomics.
-    case atomic
-    /// Every pair writes its own record. Records of one splat are contiguous, so one pass sums them.
-    case records
-}
-
 public enum KataError: Error {
-    case notImplemented
     case unsupportedDevice(String)
     case gpu(String)
+    case scene(String)
 }

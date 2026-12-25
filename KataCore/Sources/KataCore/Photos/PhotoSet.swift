@@ -52,9 +52,21 @@ public final class PhotoSet {
     private func decode(_ photos: [Int]) throws -> [DecodedPhoto] {
         let missing = photos.filter { kept[$0] == nil }, infos = infos
         nonisolated(unsafe) let device = processor.gpu.device
-        let new = Dictionary(uniqueKeysWithValues: zip(missing, try concurrentMap(missing.count) { k in
-            try autoreleasepool { try DecodedPhoto(infos[missing[k]], device: device) }
+        let files = missing.filter { infos[$0].time == nil }
+        var new = Dictionary(uniqueKeysWithValues: zip(files, try concurrentMap(files.count) { k in
+            try autoreleasepool { try DecodedPhoto(infos[files[k]], device: device) }
         }))
+        // Neighboring frames of a movie are quicker to read together.
+        var runs: [[Int]] = []
+        for i in missing where infos[i].time != nil {
+            if let last = runs.last, last.count < 4, infos[last[0]].url == infos[i].url { runs[runs.count - 1].append(i) } else { runs.append([i]) }
+        }
+        let groups = runs
+        for (group, photos) in zip(groups, try concurrentMap(groups.count, { k in
+            try autoreleasepool {
+                try zip(groups[k], Movie.frames(infos[groups[k][0]].url, groups[k].map { infos[$0].time! })).map { try DecodedPhoto($1, infos[$0], device: device) }
+            }
+        })) { for (i, photo) in zip(group, photos) { new[i] = photo } }
         let result = photos.map { kept[$0] ?? new[$0]! }
         for (i, photo) in new where used + photo.pixels.length <= room {
             kept[i] = photo

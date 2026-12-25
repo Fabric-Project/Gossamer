@@ -9,12 +9,19 @@ about 100 seconds on an M1 Max.
 
 ## The app
 
-1. Drop a folder of photos, or open several. JPEG, HEIC and everything else macOS reads works, in any mix of sizes and lenses.
+1. Drop a folder of photos, or a movie, or open several. JPEG, HEIC and everything else macOS reads works, in any mix of sizes
+   and lenses.
 2. Pick a training size: Fast (1000 pixels), Balanced (1600) or Full.
 3. Make Splat. It finds the cameras, places the photos and trains, with the time left. The splat can be turned while it trains.
 4. Export a .ply.
 
-Use 50 or more photos that overlap a lot. Photos that share too little with the others are left out, and the app says so.
+Use 50 or more photos that overlap a lot. Photos that share too little with the others are left out. The Photos view
+shows which, and why.
+
+Of a movie, Kata takes 60 to 250 sharp frames, evenly spaced along the camera's way rather than in time, so pauses add
+nothing. In a folder with photos, movies are ignored, because every Live Photo comes with one.
+
+White balance and exposure are not evened out between photos.
 
 ## Quality
 
@@ -121,14 +128,14 @@ cd KataCore && swift test
 The camera tests take far more than 10 minutes in this unoptimized build, and about a minute optimized:
 
 ```bash
-cd KataCore && swift test -c release -Xswiftc -enable-testing --filter "Refine|Placement|Photo|SplatJob|VGGT"
+cd KataCore && swift test -c release -Xswiftc -enable-testing --filter "Refine|Placement|Photo|Movie|SplatJob|VGGT"
 ```
 
 The loss, detail and optimizer tests crash when optimized, for a reason not found yet; they pass unoptimized. This runs
 everything but the camera tests, in seconds:
 
 ```bash
-cd KataCore && swift test --skip "Refine|Placement|Photo|SplatJob|VGGT"
+cd KataCore && swift test --skip "Refine|Placement|Photo|Movie|SplatJob|VGGT"
 ```
 
 Tests that need the benchmark scenes look in `../../Data`, or in `KATA_DATA`, and are skipped without them.

@@ -8,12 +8,20 @@ import Synchronization
 final class SplatEngine: @unchecked Sendable {
     enum Event: Sendable {
         case progress(SplatProgress)
-        /// Cameras are known, except for these photos.
-        case placed(unplaced: [Int])
+        case placed(Placement)
         case training(splats: Int)
         case finished(splats: Int)
         case failed(String)
         case stopped
+    }
+
+    /// How well the photos fit together.
+    struct Placement: Sendable {
+        var leftOut: [LeftOut]
+        /// Median distance in pixels between a detail and where its point appears.
+        var error: Float
+        /// The farthest a pixel moved to correct the lens, as a share of the photo's width.
+        var correction: Float
     }
 
     private struct Stopped: Error {}
@@ -59,7 +67,7 @@ final class SplatEngine: @unchecked Sendable {
         do { // Gives back the memory of the network before training
             let job = try SplatJob(device: device, photos: photos, model: model, settings: settings)
             let found = try job.findCameras(tell)
-            report(.placed(unplaced: found.unplaced))
+            report(.placed(Placement(leftOut: found.leftOut, error: found.medianError, correction: found.largestCorrection)))
             trainer = try job.makeTrainer(found).trainer
             viewport.look(from: Orbit(found)) { [weak self] in self?.redraw() }
             var drawn = Date.distantPast

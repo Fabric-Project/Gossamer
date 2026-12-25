@@ -26,10 +26,17 @@ enum TrainingSize: String, CaseIterable, Identifiable {
     private(set) var photos: [PhotoInfo] = []
     private(set) var unreadable: [String] = []
     private(set) var isReading = false
+    /// Share of the movies looked through so far.
+    private(set) var readProgress = 0.0
     var size = TrainingSize.balanced
     private(set) var progress: SplatProgress?
     private(set) var splatCount = 0
-    private(set) var leftOut: [String] = []
+    /// Known once the photos are placed.
+    private(set) var placement: SplatEngine.Placement?
+    /// Seconds the finished splat took.
+    private(set) var duration = 0.0
+    /// Shows the photos in place of the splat.
+    var showsPhotos = false
     /// True once there is something to look at.
     private(set) var hasPreview = false
     private(set) var isSaved = false
@@ -38,10 +45,18 @@ enum TrainingSize: String, CaseIterable, Identifiable {
 
     let viewport = Viewport()
     @ObservationIgnored private var engine: SplatEngine?
+    @ObservationIgnored private var reading: Task<Void, Never>?
+    @ObservationIgnored private var began = Date()
 
     var isWorking: Bool { if case .working = phase { true } else { false } }
     var isFinished: Bool { if case .finished = phase { true } else { false } }
     var wouldLoseWork: Bool { isWorking || isFinished && !isSaved }
+
+    /// What to call the pictures: "photos", or "frames" if all come from movies.
+    func count(_ n: Int) -> String {
+        let noun = !photos.isEmpty && photos.allSatisfy { $0.time != nil } ? "frame" : "photo"
+        return "\(n.formatted()) \(noun)\(n == 1 ? "" : "s")"
+    }
 
     var settings: SplatSettings {
         var settings = SplatSettings()
@@ -61,8 +76,8 @@ enum TrainingSize: String, CaseIterable, Identifiable {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = true
-        panel.allowedContentTypes = [.image, .folder]
-        panel.message = "Choose photos, or a folder of photos."
+        panel.allowedContentTypes = [.image, .movie, .folder]
+        panel.message = "Choose photos, a folder of photos, or a movie."
         if panel.runModal() == .OK { add(panel.urls) }
     }
 
@@ -73,14 +88,24 @@ enum TrainingSize: String, CaseIterable, Identifiable {
             if wouldLoseWork && !confirmLosingWork(action: "Start Over") { return }
             reset()
         }
-        isReading = true
-        let known = photos.map(\.url)
-        Task {
-            let found = await Task.detached { PhotoInfo.collect(known + urls) }.value
-            (photos, isReading) = (found.photos, false)
+        (isReading, readProgress) = (true, 0)
+        let known = photos
+        reading = Task {
+            let work = Task.detached {
+                try PhotoInfo.collect(urls, adding: known) { share in
+                    try Task.checkCancellation()
+                    Task { @MainActor in if self.isReading { self.readProgress = share } }
+                }
+            }
+            let found = await withTaskCancellationHandler { try? await work.value } onCancel: { work.cancel() }
+            isReading = false
+            guard let found, !Task.isCancelled else { return }
+            photos = found.photos
             unreadable = Array(Set(unreadable + found.unreadable)).sorted()
         }
     }
+
+    func stopReading() { reading?.cancel() }
 
     func startOver() {
         if wouldLoseWork && !confirmLosingWork(action: "Start Over") { return }
@@ -91,27 +116,27 @@ enum TrainingSize: String, CaseIterable, Identifiable {
         engine?.stop()
         engine = nil
         viewport.clear()
-        (phase, photos, unreadable, progress, leftOut) = (.choosing, [], [], nil, [])
-        (hasPreview, isSaved, splatCount) = (false, false, 0)
+        (phase, photos, unreadable, progress, placement) = (.choosing, [], [], nil, nil)
+        (hasPreview, isSaved, splatCount, showsPhotos) = (false, false, 0, false)
     }
 
     // MARK: Making the splat
 
     func start() {
         guard photos.count >= 3, !isWorking else { return }
-        (phase, progress, leftOut, hasPreview, isSaved) = (.working, nil, [], false, false)
+        (phase, progress, placement, hasPreview, isSaved) = (.working, nil, nil, false, false)
+        (showsPhotos, began) = (false, Date())
         viewport.clear()
         let engine = SplatEngine(viewport: viewport)
         self.engine = engine
-        let names = photos.map(\.url.lastPathComponent)
         engine.start(photos, settings) { [weak self] event in
             Task { @MainActor in
                 guard let self, self.engine === engine else { return }
                 switch event {
                 case .progress(let progress): self.progress = progress
-                case .placed(let unplaced): self.leftOut = unplaced.map { names[$0] }
+                case .placed(let placement): self.placement = placement
                 case .training(let count): (self.splatCount, self.hasPreview) = (count, true)
-                case .finished(let count): (self.splatCount, self.phase) = (count, .finished)
+                case .finished(let count): (self.splatCount, self.phase, self.duration) = (count, .finished, Date().timeIntervalSince(self.began))
                 case .failed(let message): self.phase = .failed(message)
                 case .stopped: break
                 }
@@ -124,7 +149,7 @@ enum TrainingSize: String, CaseIterable, Identifiable {
         engine?.stop()
         engine = nil
         viewport.clear()
-        (phase, progress, hasPreview) = (.choosing, nil, false)
+        (phase, progress, hasPreview, placement) = (.choosing, nil, false, nil)
     }
 
     /// Back to the photos and settings.
@@ -137,8 +162,8 @@ enum TrainingSize: String, CaseIterable, Identifiable {
         guard isFinished, !isExporting, let engine else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [UTType(filenameExtension: "ply") ?? .data]
-        let folder = photos.first?.url.deletingLastPathComponent().lastPathComponent ?? "Splat"
-        panel.nameFieldStringValue = "\(folder).ply"
+        let first = photos.first, name = first?.time != nil ? first?.url.deletingPathExtension() : first?.url.deletingLastPathComponent()
+        panel.nameFieldStringValue = "\(name?.lastPathComponent ?? "Splat").ply"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         isExporting = true
         engine.export(to: url) { [weak self] error in

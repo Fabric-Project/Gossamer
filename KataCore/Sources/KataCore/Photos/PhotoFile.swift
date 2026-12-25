@@ -1,11 +1,12 @@
 import CoreGraphics
+import CoreMedia
 import Foundation
 import ImageIO
 import Metal
 import UniformTypeIdentifiers
 
-/// What a photo's header says.
-public struct PhotoInfo: Sendable {
+/// What a photo's header says. Frames of movies count as photos too.
+public struct PhotoInfo: Sendable, Identifiable {
     /// Photos with equal settings were taken with the same lens, zoom and crop, so one description of the lens fits them all.
     struct Lens: Hashable, Sendable {
         var width, height: Int
@@ -13,7 +14,10 @@ public struct PhotoInfo: Sendable {
         var focalLength, focalLength35: Double
     }
 
+    /// The photo, or the movie it is a frame of.
     public let url: URL
+    /// Where in the movie the frame is.
+    public let time: CMTime?
     /// Upright size in pixels.
     public let width, height: Int
     let lens: Lens
@@ -24,13 +28,35 @@ public struct PhotoInfo: Sendable {
               let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let w = info[kCGImagePropertyPixelWidth] as? Int, let h = info[kCGImagePropertyPixelHeight] as? Int, w > 0, h > 0
         else { throw KataError.scene("\(url.lastPathComponent) can't be read") }
-        self.url = url
+        (self.url, time) = (url, nil)
         orientation = (info[kCGImagePropertyOrientation] as? UInt32).flatMap(CGImagePropertyOrientation.init) ?? .up
         (width, height) = orientation.swapsAxes ? (h, w) : (w, h)
         let exif = info[kCGImagePropertyExifDictionary] as? [CFString: Any], tiff = info[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
         func number(_ key: CFString) -> Double { (exif?[key] as? NSNumber)?.doubleValue ?? 0 }
         lens = Lens(width: width, height: height, model: "\(tiff?[kCGImagePropertyTIFFModel] ?? "") \(exif?[kCGImagePropertyExifLensModel] ?? "")",
                     focalLength: number(kCGImagePropertyExifFocalLength), focalLength35: number(kCGImagePropertyExifFocalLenIn35mmFilm))
+    }
+
+    init(movie: URL, time: CMTime, width: Int, height: Int) {
+        (url, self.time, self.width, self.height, orientation) = (movie, time, width, height, .up)
+        lens = Lens(width: width, height: height, model: movie.path, focalLength: 0, focalLength35: 0)
+    }
+
+    public var id: String { url.standardizedFileURL.path + (time.map { "@\($0.seconds)" } ?? "") }
+
+    /// The file's name, with the time for frames of a movie.
+    public var name: String {
+        guard let seconds = time?.seconds else { return url.lastPathComponent }
+        return url.lastPathComponent + String(format: " at %d:%04.1f", Int(seconds) / 60, seconds.truncatingRemainder(dividingBy: 60))
+    }
+
+    /// A small upright copy to show. Blocks while it reads.
+    public func thumbnail(longestSide: Int) -> CGImage? {
+        if let time { return try? Movie.frames(url, [time], longestSide: longestSide)[0] }
+        return CGImageSourceCreateWithURL(url as CFURL, nil).flatMap {
+            CGImageSourceCreateThumbnailAtIndex($0, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                                                        kCGImageSourceThumbnailMaxPixelSize: longestSide] as CFDictionary)
+        }
     }
 }
 
@@ -61,9 +87,13 @@ struct DecodedPhoto: @unchecked Sendable { // Never written after decoding.
     let space: CGColorSpace?
 
     init(_ info: PhotoInfo, device: MTLDevice) throws {
-        let failure = KataError.scene("\(info.url.lastPathComponent) can't be read")
         guard let source = CGImageSourceCreateWithURL(info.url as CFURL, nil),
-              let image = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCache: false] as CFDictionary) else { throw failure }
+              let image = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCache: false] as CFDictionary)
+        else { throw KataError.scene("\(info.name) can't be read") }
+        try self.init(image, info, device: device)
+    }
+
+    init(_ image: CGImage, _ info: PhotoInfo, device: MTLDevice) throws {
         (width, height, orientation) = (image.width, image.height, info.orientation)
         guard let buffer = device.makeBuffer(length: width * height * 4, options: .storageModeShared) else {
             throw KataError.gpu("not enough memory for the photos")
@@ -72,7 +102,7 @@ struct DecodedPhoto: @unchecked Sendable { // Never written after decoding.
         let own = image.colorSpace.flatMap { $0.model == .rgb && !CGColorSpaceUsesITUR_2100TF($0) ? $0 : nil }
         guard let context = CGContext(data: buffer.contents(), width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
                                       space: own ?? CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
-        else { throw failure }
+        else { throw KataError.scene("\(info.name) can't be read") }
         context.setBlendMode(.copy)
         context.interpolationQuality = .none
         context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
@@ -108,20 +138,41 @@ enum ColorTable {
 }
 
 extension PhotoInfo {
-    /// All photos among `items` and in the folders among them, in the order Finder sorts their names. Other files are ignored;
-    /// `unreadable` names photos that are damaged.
-    public static func collect(_ items: [URL]) -> (photos: [PhotoInfo], unreadable: [String]) {
-        func isImage(_ url: URL) -> Bool { UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) ?? false }
-        var files: [URL] = []
+    /// Adds all photos and movies among `items`, and in the folders among them, to the `known` photos, in the order Finder
+    /// sorts their names. Of a movie, the best frames are taken. In a folder with photos, movies are ignored, for Live Photos
+    /// come with one each. Other files are ignored too; `unreadable` names files that are damaged. `progress` may throw to stop.
+    public static func collect(_ items: [URL], adding known: [PhotoInfo] = [], progress: (Double) throws -> Void) rethrows -> (photos: [PhotoInfo], unreadable: [String]) {
+        func isA(_ type: UTType) -> (URL) -> Bool { { UTType(filenameExtension: $0.pathExtension)?.conforms(to: type) ?? false } }
+        var files: [URL] = [], movies: [URL] = []
         for item in items {
             if (try? item.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
-                let inside = FileManager.default.enumerator(at: item, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles, .skipsPackageDescendants])
-                files += (inside?.allObjects as? [URL] ?? []).filter(isImage)
-            } else if isImage(item) { files.append(item) }
+                let inside = FileManager.default.enumerator(at: item, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles, .skipsPackageDescendants])?.allObjects as? [URL] ?? []
+                let images = inside.filter(isA(.image))
+                if images.isEmpty { movies += inside.filter(isA(.movie)) } else { files += images }
+            } else if isA(.image)(item) { files.append(item) } else if isA(.movie)(item) { movies.append(item) }
         }
-        var seen = Set<String>()
-        files = files.filter { seen.insert($0.standardizedFileURL.path).inserted }.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
-        let sorted = files, read = try! concurrentMap(sorted.count) { try? PhotoInfo(sorted[$0]) }
-        return (read.compactMap { $0 }, zip(sorted, read).filter { $0.1 == nil }.map(\.0.lastPathComponent))
+        var seen = Set(known.map(\.url.standardizedFileURL.path))
+        files = files.filter { seen.insert($0.standardizedFileURL.path).inserted }
+        movies = movies.filter { seen.insert($0.standardizedFileURL.path).inserted }
+        let new = files, read = try! concurrentMap(new.count) { try? PhotoInfo(new[$0]) }
+        var photos = known + read.compactMap { $0 }, unreadable = zip(new, read).filter { $0.1 == nil }.map(\.0.lastPathComponent)
+        for (i, movie) in movies.enumerated() {
+            var stop: (any Error)?
+            do {
+                photos += try Movie.photos(movie) { share in
+                    do { try progress((Double(i) + share) / Double(movies.count)) } catch { stop = error; throw error }
+                }
+            } catch { if stop == nil { unreadable.append(movie.lastPathComponent) } }
+            if stop != nil { try progress(1) } // Throws again, as whoever stopped still wants to
+        }
+        photos.sort {
+            let order = $0.url.path.localizedStandardCompare($1.url.path)
+            return order == .orderedSame ? $0.time ?? .zero < $1.time ?? .zero : order == .orderedAscending
+        }
+        return (photos, unreadable)
+    }
+
+    public static func collect(_ items: [URL], adding known: [PhotoInfo] = []) -> (photos: [PhotoInfo], unreadable: [String]) {
+        collect(items, adding: known) { _ in }
     }
 }

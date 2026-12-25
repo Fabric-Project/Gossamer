@@ -15,10 +15,31 @@ public struct Reconstruction: Sendable {
 
     public var shots: [Shot]
     public var points: [ColmapScene.Point]
-    /// Photos that share too little with the others.
-    public var unplaced: [Int]
+    /// Photos whose place could not be found.
+    public var leftOut: [LeftOut]
     /// Median distance in pixels between a detail and where its point projects, in photos of at most 1600 pixels.
     public var medianError: Float
+
+    public var unplaced: [Int] { leftOut.map(\.photo) }
+    /// The farthest any pixel moves when the lenses are corrected, as a share of the photo's width. 0 if none needs it.
+    public var largestCorrection: Float { shots.map { $0.distortion == Distortion() ? 0 : $0.distortion.largestShift($0.camera) / Float($0.camera.width) }.max() ?? 0 }
+}
+
+/// A photo that the splat can't learn from, and why.
+public struct LeftOut: Sendable, Equatable {
+    public enum Reason: Sendable, Equatable {
+        /// Blurred, dark, or of something plain.
+        case noDetail
+        /// No other photo shows the same things.
+        case noMatches
+        /// It overlaps with other photos, but those are left out too: nothing ties them to the rest.
+        case onlyMatchesLeftOut
+        /// It has things in common with the rest, but they fit no single place, as when things look alike.
+        case unclear
+    }
+
+    public var photo: Int
+    public var reason: Reason
 }
 
 /// Finds the cameras of photos that nothing is known about.
@@ -52,7 +73,7 @@ public final class CameraFinder {
     /// `guessing` and `placing` get the share of each half that is done, and may throw to stop.
     public func find(_ photos: PhotoSet, guessing: @escaping (Double) throws -> Void = { _ in }, placing: @escaping (Double) throws -> Void = { _ in }) throws -> Reconstruction {
         let infos = photos.infos, n = infos.count, all = Array(infos.indices)
-        guard n >= 3 else { throw KataError.scene("Kata needs more photos") }
+        guard n >= 3 else { throw KataError.scene("Kata needs at least 3 photos") }
         (timings, log) = ([], [])
         var clock = Date()
         func lap(_ part: String) { timings.append((part, Date().timeIntervalSince(clock))); clock = Date() }
@@ -98,7 +119,7 @@ public final class CameraFinder {
             .init(photo: i, camera: level.applied(to: view.0.camera).resized(width: infos[i].width, height: infos[i].height), distortion: view.1)
         }
         let points = found.points.map { point in var p = point; p.position = level.applied(to: p.position); return p }
-        return Reconstruction(shots: result, points: points, unplaced: Set(all).subtracting(found.photos).sorted(), medianError: found.medianError)
+        return Reconstruction(shots: result, points: points, leftOut: found.leftOut, medianError: found.medianError)
     }
 
     /// A number per photo that says which lens took it, and a guess of its focal lengths in pixels.

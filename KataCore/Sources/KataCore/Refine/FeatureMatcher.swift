@@ -69,6 +69,7 @@ final class FeatureMatcher {
             }
             nonisolated(unsafe) let records = output.contents().assumingMemoryBound(to: Record.self)
             results += try concurrentMap(batch.count) { [counts] i in
+                guard counts[batch[i].0] > 0, counts[batch[i].1] > 0 else { return [] } // Never written, so what is there is old
                 let there = records + places[i], back = there + counts[batch[i].0]
                 return (0..<counts[batch[i].0]).compactMap { a in
                     guard let angle = Self.angle(there[a]) else { return nil }

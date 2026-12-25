@@ -9,7 +9,7 @@ func fail(_ message: String) -> Never {
     exit(1)
 }
 let usage = """
-usage: kata <photos or folders> --model model [--size 1600|full] [--output splats.ply] [--limit photos]
+usage: kata <photos, movies or folders> --model model [--size 1600|full] [--output splats.ply] [--limit photos]
             [--hold-out 8] [--dssim 1] [--coverage 0.7] [--colmap scene folder] [--images images] [--cameras folder]
        kata pack model.safetensors <target>
 --hold-out leaves every nth photo out of training and compares it with a render. --colmap compares the cameras with COLMAP's.
@@ -53,7 +53,7 @@ do {
         print(String(format: "  %d photos of %d x %d: focal %.1f %.1f, k1 %.4f, k2 %.4f", lens.count, lens[0].camera.width, lens[0].camera.height,
                      lens[0].camera.focal.x, lens[0].camera.focal.y, lens[0].distortion.k1, lens[0].distortion.k2))
     }
-    found.unplaced.forEach { print("  left out: \(photos[$0].url.lastPathComponent) shares too little with the other photos") }
+    found.leftOut.forEach { print("  left out: \(photos[$0.photo].name), \($0.reason)") }
     if let folder = values["--colmap"] {
         let scene = try ColmapScene(folder: URL(fileURLWithPath: folder), images: values["--images"] ?? "images", holdOut: false)
         let known = Dictionary(uniqueKeysWithValues: scene.train.map { ($0.url.deletingPathExtension().lastPathComponent, $0.camera) })

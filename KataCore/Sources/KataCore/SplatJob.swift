@@ -72,7 +72,7 @@ public final class SplatJob {
             }
         }
         photos.forget()
-        guard ready.count >= 2 else { throw KataError.scene("too few photos could be placed") }
+        guard ready.count >= 2 else { throw KataError.scene("Kata could place too few of these photos. Take more of them, with a small step between one and the next") }
         let trainer = try Trainer(gpu: gpu, photos: ready, points: found.points, options: settings.training)
         timings.append(("prepare photos", Date().timeIntervalSince(start)))
         return (trainer, held)

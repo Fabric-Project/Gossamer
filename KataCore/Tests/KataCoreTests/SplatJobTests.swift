@@ -13,7 +13,7 @@ import simd
             let right = simd_normalize(simd_cross([0, 1, 0], ahead)), down = simd_cross(ahead, right)
             return .init(photo: i, camera: Camera(rotation: (right, down, ahead), translation: -SIMD3(simd_dot(right, position), simd_dot(down, position), simd_dot(ahead, position)),
                                                   focal: [800, 800], center: [500, 400], width: 1000, height: 800), distortion: Distortion())
-        }, points: [], unplaced: [], medianError: 0)
+        }, points: [], leftOut: [], medianError: 0)
     }
 
     @Test func startsAtAPhotoAndTurnsAroundTheSubject() {

@@ -25,8 +25,8 @@ public final class CameraRefiner {
         public var points: [ColmapScene.Point]
         /// Median distance in pixels between a detail and where its point projects.
         public var medianError: Float
-        /// Photos that share too little with the others.
-        public var unplaced: [URL]
+        /// Photos whose camera was not found.
+        public var leftOut: [LeftOut]
     }
 
     /// Error in pixels up to which an observation counts, and where the solver starts to doubt it, per round.
@@ -136,7 +136,7 @@ public final class CameraRefiner {
                 let placed = cameras.indices.filter { cameras[$0] != nil }, now = cameras, current = tracks
                 let found = try concurrentMap(tracks.count) { Self.triangulate(current[$0], now, limit: round.limit) }.compactMap { $0 }
                 let solved = Self.useful(found)
-                guard solved.count >= 50 else { throw KataError.scene("the photos share too few details to find their cameras") }
+                guard solved.count >= 50 else { throw KataError.scene("Kata couldn't work out where these photos were taken. Take more of them, with a small step between one and the next, so that each shows most of what the one before does") }
                 var numbers = [Int](repeating: 0, count: cameras.count)
                 for (k, i) in placed.enumerated() { numbers[i] = k }
                 let renumbered = solved.map { Track(observations: $0.0.observations.map { var o = $0; o.position = features[o.photo].positions[o.feature]; o.photo = numbers[o.photo]; return o }) }
@@ -313,7 +313,22 @@ public final class CameraRefiner {
         for i in output.indices { output[i].position = unit.applied(to: output[i].position) }
         lap("last solve")
         return Result(photos: placed, distortions: placed.map { distortions[lensOf[$0]] }, views: placed.map { .init(url: urls[$0], camera: unit.applied(to: final[$0]!)) }, points: output,
-                      medianError: PoseComparison.median(errors), unplaced: Set(urls.indices).subtracting(placed).sorted().map { urls[$0] })
+                      medianError: PoseComparison.median(errors), leftOut: Self.explain(Set(urls.indices).subtracting(placed).sorted(), details: features.map(\.count), pairs: pairs, matches: raw.map(\.count)))
+    }
+
+    /// `details` counts those found per photo, `matches` those that look alike per pair.
+    static func explain(_ leftOut: [Int], details: [Int], pairs: [(Int, Int)], matches: [Int]) -> [LeftOut] {
+        guard !leftOut.isEmpty else { return [] }
+        let usual = details.sorted()[details.count / 2], missing = Set(leftOut)
+        return leftOut.map { photo in
+            var placed = 0, others = 0 // The most in common with one photo of each kind
+            for (pair, count) in zip(pairs, matches) where pair.0 == photo || pair.1 == photo {
+                if missing.contains(pair.0 == photo ? pair.1 : pair.0) { others = max(others, count) } else { placed = max(placed, count) }
+            }
+            // Even photos of different places have a few details that look alike.
+            let reason: LeftOut.Reason = details[photo] < max(100, usual / 8) ? .noDetail : max(placed, others) < 30 ? .noMatches : others > 2 * placed ? .onlyMatchesLeftOut : .unclear
+            return LeftOut(photo: photo, reason: reason)
+        }
     }
 
     /// Pairs each photo with the ones whose embeddings point in the most similar direction. Photos in `core`, which start

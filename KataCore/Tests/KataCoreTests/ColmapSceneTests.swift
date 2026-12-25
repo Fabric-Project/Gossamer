@@ -8,6 +8,8 @@ enum Benchmark {
     static let root = URL(fileURLWithPath: ProcessInfo.processInfo.environment["KATA_DATA"]
         ?? URL(fileURLWithPath: #filePath).appending(path: "../../../../../Data").standardized.path)
     static var isDownloaded: Bool { FileManager.default.fileExists(atPath: root.appending(path: "tandt_db/tandt/truck/sparse/0/images.bin").path) }
+    static let stump = root.appending(path: "mipnerf360/stump")
+    static var hasStump: Bool { isDownloaded && FileManager.default.fileExists(atPath: stump.appending(path: "sparse/0/images.bin").path) }
     static let vggt = root.appending(path: "vggt-1b/model.safetensors")
     static var hasVGGT: Bool { (try? FileManager.default.attributesOfItem(atPath: vggt.path)[.size] as? Int) == 5_026_367_224 }
 }

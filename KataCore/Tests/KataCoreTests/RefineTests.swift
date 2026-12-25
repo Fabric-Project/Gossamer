@@ -131,7 +131,7 @@ import simd
         let result = try refiner.refine(shots, pairs: (0..<12).flatMap { i in (i + 1..<12).map { (i, $0) } }, bends: true) { body in
             try body(images.enumerated().map { ($0.offset, $0.element) })
         }
-        try #require(result.unplaced.isEmpty)
+        try #require(result.leftOut.isEmpty)
         let comparison = PoseComparison(estimated: result.views.map(\.camera), reference: reference.map(\.camera))
         #expect(comparison.rotationErrors.max()! < 0.4 && comparison.positionErrors.max()! < 0.02 && abs(comparison.focalRatio / zoom - 1) < 0.01,
                 "\(comparison) \(refiner.log)")
@@ -140,6 +140,28 @@ import simd
         for share in [Float(0.3), 0.6, 0.9] {
             #expect(simd_distance(result.distortions[0].apply(corner * share), truth.apply(corner * share)) * c.focal.x < 1.5, "\(result.distortions[0]) \(refiner.log)")
         }
+    }
+
+    /// Truck, plus photos that can't belong: other places, one without details, and two of another place that match each other.
+    @Test(.enabled(if: Benchmark.hasStump)) func saysWhyPhotosAreLeftOut() throws {
+        let scene = try ColmapScene(folder: Self.folder, images: "images", holdOut: false), stump = try ColmapScene(folder: Benchmark.stump, images: "images_4", holdOut: false)
+        let views = (0..<12).map { scene.train[$0 * 2] }, c = views[0].camera
+        let processor = try ImageProcessor(gpu: GPU(device: MTLCreateSystemDefaultDevice()!))
+        func fitted(_ url: URL) throws -> PixelImage {
+            var image: PixelImage?
+            try PhotoSet([PhotoInfo(url)], processor: processor).process([0], { _ in (.crop(origin: .zero, size: [Float(c.width), Float(c.height)]), c.width, c.height) }) { image = $0[0].image }
+            return image!
+        }
+        var images = try views.map { try fitted($0.url) }
+        images += [try fitted(stump.train[0].url), try fitted(stump.train[1].url), try fitted(stump.train[2].url)]
+        images.append(try processor.upload(Photo(width: c.width, height: c.height, rgba: [UInt8](repeating: 128, count: c.width * c.height * 4))))
+        let shots = images.indices.map { CameraRefiner.Shot(url: views[min($0, 11)].url, start: $0 < 12 ? views[$0].camera : nil, guess: c) }
+        let result = try CameraRefiner(device: MTLCreateSystemDefaultDevice()!).refine(shots, pairs: (0..<16).flatMap { i in (i + 1..<16).map { (i, $0) } }, bends: false) { body in
+            try body(images.enumerated().map { ($0.offset, $0.element) })
+        }
+        #expect(result.leftOut.map(\.photo) == [12, 13, 14, 15])
+        #expect(result.leftOut.prefix(3).allSatisfy { $0.reason == .onlyMatchesLeftOut }, "\(result.leftOut)")
+        #expect(result.leftOut.last?.reason == .noDetail)
     }
 
     /// Points on a scene's subject say nothing about photos that look away from it, as some of Stump's do.
@@ -217,7 +239,7 @@ import simd
         let refiner = try CameraRefiner(device: MTLCreateSystemDefaultDevice()!)
         let all = try refiner.refine(urls, cameras: cameras, pairs: pairs)
         let some = try refiner.refine(urls, cameras: cameras.enumerated().map { $0 % 3 == 0 ? $1 : nil }, pairs: pairs)
-        try #require(all.unplaced.isEmpty && some.unplaced.isEmpty)
+        try #require(all.leftOut.isEmpty && some.leftOut.isEmpty)
         let comparison = PoseComparison(estimated: some.views.map(\.camera), reference: all.views.map(\.camera))
         #expect(comparison.rotationErrors.max()! < 0.05 && comparison.positionErrors.max()! < 0.005, "\(comparison)")
         let colmap = PoseComparison(estimated: some.views.map(\.camera), reference: reference.map(\.camera))
@@ -231,7 +253,7 @@ import simd
         let turn = simd_float3x3(simd_quatf(angle: 0.5, axis: [0, 1, 0])), rows = cameras[5]!.rotation
         cameras[5]!.rotation = (turn * rows.0, turn * rows.1, turn * rows.2)
         let result = try CameraRefiner(device: MTLCreateSystemDefaultDevice()!).refine(reference.map(\.url), cameras: cameras, pairs: pairs)
-        try #require(result.unplaced.isEmpty)
+        try #require(result.leftOut.isEmpty)
         let comparison = PoseComparison(estimated: result.views.map(\.camera), reference: reference.map(\.camera))
         #expect(comparison.rotationErrors.max()! < 0.3 && comparison.positionErrors.max()! < 0.02, "\(comparison)")
     }

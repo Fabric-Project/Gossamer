@@ -13,8 +13,13 @@ struct KataApp: App {
         .defaultSize(width: 1100, height: 720)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("Open Photos…") { session.choosePhotos() }.keyboardShortcut("o").disabled(session.isWorking)
+                Button("Open Photos or Movie…") { session.choosePhotos() }.keyboardShortcut("o").disabled(session.isWorking)
                 Button("Export Splat…") { session.export() }.keyboardShortcut("e").disabled(!session.isFinished)
+            }
+            CommandGroup(before: .toolbar) {
+                Button("Show Splat") { session.showsPhotos = false }.keyboardShortcut("1").disabled(!session.hasPreview)
+                Button("Show Photos") { session.showsPhotos = true }.keyboardShortcut("2").disabled(!session.hasPreview)
+                Divider()
             }
         }
     }

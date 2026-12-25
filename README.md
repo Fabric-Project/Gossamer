@@ -1,10 +1,10 @@
-# Kata
+# Gossamer
 
 A native macOS Gaussian splat trainer in Swift and Metal, implementing the algorithm of
 [InstantGS](https://arxiv.org/abs/2612.29510) (Kim and Won, 2026). The schedule, thresholds and density rules follow the
 [InstantGS source](https://github.com/jonggul2/InstantGS); the Metal kernels are new.
 
-**Status:** Kata.app turns a folder of photos into a splat, with nothing else to install. A folder of 251 photos takes
+**Status:** Gossamer.app turns a folder of photos into a splat, with nothing else to install. A folder of 251 photos takes
 about 100 seconds on an M1 Max.
 
 ## The app
@@ -18,7 +18,7 @@ about 100 seconds on an M1 Max.
 Use 50 or more photos that overlap a lot. Photos that share too little with the others are left out. The photo list
 shows which, and why.
 
-Of a movie, Kata takes 60 to 250 sharp frames, evenly spaced along the camera's way rather than in time, so pauses add
+Of a movie, Gossamer takes 60 to 250 sharp frames, evenly spaced along the camera's way rather than in time, so pauses add
 nothing. In a folder with photos, movies are ignored, because every Live Photo comes with one.
 
 The window shows the scene above and the photos below. Cameras appear in the scene while they are being found. Click a photo or
@@ -33,7 +33,7 @@ Known issue: photos can settle into slightly bent camera paths that still fit we
 
 Every 8th photo is held out of training and compared with a render from the same camera. One run each, on an M1 Max.
 
-| Scene | Kata PSNR | InstantGS PSNR | Kata SSIM | InstantGS SSIM | Splats | Training |
+| Scene | Gossamer PSNR | InstantGS PSNR | Gossamer SSIM | InstantGS SSIM | Splats | Training |
 |---|---|---|---|---|---|---|
 | Stump (1/4 size) | 27.10 | 27.14 | 0.798 | 0.800 | 2.00M | 24 s |
 | Bonsai (1/2 size) | 30.70 | 30.72 | 0.935 | 0.937 | 0.83M | 24 s |
@@ -42,25 +42,25 @@ Every 8th photo is held out of training and compared with a render from the same
 These numbers use COLMAP's cameras. LPIPS is not measured. The scenes are from Mip-NeRF 360 and Tanks and Temples, with the options InstantGS uses for each:
 
 ```bash
-swift run -c release kata-train ../../Data/mipnerf360/stump --images images_4 --dssim 0.65 --coverage 0.25
+swift run -c release gossamer-train ../../Data/mipnerf360/stump --images images_4 --dssim 0.65 --coverage 0.25
 ```
 
 ```bash
-swift run -c release kata-train ../../Data/mipnerf360/bonsai --images images_2 --dssim 0.65 --coverage 0.25
+swift run -c release gossamer-train ../../Data/mipnerf360/bonsai --images images_2 --dssim 0.65 --coverage 0.25
 ```
 
 ```bash
-swift run -c release kata-train ../../Data/tandt_db/tandt/truck
+swift run -c release gossamer-train ../../Data/tandt_db/tandt/truck
 ```
 
 `--output splats.ply` saves the result, `--renders folder` the held-out views, and `--profile 1` times each GPU stage.
 
 ## From photos alone
 
-`kata` runs what the app runs, and can compare the result with COLMAP and with photos left out of training:
+`gossamer` runs what the app runs, and can compare the result with COLMAP and with photos left out of training:
 
 ```bash
-swift run -c release kata ../../Data/tandt_db/tandt/truck/images --model ../../Data/kata-model/vggt-1b-half.safetensors --hold-out 8 --colmap ../../Data/tandt_db/tandt/truck --output truck.ply
+swift run -c release gossamer ../../Data/tandt_db/tandt/truck/images --model ../../Data/kata-model/vggt-1b-half.safetensors --hold-out 8 --colmap ../../Data/tandt_db/tandt/truck --output truck.ply
 ```
 
 One run each on an M1 Max, at the default size, with every 8th photo held out. Rotation errors are against COLMAP's cameras:
@@ -106,12 +106,12 @@ The app contains VGGT-1B's weights as 16-bit floats (2.25 GB), read with Metal I
 `../Data/kata-model`. To make that file from the original `model.safetensors` (5 GB, noncommercial license):
 
 ```bash
-cd KataCore && swift run -c release kata pack ../../Data/vggt-1b/model.safetensors ../../Data/kata-model/vggt-1b-half.safetensors
+cd GossamerCore && swift run -c release gossamer pack ../../Data/vggt-1b/model.safetensors ../../Data/kata-model/vggt-1b-half.safetensors
 ```
 
 ## Viewing the result
 
-The .ply has the standard 3DGS layout. Kata trains with an antialiasing filter that widens each splat by 0.1 square
+The .ply has the standard 3DGS layout. Gossamer trains with an antialiasing filter that widens each splat by 0.1 square
 pixels and dims it to match, so turn on antialiasing in viewers that offer it. In Fabric that is the `Antialiased` input.
 
 ## Speed
@@ -122,36 +122,36 @@ of a batch at the same time, or splitting long tiles, should help.
 
 ## Layout
 
-- `KataCore/`: Swift package with the trainer, VGGT, camera refinement, `kata`, `kata-train`, tests and benchmark
-- `Kata/`, `Kata.xcodeproj`: Kata.app
+- `GossamerCore/`: Swift package with the trainer, VGGT, camera refinement, `gossamer`, `gossamer-train`, tests and benchmark
+- `Gossamer/`, `Gossamer.xcodeproj`: Gossamer.app
 
 ## Commands
 
 ```bash
-cd KataCore && swift test
+cd GossamerCore && swift test
 ```
 
 The camera tests take far more than 10 minutes in this unoptimized build, and about a minute optimized:
 
 ```bash
-cd KataCore && swift test -c release -Xswiftc -enable-testing --filter "Refine|Placement|Photo|Movie|SplatJob|VGGT"
+cd GossamerCore && swift test -c release -Xswiftc -enable-testing --filter "Refine|Placement|Photo|Movie|SplatJob|VGGT"
 ```
 
 The loss, detail and optimizer tests crash when optimized, for a reason not found yet; they pass unoptimized. This runs
 everything but the camera tests, in seconds:
 
 ```bash
-cd KataCore && swift test --skip "Refine|Placement|Photo|Movie|SplatJob|VGGT"
+cd GossamerCore && swift test --skip "Refine|Placement|Photo|Movie|SplatJob|VGGT"
 ```
 
-Tests that need the benchmark scenes look in `../../Data`, or in `KATA_DATA`, and are skipped without them.
+Tests that need the benchmark scenes look in `../../Data`, or in `GOSSAMER_DATA`, and are skipped without them.
 
 ```bash
-cd KataCore && swift run -c release kata-bench
+cd GossamerCore && swift run -c release gossamer-bench
 ```
 
 ```bash
-xcodebuild -project Kata.xcodeproj -scheme Kata -configuration Release -derivedDataPath build build
+xcodebuild -project Gossamer.xcodeproj -scheme Gossamer -configuration Release -derivedDataPath build build
 ```
 
 Requires Apple silicon and macOS 15.

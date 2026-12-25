@@ -1,0 +1,114 @@
+import AVFoundation
+import Metal
+import Testing
+import simd
+@testable import GossamerCore
+
+/// Movies made of Truck's photos, which are frames of a real movie themselves.
+@Suite(.serialized, .enabled(if: Benchmark.isDownloaded)) struct MovieTests {
+    static let folder = Benchmark.root.appending(path: "tandt_db/tandt/truck/images")
+
+    /// Writes one frame per entry at 30 per second. `isBlurred` smears the photo sideways, as a shaken camera would.
+    static func movie(_ frames: [(photo: Int, isBlurred: Bool)]) throws -> URL {
+        let names = PhotoInfo.collect([folder]).photos.map(\.url), url = FileManager.default.temporaryDirectory.appending(path: "gossamer-\(UUID().uuidString).mov")
+        let (w, h) = (978, 546)
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.hevc, AVVideoWidthKey: w, AVVideoHeightKey: h,
+                                                                           AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: 60_000_000]])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+        writer.add(input)
+        writer.startWriting()
+        writer.startSession(atSourceTime: .zero)
+        for (i, frame) in frames.enumerated() {
+            try autoreleasepool {
+                while !input.isReadyForMoreMediaData { usleep(1000) }
+                var buffer: CVPixelBuffer?
+                CVPixelBufferCreate(nil, w, h, kCVPixelFormatType_32BGRA, nil, &buffer)
+                CVBufferSetAttachments(buffer!, [kCVImageBufferColorPrimariesKey: kCVImageBufferColorPrimaries_ITU_R_709_2, kCVImageBufferTransferFunctionKey: kCVImageBufferTransferFunction_sRGB,
+                                                 kCVImageBufferYCbCrMatrixKey: kCVImageBufferYCbCrMatrix_ITU_R_709_2] as CFDictionary, .shouldPropagate)
+                CVPixelBufferLockBaseAddress(buffer!, [])
+                let context = CGContext(data: CVPixelBufferGetBaseAddress(buffer!), width: w, height: h, bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(buffer!),
+                                        space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
+                let source = try #require(CGImageSourceCreateWithURL(names[frame.photo] as CFURL, nil)), image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+                for k in 0..<(frame.isBlurred ? 12 : 1) {
+                    context.setAlpha(1 / CGFloat(k + 1)) // The mean of all copies
+                    context.draw(image, in: CGRect(x: k, y: 0, width: w, height: h))
+                }
+                CVPixelBufferUnlockBaseAddress(buffer!, [])
+                #expect(adaptor.append(buffer!, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: 30)))
+            }
+        }
+        input.markAsFinished()
+        let done = DispatchSemaphore(value: 0)
+        writer.finishWriting { done.signal() }
+        done.wait()
+        try #require(writer.status == .completed)
+        return url
+    }
+
+    private func index(_ photo: PhotoInfo) -> Int { Int((photo.time!.seconds * 30).rounded()) }
+
+    @Test func picksSharpFramesAndSkipsPauses() throws {
+        // Two of three frames are blurred, and the camera rests for two seconds at photo 20.
+        var frames: [(photo: Int, isBlurred: Bool)] = (0..<20).flatMap { [($0, true), ($0, false), ($0, true)] }
+        frames += [(photo: Int, isBlurred: Bool)](repeating: (20, false), count: 60)
+        frames += (21..<40).flatMap { [($0, true), ($0, false), ($0, true)] }
+        let url = try Self.movie(frames)
+        defer { try? FileManager.default.removeItem(at: url) }
+        var last = 0.0
+        let (photos, unreadable) = try PhotoInfo.collect([url]) { #expect($0 >= last); last = $0 }
+        #expect(unreadable.isEmpty && last > 0.9)
+        let picked = photos.map { frames[index($0)] }
+        #expect(photos.count >= 30 && photos.count <= 45, "\(photos.count)")
+        #expect(picked.filter(\.isBlurred).count == 0, "\(picked)")
+        #expect(picked.filter { $0.photo == 20 }.count <= 2)
+        #expect(zip(picked, picked.dropFirst()).allSatisfy { $1.photo - $0.photo <= 2 }, "\(picked.map(\.photo))")
+        #expect(photos[0].width == 978 && photos[0].height == 546)
+    }
+
+    @Test func framesLookLikeTheirPhotos() throws {
+        let url = try Self.movie((0..<24).map { ($0, false) })
+        defer { try? FileManager.default.removeItem(at: url) }
+        let photos = PhotoInfo.collect([url]).photos, set = try PhotoSet(photos, device: MTLCreateSystemDefaultDevice()!)
+        let originals = PhotoInfo.collect([Self.folder]).photos, truth = try PhotoSet(photos.map { originals[index($0)] }, device: MTLCreateSystemDefaultDevice()!)
+        var frames: [Photo] = [], sources: [Photo] = []
+        try set.resized(Array(photos.indices), longestSide: 400) { frames += $0.map(\.image.photo) }
+        try truth.resized(Array(photos.indices), longestSide: 400) { sources += $0.map(\.image.photo) }
+        try #require(frames.count >= 12)
+        for (a, b) in zip(frames, sources) {
+            let count = min(a.rgba.count, b.rgba.count), width = min(a.width, b.width), height = min(a.height, b.height)
+            #expect(count > 0 && abs(a.width - b.width) <= 1 && abs(a.height - b.height) <= 1)
+            var sum = 0
+            for y in 0..<height { for x in 0..<width { for c in 0..<3 { sum += abs(Int(a.rgba[(y * a.width + x) * 4 + c]) - Int(b.rgba[(y * b.width + x) * 4 + c])) } } }
+            #expect(Double(sum) / Double(width * height * 3) < 6)
+        }
+    }
+
+    /// iPhones put a short movie next to every Live Photo.
+    @Test func foldersOfPhotosIgnoreTheirMovies() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "gossamer-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let movie = try Self.movie((0..<12).map { ($0, false) })
+        try FileManager.default.moveItem(at: movie, to: folder.appending(path: "a.mov"))
+        #expect(PhotoInfo.collect([folder]).photos.allSatisfy { $0.time != nil } && !PhotoInfo.collect([folder]).photos.isEmpty)
+        try FileManager.default.copyItem(at: Self.folder.appending(path: "000001.jpg"), to: folder.appending(path: "a.jpg"))
+        let both = PhotoInfo.collect([folder]).photos
+        #expect(both.count == 1 && both[0].time == nil)
+        let frames = PhotoInfo.collect([folder.appending(path: "a.mov")]).photos
+        #expect(PhotoInfo.collect([folder.appending(path: "a.mov"), folder], adding: frames).photos.count == frames.count + 1, "nothing twice")
+    }
+
+    @Test(.enabled(if: Benchmark.hasVGGT)) func moviesFindTheirCameras() throws {
+        let frames = (0..<125).flatMap { [($0 * 2, true), ($0 * 2, false)] }, url = try Self.movie(frames)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let photos = PhotoInfo.collect([url]).photos
+        #expect(photos.count >= 60 && photos.count <= 250, "\(photos.count)")
+        let found = try SplatJob(device: MTLCreateSystemDefaultDevice()!, photos: photos, model: Benchmark.vggt).findCameras()
+        #expect(found.unplaced.count <= 3, "\(found.unplaced.count) of \(photos.count)")
+        let scene = try ColmapScene(folder: RefineTests.folder, images: "images", holdOut: false), names = PhotoInfo.collect([Self.folder]).photos.map(\.url.lastPathComponent)
+        let known = Dictionary(uniqueKeysWithValues: scene.train.map { ($0.url.lastPathComponent, $0.camera) })
+        let comparison = PoseComparison(estimated: found.shots.map(\.camera), reference: found.shots.map { known[names[frames[index(photos[$0.photo])].0]]! })
+        #expect(comparison.rotationErrors.max()! < 0.6 && comparison.positionErrors.max()! < 0.02, "\(comparison)")
+    }
+}

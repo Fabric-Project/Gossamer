@@ -1,0 +1,242 @@
+import AppKit
+import GossamerCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// How large the photos are that a splat learns from.
+enum TrainingSize: String, CaseIterable, Identifiable {
+    case fast = "Fast", balanced = "Balanced", full = "Full"
+
+    var id: Self { self }
+    var longestSide: Int? { switch self { case .fast: 1000; case .balanced: 1600; case .full: nil } }
+    var note: String {
+        switch self {
+        case .fast: "Photos at up to 1000 pixels. Quickest."
+        case .balanced: "Photos at up to 1600 pixels. Sharper."
+        case .full: "Photos at their original size. Slowest, and needs the most memory."
+        }
+    }
+}
+
+/// What became of a photo.
+enum PhotoStatus: Equatable {
+    /// Not known yet.
+    case waiting
+    case used
+    /// Used, but it may harm the splat.
+    case doubtful(Reconstruction.Doubt)
+    case leftOut(LeftOut.Reason)
+
+    var needsAttention: Bool { switch self { case .waiting, .used: false; case .doubtful, .leftOut: true } }
+}
+
+/// One splat from photos to export: what the window shows.
+@MainActor @Observable final class Session {
+    enum Phase { case choosing, working, finished, failed(String) }
+
+    private(set) var phase = Phase.choosing
+    private(set) var photos: [PhotoInfo] = []
+    private(set) var unreadable: [String] = []
+    private(set) var isReading = false
+    /// Share of the movies looked through so far.
+    private(set) var readProgress = 0.0
+    var size = TrainingSize.balanced
+    var matchesColors = true
+    private(set) var progress: SplatProgress?
+    private(set) var splatCount = 0
+    /// Known once the photos are placed.
+    private(set) var found: Reconstruction?
+    /// One per photo.
+    private(set) var statuses: [PhotoStatus] = []
+    /// True once the 3D view has cameras to show.
+    private(set) var hasCameras = false
+    /// Index of the photo that is looked at.
+    private(set) var selection: Int?
+    /// Lists only the photos that need attention.
+    var showsProblems = false
+    var showsCameras = true { didSet { viewport.showCameras(showsCameras) } }
+    /// Seconds the finished splat took.
+    private(set) var duration = 0.0
+    private(set) var isSaved = false
+    private(set) var isExporting = false
+    var exportError: String?
+
+    let viewport = Viewport()
+    @ObservationIgnored private var engine: SplatEngine?
+    @ObservationIgnored private var reading: Task<Void, Never>?
+    @ObservationIgnored private var began = Date()
+
+    var isWorking: Bool { if case .working = phase { true } else { false } }
+    var isFinished: Bool { if case .finished = phase { true } else { false } }
+    var wouldLoseWork: Bool { isWorking || isFinished && !isSaved }
+
+    /// What to call the pictures: "photos", or "frames" if all come from movies.
+    func count(_ n: Int) -> String {
+        let noun = !photos.isEmpty && photos.allSatisfy { $0.time != nil } ? "frame" : "photo"
+        return "\(n.formatted()) \(noun)\(n == 1 ? "" : "s")"
+    }
+
+    var settings: SplatSettings {
+        var settings = SplatSettings()
+        (settings.longestSide, settings.matchesColors) = (size.longestSide, matchesColors)
+        return settings
+    }
+
+    func estimate(_ size: TrainingSize) -> Double {
+        var settings = SplatSettings()
+        settings.longestSide = size.longestSide
+        return SplatJob.estimate(photos: photos, settings: settings)
+    }
+
+    var problems: [Int] { statuses.indices.filter { statuses[$0].needsAttention } }
+    var leftOutCount: Int { found?.leftOut.count ?? 0 }
+    func status(_ photo: Int) -> PhotoStatus { statuses.indices.contains(photo) ? statuses[photo] : .waiting }
+
+    // MARK: Looking around
+
+    /// Selects a photo, and looks through its camera if it has one.
+    func select(_ photo: Int?) {
+        selection = photo
+        viewport.visit(photo)
+    }
+
+    /// Goes to the next listed photo, or back.
+    func step(_ by: Int) {
+        let listed = showsProblems ? problems : Array(photos.indices)
+        guard !listed.isEmpty else { return }
+        guard let selection, let i = listed.firstIndex(of: selection) else { return select(by > 0 ? listed.first : listed.last) }
+        select(listed[(i + by + listed.count) % listed.count])
+    }
+
+    private func forgetResult() {
+        viewport.clear()
+        viewport.showCameras(showsCameras)
+        (progress, found, statuses, hasCameras, selection, showsProblems, splatCount) = (nil, nil, [], false, nil, false, 0)
+    }
+
+    // MARK: Photos
+
+    func choosePhotos() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        panel.allowedContentTypes = [.image, .movie, .folder]
+        panel.message = "Choose photos, a folder of photos, or a movie."
+        if panel.runModal() == .OK { add(panel.urls) }
+    }
+
+    /// Adds to the photos chosen so far, or starts over if a splat was already made.
+    func add(_ urls: [URL]) {
+        guard !isWorking, !isReading, !urls.isEmpty else { return }
+        if case .choosing = phase {} else {
+            if wouldLoseWork && !confirmLosingWork(action: "Start Over") { return }
+            reset()
+        }
+        (isReading, readProgress) = (true, 0)
+        let known = photos
+        reading = Task {
+            let work = Task.detached {
+                try PhotoInfo.collect(urls, adding: known) { share in
+                    try Task.checkCancellation()
+                    Task { @MainActor in if self.isReading { self.readProgress = share } }
+                }
+            }
+            let found = await withTaskCancellationHandler { try? await work.value } onCancel: { work.cancel() }
+            isReading = false
+            guard let found, !Task.isCancelled else { return }
+            photos = found.photos
+            selection = nil
+            unreadable = Array(Set(unreadable + found.unreadable)).sorted()
+        }
+    }
+
+    func stopReading() { reading?.cancel() }
+
+    func startOver() {
+        if wouldLoseWork && !confirmLosingWork(action: "Start Over") { return }
+        reset()
+    }
+
+    private func reset() {
+        engine?.stop()
+        engine = nil
+        forgetResult()
+        (phase, photos, unreadable, isSaved) = (.choosing, [], [], false)
+    }
+
+    // MARK: Making the splat
+
+    func start() {
+        guard photos.count >= 3, !isWorking else { return }
+        engine?.stop()
+        forgetResult()
+        (phase, isSaved, began) = (.working, false, Date())
+        let engine = SplatEngine(viewport: viewport)
+        self.engine = engine
+        engine.start(photos, settings) { [weak self] event in
+            Task { @MainActor in
+                guard let self, self.engine === engine else { return }
+                switch event {
+                case .progress(let progress): self.progress = progress
+                case .locating(let known):
+                    self.statuses = self.photos.indices.map { known.contains($0) ? .used : .waiting }
+                    self.hasCameras = true
+                case .placed(let found): self.placed(found)
+                case .training(let count): self.splatCount = count
+                case .finished(let count): (self.splatCount, self.phase, self.duration) = (count, .finished, Date().timeIntervalSince(self.began))
+                case .failed(let message): self.phase = .failed(message)
+                case .stopped: break
+                }
+            }
+        }
+    }
+
+    private func placed(_ found: Reconstruction) {
+        self.found = found
+        var statuses = [PhotoStatus](repeating: .waiting, count: photos.count)
+        for shot in found.shots { statuses[shot.photo] = found.doubt(shot).map { .doubtful($0) } ?? .used }
+        for photo in found.leftOut { statuses[photo.photo] = .leftOut(photo.reason) }
+        self.statuses = statuses
+        viewport.mark(Set(found.shots.filter { found.doubt($0) != nil }.map(\.photo)))
+    }
+
+    /// Keeps the photos, so that another training size can be tried.
+    func cancel() {
+        engine?.stop()
+        engine = nil
+        forgetResult()
+        phase = .choosing
+    }
+
+    /// Back to the photos and settings.
+    func changeSettings() {
+        if isFinished && !isSaved && !confirmLosingWork(action: "Go Back") { return }
+        cancel()
+    }
+
+    func export() {
+        guard isFinished, !isExporting, let engine else { return }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "ply") ?? .data]
+        let first = photos.first, name = first?.time != nil ? first?.url.deletingPathExtension() : first?.url.deletingLastPathComponent()
+        panel.nameFieldStringValue = "\(name?.lastPathComponent ?? "Splat").ply"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        isExporting = true
+        engine.export(to: url) { [weak self] error in
+            Task { @MainActor in
+                guard let self else { return }
+                self.isExporting = false
+                if let error { self.exportError = error } else if self.engine === engine { self.isSaved = true }
+            }
+        }
+    }
+
+    func confirmLosingWork(action: String) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = isWorking ? "Stop making this splat?" : "Discard this splat?"
+        alert.informativeText = isWorking ? "What is done so far will be lost." : "It has not been exported yet."
+        alert.addButton(withTitle: action)
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+}

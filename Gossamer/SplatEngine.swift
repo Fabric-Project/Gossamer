@@ -1,0 +1,104 @@
+import Foundation
+import GossamerCore
+import Metal
+import QuartzCore
+import Synchronization
+
+/// Runs one job on its own queue. The trainer never leaves that queue, which is also where the preview is drawn.
+final class SplatEngine: @unchecked Sendable {
+    enum Event: Sendable {
+        case progress(SplatProgress)
+        /// These photos have a camera so far.
+        case locating(Set<Int>)
+        case placed(Reconstruction)
+        case training(splats: Int)
+        case finished(splats: Int)
+        case failed(String)
+        case stopped
+    }
+
+    private struct Stopped: Error {}
+
+    private let queue = DispatchQueue(label: "local.gossamer.engine", qos: .userInitiated)
+    private let isStopped = Atomic(false)
+    private let viewport: Viewport
+    private var trainer: Trainer? // Only used on `queue`
+
+    init(viewport: Viewport) { self.viewport = viewport }
+
+    func stop() { isStopped.store(true, ordering: .relaxed) }
+
+    func start(_ photos: [PhotoInfo], _ settings: SplatSettings, report: @escaping @Sendable (Event) -> Void) {
+        queue.async { [self] in
+            let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Making a splat")
+            defer { ProcessInfo.processInfo.endActivity(activity) }
+            do {
+                try make(photos, settings, report)
+            } catch is Stopped {
+                trainer = nil
+                report(.stopped)
+            } catch {
+                trainer = nil
+                report(.failed(error.localizedDescription))
+            }
+        }
+    }
+
+    private func make(_ photos: [PhotoInfo], _ settings: SplatSettings, _ report: @escaping @Sendable (Event) -> Void) throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw GossamerError.unsupportedDevice("no Metal device") }
+        guard let model = Bundle.main.url(forResource: "vggt-1b-half", withExtension: "safetensors") else { throw GossamerError.model("no model in the app") }
+        // A few reports per second are enough for the window.
+        var last = Date.distantPast, lastStep: SplatStep?
+        func tell(_ progress: SplatProgress) throws {
+            if isStopped.load(ordering: .relaxed) { throw Stopped() }
+            guard progress.step != lastStep || Date().timeIntervalSince(last) > 0.2 else { return }
+            (last, lastStep) = (Date(), progress.step)
+            report(.progress(progress))
+        }
+
+        let trainer: Trainer
+        do { // Gives back the memory of the network before training
+            let job = try SplatJob(device: device, photos: photos, model: model, settings: settings)
+            let found = try job.findCameras(tell) { [self] scene in
+                guard !isStopped.load(ordering: .relaxed) else { return }
+                viewport.show(scene)
+                report(.locating(Set(scene.shots.map(\.photo))))
+            }
+            if isStopped.load(ordering: .relaxed) { throw Stopped() }
+            viewport.show(PreviewScene(found))
+            report(.placed(found))
+            trainer = try job.makeTrainer(found).trainer
+            if isStopped.load(ordering: .relaxed) { throw Stopped() }
+            viewport.showSplat(from: Orbit(found)) { [weak self] in self?.redraw() }
+            var drawn = Date.distantPast
+            try job.train(trainer) { progress, training in
+                try tell(progress)
+                // Right away while someone turns the view, otherwise now and then to show how it forms.
+                if Date().timeIntervalSince(drawn) > 0.25 { viewport.needsDrawing.store(true, ordering: .relaxed) }
+                if try viewport.draw(trainer) { drawn = Date() }
+                if training.iteration % 10 == 1 { report(.training(splats: training.splatCount)) }
+            }
+        }
+        self.trainer = trainer
+        viewport.needsDrawing.store(true, ordering: .relaxed)
+        _ = try viewport.draw(trainer)
+        report(.finished(splats: trainer.splatCount))
+    }
+
+    /// While training runs, the queue is busy and the training loop draws instead.
+    private func redraw() {
+        queue.async { [self] in
+            if let trainer { _ = try? viewport.draw(trainer) }
+        }
+    }
+
+    func export(to url: URL, done: @escaping @Sendable (String?) -> Void) {
+        queue.async { [self] in
+            do {
+                guard let trainer else { throw GossamerError.scene("There is no splat to export") }
+                try trainer.write(to: url)
+                done(nil)
+            } catch { done(error.localizedDescription) }
+        }
+    }
+}

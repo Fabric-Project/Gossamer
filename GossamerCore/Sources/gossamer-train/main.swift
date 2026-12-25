@@ -1,0 +1,86 @@
+import Foundation
+import GossamerCore
+import Metal
+
+// Trains on a COLMAP scene, then compares renders of the held-out photos with the real ones.
+
+func fail(_ message: String) -> Never {
+    FileHandle.standardError.write(Data((message + "\n").utf8))
+    exit(1)
+}
+
+let usage = "usage: gossamer-train <scene folder> [--images images] [--dssim 1] [--coverage 0.7] [--seed 0] [--output splats.ply] [--renders folder] [--profile 1] [--sparse folder with .bin files]"
+var arguments = Array(CommandLine.arguments.dropFirst())
+var values: [String: String] = [:]
+var folder: String?
+while let argument = arguments.first {
+    arguments.removeFirst()
+    if argument.hasPrefix("--") {
+        guard ["--images", "--dssim", "--coverage", "--seed", "--output", "--renders", "--profile", "--sparse"].contains(argument), let value = arguments.first else { fail(usage) }
+        arguments.removeFirst()
+        values[argument] = value
+    } else {
+        folder = argument
+    }
+}
+@MainActor func number(_ name: String, _ fallback: Float) -> Float {
+    guard let text = values[name] else { return fallback }
+    guard let value = Float(text) else { fail("\(name) needs a number\n\(usage)") }
+    return value
+}
+guard let folder else { fail(usage) }
+var options = TrainingOptions()
+options.loss.dssim = number("--dssim", 1)
+options.loss.l1 = 1 - options.loss.dssim
+options.coverage = number("--coverage", 0.7)
+options.seed = UInt64(number("--seed", 0))
+
+do {
+    var clock = Date()
+    func lap() -> Double { defer { clock = Date() }; return Date().timeIntervalSince(clock) }
+    let scene = try ColmapScene(folder: URL(fileURLWithPath: folder), images: values["--images"] ?? "images",
+                                sparse: values["--sparse"].map { URL(fileURLWithPath: $0) })
+    let trainer = try Trainer(device: MTLCreateSystemDefaultDevice()!, scene: scene, options: options)
+    print(String(format: "loaded %d photos and %d points in %.1f s", scene.train.count, scene.points.count, lap()))
+    var before: [String: Double] = [:]
+    try trainer.train(profile: values["--profile"] != nil) { p in
+        if values["--profile"] != nil, [200, 400, 600, 800, 999].contains(p.iteration) {
+            let now = trainer.stageMilliseconds
+            let spent = now.merging(before) { total, earlier in total - earlier }.sorted { $0.value > $1.value }
+            print("GPU ms since the last report: " + spent.map { "\($0.key) \(Int($0.value))" }.joined(separator: ", "))
+            before = now
+        }
+        if p.iteration % 100 == 0 || p.iteration == 999 { print(String(format: "%4d  %8d splats  %6.1f s", p.iteration, p.splatCount, p.seconds)) }
+    }
+    print(String(format: "trained in %.1f s", lap()))
+    if let path = values["--output"] {
+        try trainer.write(to: URL(fileURLWithPath: path))
+        print(String(format: "saved \(path) in %.1f s", lap()))
+    }
+    let renders = try scene.test.map { try trainer.render($0.camera) }
+    if let path = values["--renders"] {
+        let directory = URL(fileURLWithPath: path)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        for (view, render) in zip(scene.test, renders) {
+            try render.writePNG(to: directory.appending(path: view.url.deletingPathExtension().lastPathComponent + ".png"))
+        }
+        _ = lap()
+    }
+    let quality = try concurrentQuality(scene.test.map(\.url), renders)
+    let count = Double(quality.count)
+    print(String(format: "%d held-out photos: PSNR %.2f dB, SSIM %.3f  (%.1f s)", quality.count,
+                 quality.reduce(0) { $0 + $1.psnr } / count, quality.reduce(0) { $0 + $1.ssim } / count, lap()))
+} catch {
+    fail("\(error)")
+}
+
+func concurrentQuality(_ urls: [URL], _ renders: [Photo]) throws -> [ImageQuality] {
+    let lock = NSLock()
+    nonisolated(unsafe) var results: [ImageQuality?] = Array(repeating: nil, count: urls.count)
+    DispatchQueue.concurrentPerform(iterations: urls.count) { i in
+        guard let photo = try? Photo(contentsOf: urls[i]) else { return }
+        let quality = ImageQuality(renders[i], photo)
+        lock.withLock { results[i] = quality }
+    }
+    return results.compactMap { $0 }
+}

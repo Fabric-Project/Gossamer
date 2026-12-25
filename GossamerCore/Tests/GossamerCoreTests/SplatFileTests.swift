@@ -1,0 +1,35 @@
+import Foundation
+import Metal
+import Testing
+@testable import GossamerCore
+
+@Suite struct SplatFileTests {
+    /// The layout every 3DGS viewer reads: named float properties, with harmonics grouped by color.
+    @Test func writesTheStandardLayout() throws {
+        let splats = RasterizerTests.scene(count: 3), rest = RasterizerTests.rest(count: 3)
+        let model = try SplatModel(device: MTLCreateSystemDefaultDevice()!, geometry: splats.flatMap(\.floats), rest: rest)
+        let url = FileManager.default.temporaryDirectory.appending(path: "gossamer-\(UUID().uuidString).ply")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try model.writePLY(to: url)
+
+        let data = try Data(contentsOf: url), end = try #require(data.range(of: Data("end_header\n".utf8))).upperBound
+        let lines = String(decoding: data[..<end], as: UTF8.self).split(separator: "\n")
+        #expect(lines.prefix(3) == ["ply", "format binary_little_endian 1.0", "element vertex 3"])
+        let names = lines.filter { $0.hasPrefix("property float ") }.map { String($0.dropFirst(15)) }
+        #expect(names.count == 62 && data.count == end + 3 * 62 * 4)
+        func value(_ i: Int, _ name: String) throws -> Float {
+            let column = try #require(names.firstIndex(of: name))
+            return data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: end + (i * 62 + column) * 4, as: Float.self) }
+        }
+        for i in 0..<3 {
+            #expect(try ["x", "y", "z"].map { try value(i, $0) } == [splats[i].position.x, splats[i].position.y, splats[i].position.z])
+            #expect(try value(i, "opacity") == splats[i].opacityLogit)
+            #expect(try value(i, "scale_2") == splats[i].logScale.z)
+            #expect(try value(i, "rot_0") == splats[i].rotation.x && value(i, "rot_3") == splats[i].rotation.w)
+            #expect(try value(i, "f_dc_1") == splats[i].dc.y)
+            for (k, c) in [(0, 0), (14, 0), (0, 1), (7, 2)] {
+                #expect(try value(i, "f_rest_\(c * 15 + k)") == rest[i * 45 + k * 3 + c])
+            }
+        }
+    }
+}

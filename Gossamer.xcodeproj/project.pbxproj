@@ -1,0 +1,202 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+		4B0000000000000000000001 /* GossamerCore in Frameworks */ = {isa = PBXBuildFile; productRef = 4B0000000000000000000002 /* GossamerCore */; };
+		4B0000000000000000000003 /* Gossamer.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Gossamer.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		4B0000000000000000000004 /* Gossamer */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Gossamer; sourceTree = "<group>"; };
+		4B0000000000000000000005 = {
+			isa = PBXGroup;
+			children = (
+				4B0000000000000000000004 /* Gossamer */,
+				4B0000000000000000000006 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		4B0000000000000000000006 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				4B0000000000000000000003 /* Gossamer.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		4B0000000000000000000007 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		4B0000000000000000000008 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				4B0000000000000000000001 /* GossamerCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		4B0000000000000000000009 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		4B0000000000000000000013 /* Copy the model */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/../Data/kata-model/vggt-1b-half.safetensors",
+			);
+			name = "Copy the model";
+			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/vggt-1b-half.safetensors",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "# Too large for git. The README says how to make it. A clone takes no extra space.\nif [ ! -f \"$SCRIPT_INPUT_FILE_0\" ]; then\n  echo \"error: $SCRIPT_INPUT_FILE_0 is missing. Make it with 'swift run -c release gossamer pack', see README.md.\"\n  exit 1\nfi\ncp -fc \"$SCRIPT_INPUT_FILE_0\" \"$SCRIPT_OUTPUT_FILE_0\" || cp -f \"$SCRIPT_INPUT_FILE_0\" \"$SCRIPT_OUTPUT_FILE_0\"\n";
+		};
+		4B000000000000000000000A /* Gossamer */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 4B000000000000000000000B;
+			buildPhases = (
+				4B0000000000000000000007 /* Sources */,
+				4B0000000000000000000008 /* Frameworks */,
+				4B0000000000000000000009 /* Resources */,
+				4B0000000000000000000013 /* Copy the model */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				4B0000000000000000000004 /* Gossamer */,
+			);
+			name = Gossamer;
+			packageProductDependencies = (
+				4B0000000000000000000002 /* GossamerCore */,
+			);
+			productName = Gossamer;
+			productReference = 4B0000000000000000000003 /* Gossamer.app */;
+			productType = "com.apple.product-type.application";
+		};
+		4B000000000000000000000C /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastUpgradeCheck = 2610;
+			};
+			buildConfigurationList = 4B000000000000000000000D;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 4B0000000000000000000005;
+			packageReferences = (
+				4B000000000000000000000E /* XCLocalSwiftPackageReference "GossamerCore" */,
+			);
+			productRefGroup = 4B0000000000000000000006 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				4B000000000000000000000A /* Gossamer */,
+			);
+		};
+		4B000000000000000000000F /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				ENABLE_TESTABILITY = YES;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		4B0000000000000000000010 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				SDKROOT = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+		4B0000000000000000000011 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = arm64;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.graphics-design";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
+				MARKETING_VERSION = 0.1;
+				PRODUCT_BUNDLE_IDENTIFIER = local.gossamer.Gossamer;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+			};
+			name = Debug;
+		};
+		4B0000000000000000000012 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = arm64;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.graphics-design";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
+				MARKETING_VERSION = 0.1;
+				PRODUCT_BUNDLE_IDENTIFIER = local.gossamer.Gossamer;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+			};
+			name = Release;
+		};
+		4B000000000000000000000B = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				4B0000000000000000000011 /* Debug */,
+				4B0000000000000000000012 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		4B000000000000000000000D = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				4B000000000000000000000F /* Debug */,
+				4B0000000000000000000010 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		4B000000000000000000000E /* XCLocalSwiftPackageReference "GossamerCore" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = GossamerCore;
+		};
+		4B0000000000000000000002 /* GossamerCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = GossamerCore;
+		};
+	};
+	rootObject = 4B000000000000000000000C /* Project object */;
+}

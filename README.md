@@ -8,7 +8,6 @@ Gossamer is a native app written in Swift and Metal.
 
 <img width="1556" height="1233" alt="image" src="https://github.com/user-attachments/assets/fea29cb2-3de1-4b91-9d31-9f1a57f811fc" />
 
-<img width="1556" height="1233" alt="image" src="https://github.com/user-attachments/assets/10950353-9a6e-402a-84d8-7a98a108c422" />
 
 ## Features
 
@@ -35,35 +34,11 @@ From a folder of photos to a finished splat, on an M1 Max:
 
 Training used at most 6.2 GB of GPU memory (Stump).
 
-## Accuracy
-
-**Cameras.** Every photo was placed, within a fraction of a degree of COLMAP:
-
-| Scene | Photos placed | Largest rotation error |
-|---|---|---|
-| Stump | 125 of 125 | 0.37° |
-| Truck | 251 of 251 | 0.57° |
-| Bonsai | 292 of 292 | 0.58° |
-
-Part of that is by design: Gossamer finds where each photo is centered, while COLMAP assumes the middle.
-
-**Training.** Starting from the same COLMAP cameras, quality is on par with the original InstantGS:
-
-| Scene | Gossamer PSNR | InstantGS PSNR | Gossamer SSIM | InstantGS SSIM |
-|---|---|---|---|---|
-| Stump | 27.10 dB | 27.14 dB | 0.798 | 0.800 |
-| Truck | 25.47 dB | 25.36 dB | 0.890 | 0.889 |
-| Bonsai | 30.67 dB | 30.72 dB | 0.935 | 0.937 |
-
-PSNR and SSIM compare renders with every 8th photo, which training never saw. One run each.
-[How we measure](docs/DEVELOPMENT.md#benchmarks) has the settings and commands.
-
-
 ## Getting started
 
 ### Download
 
-Coming soon: a code-signed release of Gossamer on GitHub.
+[Download code-signed latest release of Gossamer](https://github.com/Fabric-Project/Gossamer/releases).
 
 ### Developers
 

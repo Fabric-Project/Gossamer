@@ -82,6 +82,10 @@ import simd
         #expect(!solveSymmetric(&bad, &c, 2))
     }
 
+    @Test func descriptorBytesBecomeHalves() {
+        #expect(FeatureMatcher.halves == (0..<256).map { (Float16($0) / 512).bitPattern })
+    }
+
     /// Observations computed from COLMAP's cameras and points have an exact answer, which the solver must find again.
     @Test func bundleAdjustmentRecoversNudgedCameras() throws {
         let scene = try ColmapScene(folder: Self.folder, images: "images", holdOut: false)

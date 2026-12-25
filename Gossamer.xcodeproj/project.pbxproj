@@ -5,9 +5,35 @@
 	};
 	objectVersion = 77;
 	objects = {
+
+/* Begin PBXBuildFile section */
 		4B0000000000000000000001 /* GossamerCore in Frameworks */ = {isa = PBXBuildFile; productRef = 4B0000000000000000000002 /* GossamerCore */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
 		4B0000000000000000000003 /* Gossamer.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Gossamer.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		4B0000000000000000000004 /* Gossamer */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Gossamer; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		4B0000000000000000000004 /* Gossamer */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Gossamer;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		4B0000000000000000000008 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				4B0000000000000000000001 /* GossamerCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
 		4B0000000000000000000005 = {
 			isa = PBXGroup;
 			children = (
@@ -24,47 +50,12 @@
 			name = Products;
 			sourceTree = "<group>";
 		};
-		4B0000000000000000000007 /* Sources */ = {
-			isa = PBXSourcesBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-		4B0000000000000000000008 /* Frameworks */ = {
-			isa = PBXFrameworksBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-				4B0000000000000000000001 /* GossamerCore in Frameworks */,
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-		4B0000000000000000000009 /* Resources */ = {
-			isa = PBXResourcesBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-		4B0000000000000000000013 /* Copy the model */ = {
-			isa = PBXShellScriptBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-			);
-			inputPaths = (
-				"$(SRCROOT)/Model/vggt-mu-half.safetensors",
-			);
-			name = "Copy the model";
-			outputPaths = (
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/vggt-mu-half.safetensors",
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-			shellPath = /bin/sh;
-			shellScript = "# In Git LFS. A clone of the file takes no extra space.\nif [ ! -f \"$SCRIPT_INPUT_FILE_0\" ] || [ \"$(stat -f %z \"$SCRIPT_INPUT_FILE_0\")\" -lt 1000000 ]; then\n  echo \"error: $SCRIPT_INPUT_FILE_0 is not downloaded. Run 'git lfs install' and 'git lfs pull' in the repository.\"\n  exit 1\nfi\ncp -fc \"$SCRIPT_INPUT_FILE_0\" \"$SCRIPT_OUTPUT_FILE_0\" || cp -f \"$SCRIPT_INPUT_FILE_0\" \"$SCRIPT_OUTPUT_FILE_0\"\n";
-		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
 		4B000000000000000000000A /* Gossamer */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = 4B000000000000000000000B;
+			buildConfigurationList = 4B000000000000000000000B /* Build configuration list for PBXNativeTarget "Gossamer" */;
 			buildPhases = (
 				4B0000000000000000000007 /* Sources */,
 				4B0000000000000000000008 /* Frameworks */,
@@ -86,13 +77,16 @@
 			productReference = 4B0000000000000000000003 /* Gossamer.app */;
 			productType = "com.apple.product-type.application";
 		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
 		4B000000000000000000000C /* Project object */ = {
 			isa = PBXProject;
 			attributes = {
 				BuildIndependentTargetsInParallel = 1;
 				LastUpgradeCheck = 2610;
 			};
-			buildConfigurationList = 4B000000000000000000000D;
+			buildConfigurationList = 4B000000000000000000000D /* Build configuration list for PBXProject "Gossamer" */;
 			developmentRegion = en;
 			hasScannedForEncodings = 0;
 			knownRegions = (
@@ -103,6 +97,7 @@
 			packageReferences = (
 				4B000000000000000000000E /* XCLocalSwiftPackageReference "GossamerCore" */,
 			);
+			preferredProjectObjectVersion = 77;
 			productRefGroup = 4B0000000000000000000006 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
@@ -110,6 +105,48 @@
 				4B000000000000000000000A /* Gossamer */,
 			);
 		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		4B0000000000000000000009 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		4B0000000000000000000013 /* Copy the model */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/Model/vggt-mu-half.safetensors",
+			);
+			name = "Copy the model";
+			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/vggt-mu-half.safetensors",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "# In Git LFS. A clone of the file takes no extra space.\nif [ ! -f \"$SCRIPT_INPUT_FILE_0\" ] || [ \"$(stat -f %z \"$SCRIPT_INPUT_FILE_0\")\" -lt 1000000 ]; then\n  echo \"error: $SCRIPT_INPUT_FILE_0 is not downloaded. Run 'git lfs install' and 'git lfs pull' in the repository.\"\n  exit 1\nfi\ncp -fc \"$SCRIPT_INPUT_FILE_0\" \"$SCRIPT_OUTPUT_FILE_0\" || cp -f \"$SCRIPT_INPUT_FILE_0\" \"$SCRIPT_OUTPUT_FILE_0\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		4B0000000000000000000007 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
 		4B000000000000000000000F /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -139,16 +176,22 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ARCHS = arm64;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "-";
+				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = SHG3AW6YV7;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
-				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.graphics-design";
 				GENERATE_INFOPLIST_FILE = YES;
-				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.graphics-design";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
 				MARKETING_VERSION = 0.1;
-				PRODUCT_BUNDLE_IDENTIFIER = local.gossamer.Gossamer;
+				PRODUCT_BUNDLE_IDENTIFIER = graphics.fabric.gossamer;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 			};
 			name = Debug;
@@ -157,21 +200,30 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ARCHS = arm64;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "-";
+				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = SHG3AW6YV7;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
-				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.graphics-design";
 				GENERATE_INFOPLIST_FILE = YES;
-				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.graphics-design";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
 				MARKETING_VERSION = 0.1;
-				PRODUCT_BUNDLE_IDENTIFIER = local.gossamer.Gossamer;
+				PRODUCT_BUNDLE_IDENTIFIER = graphics.fabric.gossamer;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 			};
 			name = Release;
 		};
-		4B000000000000000000000B = {
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		4B000000000000000000000B /* Build configuration list for PBXNativeTarget "Gossamer" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				4B0000000000000000000011 /* Debug */,
@@ -180,7 +232,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		4B000000000000000000000D = {
+		4B000000000000000000000D /* Build configuration list for PBXProject "Gossamer" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				4B000000000000000000000F /* Debug */,
@@ -189,14 +241,21 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
 		4B000000000000000000000E /* XCLocalSwiftPackageReference "GossamerCore" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = GossamerCore;
 		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
 		4B0000000000000000000002 /* GossamerCore */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = GossamerCore;
 		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = 4B000000000000000000000C /* Project object */;
 }

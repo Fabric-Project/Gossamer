@@ -29,11 +29,11 @@ From a folder of photos to a finished splat, on an M1 Max:
 
 | Scene | Photos | Finding cameras | Training | Total | PSNR | SSIM |
 |---|---|---|---|---|---|---|
-| Stump | 125 | 19 s | 37 s | **56 s** | 27.67 dB | 0.816 |
-| Truck | 251 | 31 s | 28 s | **59 s** | 25.34 dB | 0.887 |
-| Bonsai | 292 | 74 s | 35 s | **109 s** | 31.60 dB | 0.949 |
+| Stump | 125 | 20 s | 34 s | **54 s** | 27.81 dB | 0.822 |
+| Truck | 251 | 37 s | 19 s | **56 s** | 25.80 dB | 0.902 |
+| Bonsai | 292 | 81 s | 28 s | **109 s** | 31.76 dB | 0.952 |
 
-Training used at most 6.2 GB of GPU memory (Stump). Camera and training times come from separate runs, and Total is their sum.
+Training used at most 6.2 GB of GPU memory (Stump).
 
 ## Accuracy
 
@@ -41,17 +41,19 @@ Training used at most 6.2 GB of GPU memory (Stump). Camera and training times co
 
 | Scene | Photos placed | Largest rotation error |
 |---|---|---|
-| Stump | 125 of 125 | 0.04° |
-| Truck | 251 of 251 | 0.04° |
-| Bonsai | 292 of 292 | 0.18° |
+| Stump | 125 of 125 | 0.37° |
+| Truck | 251 of 251 | 0.57° |
+| Bonsai | 292 of 292 | 0.58° |
+
+Part of that is by design: Gossamer finds where each photo is centered, while COLMAP assumes the middle.
 
 **Training.** Starting from the same COLMAP cameras, quality is on par with the original InstantGS:
 
 | Scene | Gossamer PSNR | InstantGS PSNR | Gossamer SSIM | InstantGS SSIM |
 |---|---|---|---|---|
 | Stump | 27.10 dB | 27.14 dB | 0.798 | 0.800 |
-| Truck | 25.45 dB | 25.36 dB | 0.890 | 0.889 |
-| Bonsai | 30.70 dB | 30.72 dB | 0.935 | 0.937 |
+| Truck | 25.47 dB | 25.36 dB | 0.890 | 0.889 |
+| Bonsai | 30.67 dB | 30.72 dB | 0.935 | 0.937 |
 
 PSNR and SSIM compare renders with every 8th photo, which training never saw. One run each.
 [How we measure](docs/DEVELOPMENT.md#benchmarks) has the settings and commands.

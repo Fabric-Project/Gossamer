@@ -25,23 +25,26 @@ measured. The scenes are Stump at 1/4 size, Bonsai at 1/2 size and Truck.
 `gossamer` runs what the app runs, and can compare the result with COLMAP and with photos left out of training:
 
 ```bash
-cd GossamerCore && swift run -c release gossamer ../../Data/tandt_db/tandt/truck/images --model ../Model/vggt-mu-half.safetensors --hold-out 8 --colmap ../../Data/tandt_db/tandt/truck --output truck.ply
+cd GossamerCore && swift run -c release gossamer ../../Data/tandt_db/tandt/truck/images --model ../Model/vggt-mu-half.safetensors --matches fast --hold-out 8 --colmap ../../Data/tandt_db/tandt/truck --output truck.ply
 ```
 
 With Pose Match Count at Fast. Rotation errors are against COLMAP's cameras:
 
 | Scene | Photos placed | Largest rotation error | Cameras | Training | PSNR | SSIM |
 |---|---|---|---|---|---|---|
-| Truck | 251 of 251 | 0.04° | 31 s | 28 s | 25.34 | 0.887 |
-| Stump | 125 of 125 | 0.04° | 19 s | 37 s | 27.67 | 0.816 |
-| Bonsai | 292 of 292 | 0.18° | 74 s | 35 s | 31.60 | 0.949 |
+| Truck | 251 of 251 | 0.57° | 37 s | 19 s | 25.80 | 0.902 |
+| Stump | 125 of 125 | 0.37° | 20 s | 34 s | 27.81 | 0.822 |
+| Bonsai | 292 of 292 | 0.58° | 81 s | 28 s | 31.76 | 0.952 |
 
-Training and quality were measured with cameras that the network guessed for all photos instead of 100, which are equally exact.
 Training used up to 6.2 GB of GPU memory (Stump).
+
+COLMAP assumes that every photo is centered on the lens; Gossamer finds the center of each photo. Shifting the center looks almost
+like turning the camera, so the two differ in rotation. When Gossamer assumed it too, the largest errors were 0.04° (Truck),
+0.04° (Stump) and 0.18° (Bonsai), but held-out photos came out worse: 25.36, 27.69 and 31.58 dB.
 
 Held-out photos take part in finding the cameras, as they do with COLMAP, but not in training.
 
-Measured before details were spread over the photo:
+Measured before details were spread over the photo, and with centers assumed in the middle:
 
 | Photos of Truck | Placed | Largest rotation error |
 |---|---|---|
@@ -55,9 +58,9 @@ Measured before details were spread over the photo:
 
 | Scene | Gossamer PSNR | InstantGS PSNR | Gossamer SSIM | InstantGS SSIM | Splats | Training |
 |---|---|---|---|---|---|---|
-| Stump (1/4 size) | 27.10 | 27.14 | 0.798 | 0.800 | 2.00M | 24 s |
-| Bonsai (1/2 size) | 30.70 | 30.72 | 0.935 | 0.937 | 0.83M | 24 s |
-| Truck | 25.45 | 25.36 | 0.890 | 0.889 | 0.99M | 29 s |
+| Stump (1/4 size) | 27.10 | 27.14 | 0.798 | 0.800 | 2.01M | 25 s |
+| Bonsai (1/2 size) | 30.67 | 30.72 | 0.935 | 0.937 | 0.83M | 22 s |
+| Truck | 25.47 | 25.36 | 0.890 | 0.889 | 0.99M | 21 s |
 
 With the options InstantGS uses for each scene:
 
@@ -83,7 +86,8 @@ cd GossamerCore && swift run -c release gossamer-train ../../Data/tandt_db/tandt
 3. Each photo is compared with the 24 whose embeddings are most similar: the same details are found in both (SIFT) and
    matched on the GPU. An exact solve of the first 100 cameras then places the other photos, strongest matches first.
    The details are spread over the whole photo, or a busy texture would take them all.
-4. A last solve finds the cameras, points, and each lens's focal lengths and distortion (bundle adjustment). Photos that are
+4. A last solve finds the cameras, points, each lens's focal lengths and distortion, and where each photo is centered, because phones
+   shift their crop (bundle adjustment). Photos that are
    not firmly tied to the largest set are taken back, and placed again from what is left.
 5. The photos are straightened where a lens bends by more than half a pixel, and training starts.
 
@@ -135,8 +139,8 @@ pixels and dims it to match, so turn on antialiasing in viewers that offer it. I
 ## Where training time goes
 
 On Truck, rendering and its backward pass take most of the time, and most of that is spent in the first 400 iterations at
-1/4 size: so few tiles cover the image that the ones with the longest splat lists hold up the rest. Working on the views
-of a batch at the same time, or splitting long tiles, should help.
+1/4 size: so few tiles cover the image that the ones with the longest splat lists held up the rest. Lists of more than 512
+splats are therefore cut into slices, which blend in parallel and are then joined. That took Truck's training from 30 to 19 s.
 
 ## Tests
 

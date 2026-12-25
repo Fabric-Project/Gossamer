@@ -105,7 +105,7 @@ import simd
         #expect(found.unplaced.count <= 2, "\(found.unplaced.map { photos[$0].url.lastPathComponent })")
         let scene = try ColmapScene(folder: RefineTests.folder, images: "images", holdOut: false)
         let known = Dictionary(uniqueKeysWithValues: scene.train.map { ($0.url.lastPathComponent, $0.camera) })
-        let comparison = PoseComparison(estimated: found.shots.map(\.camera), reference: found.shots.map { known[photos[$0.photo].url.lastPathComponent]! })
+        let comparison = PoseComparison(estimated: found.shots.map { aimed($0.camera) }, reference: found.shots.map { known[photos[$0.photo].url.lastPathComponent]! })
         #expect(comparison.rotationErrors.max()! < 0.5 && comparison.positionErrors.max()! < 0.02, "\(comparison)")
     }
 

@@ -9,6 +9,7 @@ struct ViewUniforms {
     var background, eye: SIMD4<Float>
     var minAlpha, stopTransmittance, coverage: Float
     var splatCount, pairCount, degree: UInt32
+    var sliceLength: UInt32
 
     init(_ camera: Camera, settings: RenderSettings, splatCount: Int, degree: Int) {
         (row0, row1, row2) = (SIMD4(camera.rotation.0, camera.translation.x), SIMD4(camera.rotation.1, camera.translation.y),
@@ -18,10 +19,13 @@ struct ViewUniforms {
         tiles = (size &+ SIMD2(15, 7)) / SIMD2(16, 8)
         (background, eye) = (SIMD4(settings.background, 0), SIMD4(camera.position, 0))
         (minAlpha, stopTransmittance, coverage) = (settings.minAlpha, settings.stopTransmittance, settings.coverage)
+        sliceLength = UInt32(settings.sliceLength)
         (self.splatCount, pairCount, self.degree) = (UInt32(splatCount), 0, UInt32(degree))
     }
 
     var tileCount: Int { Int(tiles.x * tiles.y) }
+    /// At most this many slices exist, since only lists longer than a slice are cut.
+    var sliceLimit: Int { 2 * Int(pairCount) / Int(sliceLength) }
     var pixelCount: Int { Int(size.x * size.y) }
 }
 
@@ -30,7 +34,7 @@ struct ViewUniforms {
 /// 1. Project every splat, sort splats front to back, and count the tiles each one touches.
 /// 2. Write one (tile, splat) pair per touched tile, in depth order, then sort the pairs by tile.
 ///    The sort is stable, so each tile's list stays in depth order.
-/// 3. Blend each tile, or run the backward pass over the same lists.
+/// 3. Blend each tile, or run the backward pass over the same lists. Long lists are cut into slices that run in parallel.
 ///
 /// The CPU sizes the pair buffers between 1 and 2. Views of one batch keep their results in separate slots.
 public final class Rasterizer {
@@ -41,7 +45,7 @@ public final class Rasterizer {
         var uniforms: ViewUniforms
         var slot: Int
         var order, offsets, visible: MTLBuffer
-        var pairSplats, ranges: MTLBuffer?
+        var pairSplats, ranges, slices, sliceOffsets, sliceStates: MTLBuffer?
 
         func projectedOffset() -> Int { slot * Int(uniforms.splatCount) * Rasterizer.projectedStride }
         func sumOffset() -> Int { slot * Int(uniforms.splatCount) * Rasterizer.sumStride }
@@ -49,7 +53,7 @@ public final class Rasterizer {
 
     let gpu: GPU
     private let primitives: Primitives
-    private let project, count, emit, findRanges, renderTiles, backward, backwardStatistics, writeGradients: MTLComputePipelineState
+    private let project, count, emit, findRanges, countSlices, cutSlices, joinSlices, renderTiles, backward, backwardStatistics, writeGradients: MTLComputePipelineState
 
     /// GPU time of each stage of the last call.
     public var timings: [(stage: String, seconds: Double)] { gpu.timings }
@@ -71,6 +75,9 @@ public final class Rasterizer {
         count = try make("countPairs")
         emit = try make("emitPairs")
         findRanges = try make("findTileRanges")
+        countSlices = try make("countSlices")
+        cutSlices = try make("cutSlices")
+        joinSlices = try make("joinSlices")
         renderTiles = try make("renderTiles")
         backward = try make("backwardTiles")
         backwardStatistics = try make("backwardTiles", statistics: true)
@@ -203,14 +210,32 @@ public final class Rasterizer {
                 encoder.dispatch(threads: pairCount)
             }
         }
+        let sliceLimit = pass.uniforms.sliceLimit
+        let slices = try gpu.buffer("slices", length: sliceLimit * 12)
+        let sliceOffsets = try gpu.buffer("sliceOffsets", length: (tileCount + 1) * 4)
+        let sliceStates = try gpu.buffer("sliceStates", length: sliceLimit * 128 * 16)
+        try gpu.run("cut slices") {
+            try $0.compute { encoder in
+                encoder.set(countSlices, [1: ranges, 2: sliceOffsets])
+                bind(encoder)
+                encoder.dispatch(threads: tileCount + 1)
+                try primitives.encodeExclusiveSum(encoder, sliceOffsets, into: sliceOffsets, count: tileCount + 1)
+                encoder.set(cutSlices, [1: ranges, 2: sliceOffsets, 3: slices])
+                bind(encoder)
+                encoder.dispatch(threads: tileCount)
+            }
+        }
         try gpu.run("render tiles") {
             try $0.compute { encoder in
-                encoder.set(renderTiles, [1: projected, 2: ranges, 3: pairSplats, 4: image], offsets: [1: projectedOffset])
+                encoder.set(renderTiles, [1: projected, 2: ranges, 3: pairSplats, 4: image, 5: slices, 6: sliceOffsets, 7: sliceStates],
+                            offsets: [1: projectedOffset])
                 bind(encoder)
+                encoder.dispatch(groups: tileCount + sliceLimit, threads: 32)
+                encoder.set(joinSlices, [1: sliceOffsets, 2: sliceStates, 3: image])
                 encoder.dispatch(groups: tileCount, threads: 32)
             }
         }
-        (pass.pairSplats, pass.ranges) = (pairSplats, ranges)
+        (pass.pairSplats, pass.ranges, pass.slices, pass.sliceOffsets, pass.sliceStates) = (pairSplats, ranges, slices, sliceOffsets, sliceStates)
         return image
     }
 
@@ -224,10 +249,11 @@ public final class Rasterizer {
             try $0.clear(sums, offset: pass.sumOffset(), length: n * Self.sumStride)
             try $0.compute { encoder in
                 encoder.set(statistics ? backwardStatistics : backward,
-                            [1: projected, 2: pass.ranges!, 3: pass.pairSplats!, 4: image, 5: imageGradient, 6: sums],
+                            [1: projected, 2: pass.ranges!, 3: pass.pairSplats!, 4: image, 5: imageGradient, 6: sums,
+                             7: pass.slices!, 8: pass.sliceOffsets!, 9: pass.sliceStates!],
                             offsets: [1: pass.projectedOffset(), 6: pass.sumOffset()])
                 encoder.setBytes(&uniforms, length: MemoryLayout<ViewUniforms>.stride, index: 0)
-                encoder.dispatch(groups: uniforms.tileCount, threads: 32)
+                encoder.dispatch(groups: uniforms.tileCount + uniforms.sliceLimit, threads: 32)
             }
         }
         return sums

@@ -117,6 +117,9 @@ public struct RenderSettings: Sendable {
     /// cut off at tile edges in exchange for speed. Render with the value used in training.
     public var coverage: Float = 1
 
+    /// Tiles with more splats than this are worked on in parallel slices. Only affects speed.
+    var sliceLength = 512
+
     public init() {}
 }
 

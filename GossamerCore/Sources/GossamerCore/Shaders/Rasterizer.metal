@@ -162,6 +162,63 @@ kernel void findTileRanges(constant Uniforms& u [[buffer(0)]], device const uint
     if (i + 1 == u.pairCount || tileKeys[i + 1] != key) ranges[key][1] = i + 1;
 }
 
+// MARK: Slices of long lists
+//
+// A tile runs in one SIMD group, so without this the tile with the longest list holds up the whole GPU. Blending is
+// associative: slices of a list are blended side by side, each as if it were the first, then joined front to back.
+// Tiles with short lists skip all this.
+
+struct Slice { uint tile, begin, end; };
+
+/// What one thread group blends: a whole tile, or for groups past the last tile a slice of one.
+struct Work {
+    uint tile;
+    uint2 range;
+    bool isSlice;
+    uint state;   // Where the slice keeps its 128 pixels.
+};
+
+static uint sliceCount(constant Uniforms& u, uint2 range) {
+    uint length = range.y - range.x;
+    return length > u.sliceLength ? (length + u.sliceLength - 1) / u.sliceLength : 0;
+}
+
+/// False if the group has nothing to do.
+static bool makeWork(constant Uniforms& u, device const packed_uint2* ranges, device const Slice* slices,
+                     device const uint* sliceOffsets, uint group, thread Work& work) {
+    uint tiles = u.tiles.x * u.tiles.y;
+    work.isSlice = group >= tiles;
+    if (work.isSlice) {
+        uint i = group - tiles;
+        if (i >= sliceOffsets[tiles]) return false;
+        Slice slice = slices[i];
+        work.tile = slice.tile;
+        work.range = uint2(slice.begin, slice.end);
+        work.state = i * kTile.x * kTile.y;
+        return true;
+    }
+    work.tile = group;
+    work.range = ranges[group];
+    work.state = 0;
+    return sliceCount(u, work.range) == 0;
+}
+
+kernel void countSlices(constant Uniforms& u [[buffer(0)]], device const packed_uint2* ranges [[buffer(1)]],
+                        device uint* counts [[buffer(2)]], uint tile [[thread_position_in_grid]]) {
+    counts[tile] = tile < u.tiles.x * u.tiles.y ? sliceCount(u, ranges[tile]) : 0;
+}
+
+kernel void cutSlices(constant Uniforms& u [[buffer(0)]], device const packed_uint2* ranges [[buffer(1)]],
+                      device const uint* sliceOffsets [[buffer(2)]], device Slice* slices [[buffer(3)]],
+                      uint tile [[thread_position_in_grid]]) {
+    uint2 range = ranges[tile];
+    uint first = sliceOffsets[tile], count = sliceOffsets[tile + 1] - first;
+    for (uint k = 0; k < count; ++k) {
+        uint begin = range.x + k * u.sliceLength;
+        slices[first + k] = {tile, begin, min(begin + u.sliceLength, range.y)};
+    }
+}
+
 // MARK: Blending
 
 struct LanePixels {
@@ -191,11 +248,14 @@ static float4 splatAlpha(constant Uniforms& u, Projected s, float dx, float4 dy,
 
 kernel void renderTiles(constant Uniforms& u [[buffer(0)]], device const Projected* projected [[buffer(1)]],
                         device const packed_uint2* ranges [[buffer(2)]], device const uint* pairSplats [[buffer(3)]],
-                        device float4* image [[buffer(4)]],
-                        uint tile [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
-    LanePixels p = lanePixels(u, tile, lane);
+                        device float4* image [[buffer(4)]], device const Slice* slices [[buffer(5)]],
+                        device const uint* sliceOffsets [[buffer(6)]], device float4* states [[buffer(7)]],
+                        uint group [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
+    Work work;
+    if (!makeWork(u, ranges, slices, sliceOffsets, group, work)) return;
+    LanePixels p = lanePixels(u, work.tile, lane);
     float4 red = 0, green = 0, blue = 0, transmittance = select(float4(0), float4(1), p.inside);
-    uint2 range = ranges[tile];
+    uint2 range = work.range;
     for (uint i = range.x; i < range.y; ++i) {
         Projected s = projected[pairSplats[i]];
         float4 alpha = splatAlpha(u, s, p.x - s.mean[0], p.y - s.mean[1], transmittance);
@@ -206,10 +266,34 @@ kernel void renderTiles(constant Uniforms& u [[buffer(0)]], device const Project
         transmittance *= 1 - alpha;
         if ((i & 7) == 7 && simd_all(all(transmittance <= u.stopTransmittance))) break;
     }
+    if (work.isSlice) {
+        for (uint k = 0; k < 4; ++k) states[work.state + lane * 4 + k] = float4(red[k], green[k], blue[k], transmittance[k]);
+        return;
+    }
     for (uint k = 0; k < 4; ++k)
         if (p.inside[k])
             image[p.rows[k] * u.size.x + p.column] =
                 float4(float3(red[k], green[k], blue[k]) + transmittance[k] * u.background.xyz, transmittance[k]);
+}
+
+/// Joins a tile's slices into the image, and turns each slice's state into what lies in front of it.
+kernel void joinSlices(constant Uniforms& u [[buffer(0)]], device const uint* sliceOffsets [[buffer(1)]],
+                       device float4* states [[buffer(2)]], device float4* image [[buffer(3)]],
+                       uint tile [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
+    uint first = sliceOffsets[tile], last = sliceOffsets[tile + 1];
+    if (first == last) return;
+    LanePixels p = lanePixels(u, tile, lane);
+    for (uint k = 0; k < 4; ++k) {
+        float4 front = float4(0, 0, 0, 1);
+        for (uint i = first; i < last; ++i) {
+            device float4& state = states[(i * 32 + lane) * 4 + k];
+            float4 slice = state;
+            state = front;
+            front = float4(front.xyz + front.w * slice.xyz, front.w * slice.w);
+        }
+        if (p.inside[k])
+            image[p.rows[k] * u.size.x + p.column] = float4(front.xyz + front.w * u.background.xyz, front.w);
+    }
 }
 
 // Walks front to back again. The color behind splat i is the finished pixel minus everything up to i, so no
@@ -219,19 +303,24 @@ kernel void renderTiles(constant Uniforms& u [[buffer(0)]], device const Project
 kernel void backwardTiles(constant Uniforms& u [[buffer(0)]], device const Projected* projected [[buffer(1)]],
                           device const packed_uint2* ranges [[buffer(2)]], device const uint* pairSplats [[buffer(3)]],
                           device const float4* image [[buffer(4)]], device const float4* imageGradient [[buffer(5)]],
-                          device atomic_float* splatSums [[buffer(6)]],
-                          uint tile [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
-    LanePixels p = lanePixels(u, tile, lane);
+                          device atomic_float* splatSums [[buffer(6)]], device const Slice* slices [[buffer(7)]],
+                          device const uint* sliceOffsets [[buffer(8)]], device const float4* states [[buffer(9)]],
+                          uint group [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
+    Work work;
+    if (!makeWork(u, ranges, slices, sliceOffsets, group, work)) return;
+    LanePixels p = lanePixels(u, work.tile, lane);
+    float4 transmittance = select(float4(0), float4(1), p.inside);
     float4 gRed = 0, gGreen = 0, gBlue = 0, behind = 0;
     for (uint k = 0; k < 4; ++k) {
         if (!p.inside[k]) continue;
         uint pixel = p.rows[k] * u.size.x + p.column;
         float3 g = imageGradient[pixel].xyz;
         gRed[k] = g.x; gGreen[k] = g.y; gBlue[k] = g.z;
-        behind[k] = dot(image[pixel].xyz, g);
+        float4 front = work.isSlice ? states[work.state + lane * 4 + k] : float4(0, 0, 0, 1);
+        behind[k] = dot(image[pixel].xyz - front.xyz, g);
+        transmittance[k] = front.w;
     }
-    float4 transmittance = select(float4(0), float4(1), p.inside);
-    uint2 range = ranges[tile];
+    uint2 range = work.range;
     for (uint i = range.x; i < range.y; ++i) {
         uint splat = pairSplats[i];
         Projected s = projected[splat];

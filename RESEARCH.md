@@ -5,9 +5,8 @@ says that we measured them.
 
 ## Goal
 
-1. **Integrate VGGT-μ.** Done on branch `vggt-mu`, to be merged.
-2. **SprintGS in the trainer**, which now takes 28 to 37 s and is the largest single part. Its three changes one at a time: does each save
-   time without losing held-out PSNR?
+1. **Integrate VGGT-μ.** Done and merged.
+2. **SprintGS in the trainer.** Tried, nothing kept, see [below](#sprintgs-and-the-longest-list). Timing it led to a bigger gain of our own.
 3. **LoMa or ZIPP in place of SIFT.** Matching and features take 7 to 49 s. Compare time, photos kept and held-out PSNR.
 4. **Anything else below** that could still add speed or quality. Say which rows to drop, and why.
 
@@ -56,10 +55,31 @@ InstantGS is already newer and faster than nearly everything here, so only parts
 
 | | What it does | What it could do for Gossamer | Catch | Status |
 |---|---|---|---|---|
-| [SprintGS](https://arxiv.org/abs/2611.33796) | Computes loss and gradient in one pass, gives splats a smaller footprint early on, and removes finished, nearly clear splats. | Three separate changes to try. Each shortened training in the paper, and the loss barely affects quality. 2.15 times as fast as FastGS in total. | Measured on FastGS, and InstantGS already does some of this. The gain for us is unknown. | Abstract and parts read |
+| [SprintGS](https://arxiv.org/abs/2611.33796) | Computes loss and gradient in one pass, gives splats a smaller footprint early on, and removes finished, nearly clear splats. | Three separate changes to try. Each shortened training in the paper, and the loss barely affects quality. 2.15 times as fast as FastGS in total. | Measured on FastGS, and InstantGS already does some of this. The gain for us is unknown. | Tried 2026-12-25, dropped |
 | [SHrank](https://arxiv.org/abs/2611.38391) | An optimizer that keeps far less state for view-dependent color. | 1.7 times less peak memory at equal quality, for full-size photos on small Macs. | We just cut training memory by more than half, so it is not urgent. | Abstract read |
 | [EDGS](https://arxiv.org/abs/2504.13204) (CVPR 2026) | Starts from dense matched points, so no splats have to be added later. | Sharper fine detail. | Its matching alone took about 76 s on an A100. A [later study](https://arxiv.org/abs/2603.20714) finds that dense starts bring no consistent gain in looks when splats are added well, as InstantGS does, though shapes get more accurate. | Parts read |
 | [3DGS²-TR](https://arxiv.org/abs/2602.00395), [sampled second-order](https://arxiv.org/abs/2611.33698) | Better steps than Adam's, so fewer are needed. | Half the iterations in the first paper. | Compared with thousands of Adam steps. We take 1,000. | Abstracts read |
+
+### SprintGS, and the longest list
+
+Tried on 2026-12-25 with COLMAP cameras and every 8th photo held out. The savings are from before the change further down.
+
+| Change | Truck | Verdict |
+|---|---|---|
+| Loss and gradient in one pass | The loss takes 0.5 of 30 s | Nothing to gain |
+| Backward pass that hands on 2 values instead of 9 | Ours already keeps only these two per pixel | Nothing to gain |
+| Remove faint, settled splats sooner | 1 to 2 s, for 0.04 dB | Dropped |
+| Smaller footprints early on | 2 to 4 s for 0.10 to 0.14 dB as in the paper; 1.9 s for nothing if only until iteration 400 | Dropped: saves nothing on Truck after the change below, and Stump took 2 s longer |
+
+At 1/4 size, drawing took 0.47 µs times the longest list of splats in any one tile, whatever the total: one tile had 9,951 splats, the
+median 415. The rest of the GPU waited. Lists above 512 are now cut into slices that are blended side by side and then joined. Tile
+memory would not have helped, since the pixels being blended already stay in registers; the wait is for the chain of splats.
+
+| Training, one run each unless noted | Before | After | PSNR before | PSNR after |
+|---|---|---|---|---|
+| Truck | 29.6 s (2 runs) | 19.2 s (3 runs) | 25.38 | 25.39 |
+| Stump | 34.7 s | 31.7 s | 27.16 | 27.15 |
+| Bonsai | 33.8 s | 29.1 s | 31.11 | 31.11 |
 
 ## Difficult photos
 

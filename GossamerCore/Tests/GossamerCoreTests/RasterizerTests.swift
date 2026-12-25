@@ -1,7 +1,8 @@
 import Foundation
 import Metal
+import simd
 import Testing
-import GossamerCore
+@testable import GossamerCore
 
 @Suite struct RasterizerTests {
     let rasterizer = try! Rasterizer(device: MTLCreateSystemDefaultDevice()!)
@@ -93,6 +94,26 @@ import GossamerCore
             #expect(largest > 1e-3, "\(name) gradient is too small to test")
             #expect(worst / largest < 1e-3, "\(name): worst error \(worst), largest gradient \(largest)")
         }
+    }
+
+    /// Slices of 3 splats, so nearly every tile is cut, and most lists do not divide evenly.
+    @Test func cuttingLongListsIntoSlicesChangesNothing() throws {
+        let splats = Self.scene(count: 200), rest = Self.rest(count: 200)
+        var settings = Self.exact, results: [(image: [SIMD4<Float>], gradients: [Float])] = []
+        for length in [100_000, 3] {
+            settings.sliceLength = length
+            var image: [SIMD4<Float>] = []
+            let gradients = try rasterizer.gradients(splats, rest: rest, camera: Self.camera, settings: settings) {
+                image = $0
+                return $0.indices.map { SIMD4(sin(Float($0)), cos(Float($0) * 0.7), sin(Float($0) * 1.3), 0) }
+            }
+            results.append((image, gradients))
+        }
+        #expect(rasterizer.pairCount > 1000)
+        let (whole, cut) = (results[0], results[1])
+        #expect(zip(whole.image, cut.image).allSatisfy { simd_reduce_max(simd_abs($0 - $1)) < 1e-5 })
+        let largest = whole.gradients.map { abs($0) }.max()!
+        #expect(largest > 0 && zip(whole.gradients, cut.gradients).allSatisfy { abs($0 - $1) < 1e-4 * largest })
     }
 
     /// A long diagonal splat touches few of the tiles in its bounding box.

@@ -18,6 +18,7 @@ struct Uniforms {
     float minAlpha, stopTransmittance;
     float coverage;          // Scales the squared radius of the ellipse that decides which tiles list a splat.
     uint splatCount, pairCount, degree;
+    uint sliceLength;        // Longer tile lists are cut into slices of this many splats.
 };
 
 struct Splat {

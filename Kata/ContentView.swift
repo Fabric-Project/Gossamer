@@ -1,69 +1,220 @@
 import KataCore
-import Metal
 import SwiftUI
 
-/// Placeholder until scenes load from disk: renders a generated splat ball with KataCore.
 struct ContentView: View {
-    @State private var result: Result<Preview, Error>?
+    @Bindable var session: Session
 
     var body: some View {
         Group {
-            switch result {
-            case .success(let preview):
-                VStack {
-                    Image(decorative: preview.image, scale: 1).resizable().scaledToFit()
-                    Text(preview.caption).font(.callout).foregroundStyle(.secondary)
-                }
-            case .failure(let error):
-                ContentUnavailableView("Cannot render", systemImage: "exclamationmark.triangle",
-                                       description: Text(String(describing: error)))
-            case nil:
-                ProgressView()
-            }
+            if session.photos.isEmpty { EmptyScreen(session: session) } else { MainScreen(session: session) }
         }
-        .padding()
-        .frame(minWidth: 640, minHeight: 480)
-        .task { result = await Task.detached { Result { try Preview.make() } }.value }
+        .frame(minWidth: 760, minHeight: 520)
+        .dropDestination(for: URL.self) { urls, _ in
+            guard !session.isWorking else { return false }
+            session.add(urls)
+            return true
+        }
+        .alert("The splat could not be exported", isPresented: .init(get: { session.exportError != nil }, set: { if !$0 { session.exportError = nil } })) {} message: {
+            Text(session.exportError ?? "")
+        }
     }
 }
 
-struct Preview: @unchecked Sendable { // CGImage is immutable.
-    let image: CGImage
-    let caption: String
+private struct EmptyScreen: View {
+    let session: Session
 
-    static func make() throws -> Preview {
-        guard let device = MTLCreateSystemDefaultDevice() else { throw KataError.unsupportedDevice("no Metal device") }
-        let rasterizer = try Rasterizer(device: device)
-        let camera = Camera(translation: [0, 0, 3], focal: [900, 900], center: [480, 320], width: 960, height: 640)
-        let splats = ball(count: 100_000)
-        let pixels = try rasterizer.render(splats, camera: camera, settings: RenderSettings())
-        let milliseconds = rasterizer.timings.reduce(0) { $0 + $1.seconds } * 1000
-
-        var bytes = [UInt8]()
-        bytes.reserveCapacity(pixels.count * 4)
-        for pixel in pixels {
-            for channel in 0..<3 { bytes.append(UInt8(min(max(pixel[channel], 0), 1) * 255 + 0.5)) }
-            bytes.append(255)
+    var body: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "photo.on.rectangle.angled").font(.system(size: 52)).foregroundStyle(.secondary)
+            Text("Drop photos here").font(.title2.weight(.semibold))
+            Text("Use 50 or more photos of one place or thing, taken from all around it, that overlap a lot.")
+                .foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 380)
+            Button("Choose Photos…") { session.choosePhotos() }.controlSize(.large).keyboardShortcut(.defaultAction).disabled(session.isReading)
+            if session.isReading { ProgressView().controlSize(.small) }
+            if !session.unreadable.isEmpty { Text("None of these files could be read as photos.").foregroundStyle(.red) }
         }
-        guard let provider = CGDataProvider(data: Data(bytes) as CFData),
-              let image = CGImage(width: camera.width, height: camera.height, bitsPerComponent: 8, bitsPerPixel: 32,
-                                  bytesPerRow: camera.width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
-                                  provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
-        else { throw KataError.gpu("cannot create the preview image") }
-        return Preview(image: image, caption: "\(splats.count.formatted()) splats · "
-            + "\(milliseconds.formatted(.number.precision(.fractionLength(1)))) ms on \(device.name)")
+        .padding(40)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
+}
 
-    /// Splats on a unit sphere (Fibonacci spiral), flattened against its surface and colored by direction.
-    private static func ball(count: Int) -> [Splat] {
-        (0..<count).map { i in
-            let y = 1 - 2 * (Float(i) + 0.5) / Float(count), radius = sqrt(1 - y * y)
-            let angle = Float(i) * 2.3999632
-            let normal = SIMD3(radius * cos(angle), y, radius * sin(angle))
-            // Rotation that takes +z to the normal.
-            let rotation = SIMD4(1 + normal.z, -normal.y, normal.x, 0)
-            return Splat(position: normal, logScale: [-5.3, -5.3, -7], rotation: rotation, opacityLogit: 2, dc: normal * 1.4)
+private struct MainScreen: View {
+    let session: Session
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Group {
+                if session.hasPreview { PreviewView(viewport: session.viewport) } else { PhotoGrid(photos: session.photos) }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Divider()
+            Sidebar(session: session).frame(width: 270)
         }
     }
+}
+
+private struct PhotoGrid: View {
+    let photos: [PhotoInfo]
+
+    var body: some View {
+        ScrollView {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 110, maximum: 160), spacing: 8)], spacing: 8) {
+                ForEach(photos, id: \.url) { Thumbnail(url: $0.url) }
+            }
+            .padding(12)
+        }
+    }
+}
+
+private struct Thumbnail: View {
+    let url: URL
+    @State private var image: CGImage?
+
+    var body: some View {
+        Color.secondary.opacity(0.12)
+            .aspectRatio(4 / 3, contentMode: .fit)
+            .overlay { if let image { Image(decorative: image, scale: 1).resizable().scaledToFill() } }
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .accessibilityLabel(url.lastPathComponent)
+            .help(url.lastPathComponent)
+            .task {
+                image = await Task.detached(priority: .utility) { [url] in
+                    CGImageSourceCreateWithURL(url as CFURL, nil).flatMap {
+                        CGImageSourceCreateThumbnailAtIndex($0, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                                                                    kCGImageSourceThumbnailMaxPixelSize: 320] as CFDictionary)
+                    }
+                }.value
+            }
+    }
+}
+
+private struct Sidebar: View {
+    @Bindable var session: Session
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            switch session.phase {
+            case .choosing: choosing
+            case .working: working
+            case .finished: finished
+            case .failed(let message): failed(message)
+            }
+        }
+        .padding(18)
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    private var photoCount: String { session.photos.count == 1 ? "1 photo" : "\(session.photos.count) photos" }
+
+    @ViewBuilder private var choosing: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(photoCount).font(.title2.weight(.semibold))
+            NameList(title: "can't be read", names: session.unreadable)
+        }
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Training size").font(.headline)
+            Picker("Training size", selection: $session.size) { ForEach(TrainingSize.allCases) { Text($0.rawValue).tag($0) } }
+                .pickerStyle(.segmented).labelsHidden()
+            Text(session.size.note).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text("\(Self.duration(session.estimate(session.size)))").font(.callout).foregroundStyle(.secondary)
+        }
+        Spacer()
+        if session.photos.count < 50 {
+            Text("With fewer than 50 photos, some may be left out, and parts may be missing or blurry.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        VStack(spacing: 8) {
+            wide("Make Splat") { session.start() }.buttonStyle(.borderedProminent).tint(.blue).keyboardShortcut(.defaultAction).disabled(session.photos.count < 3 || session.isReading)
+            wide("Add Photos…") { session.choosePhotos() }.disabled(session.isReading)
+            wide("Remove All") { session.startOver() }
+        }
+        .controlSize(.large)
+    }
+
+    @ViewBuilder private var working: some View {
+        Text("Making your splat").font(.title2.weight(.semibold))
+        steps
+        if let progress = session.progress { Text("\(Self.duration(progress.remaining)) left").foregroundStyle(.secondary).monospacedDigit() }
+        if session.hasPreview { Text("\(session.splatCount.formatted()) splats").foregroundStyle(.secondary).monospacedDigit() }
+        leftOut
+        Spacer()
+        if session.hasPreview { hint }
+        wide("Cancel") { session.cancel() }.controlSize(.large).keyboardShortcut(.cancelAction)
+    }
+
+    @ViewBuilder private var finished: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Your splat is ready").font(.title2.weight(.semibold))
+            Text("\(session.splatCount.formatted()) splats from \(session.photos.count - session.leftOut.count) photos").foregroundStyle(.secondary)
+        }
+        leftOut
+        Spacer()
+        hint
+        VStack(spacing: 8) {
+            wide(session.isExporting ? "Exporting…" : session.isSaved ? "Export Again…" : "Export…") { session.export() }
+                .buttonStyle(.borderedProminent).tint(.blue).keyboardShortcut(.defaultAction).disabled(session.isExporting)
+            wide("Change Size and Redo") { session.changeSettings() }.disabled(session.isExporting)
+            wide("New Splat") { session.startOver() }.disabled(session.isExporting)
+        }
+        .controlSize(.large)
+    }
+
+    @ViewBuilder private func failed(_ message: String) -> some View {
+        Label("No splat this time", systemImage: "exclamationmark.triangle").font(.title2.weight(.semibold))
+        Text(message).fixedSize(horizontal: false, vertical: true)
+        Spacer()
+        VStack(spacing: 8) {
+            wide("Back to Photos") { session.changeSettings() }.buttonStyle(.borderedProminent).tint(.blue).keyboardShortcut(.defaultAction)
+            wide("New Splat") { session.startOver() }
+        }
+        .controlSize(.large)
+    }
+
+    private var steps: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            ForEach(SplatStep.allCases, id: \.self) { step in
+                let current = session.progress?.step.rawValue ?? 0, isCurrent = step.rawValue == current, isDone = step.rawValue < current
+                VStack(alignment: .leading, spacing: 5) {
+                    Label(step.title, systemImage: isDone ? "checkmark.circle.fill" : isCurrent ? "circle.dotted" : "circle")
+                        .fontWeight(isCurrent ? .semibold : .regular).foregroundStyle(isCurrent || isDone ? .primary : .secondary)
+                    if isCurrent { ProgressView(value: min(max(session.progress?.fraction ?? 0, 0), 1)).accessibilityLabel(step.title) }
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityValue(isDone ? "Done" : isCurrent ? "In progress" : "Waiting")
+            }
+        }
+    }
+
+    private var leftOut: some View { NameList(title: "left out, because they share too little with the others", names: session.leftOut) }
+    private var hint: some View { Text("Drag to turn, pinch to zoom, scroll with two fingers to move.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+
+    private func wide(_ title: String, _ action: @escaping () -> Void) -> some View { Button(action: action) { Text(title).frame(maxWidth: .infinity) } }
+
+    /// Rounded as much as an estimate deserves.
+    private static func duration(_ seconds: Double) -> String {
+        if seconds < 10 { return "A few seconds" }
+        if seconds < 55 { return "About \(Int((seconds / 5).rounded(.up)) * 5) seconds" }
+        let minutes = (seconds / 30).rounded() / 2
+        return minutes == 1 ? "About 1 minute" : "About \(minutes.formatted()) minutes"
+    }
+}
+
+/// "3 photos can't be read", with their names on demand.
+private struct NameList: View {
+    let title: String
+    let names: [String]
+
+    var body: some View {
+        if !names.isEmpty {
+            DisclosureGroup {
+                ScrollView { Text(names.joined(separator: "\n")).font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.frame(maxHeight: 120)
+            } label: {
+                Text("\(names.count) \(names.count == 1 ? "photo" : "photos") \(title)").font(.callout).fixedSize(horizontal: false, vertical: true)
+            }
+            .foregroundStyle(.secondary)
+        }
+    }
+}
+
+private extension SplatStep {
+    var title: String { switch self { case .findingCameras: "Finding cameras"; case .placingPhotos: "Placing photos"; case .training: "Training" } }
 }

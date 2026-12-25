@@ -9,14 +9,14 @@ func fail(_ message: String) -> Never {
     exit(1)
 }
 
-let usage = "usage: kata-train <scene folder> [--images images] [--dssim 1] [--coverage 0.7] [--seed 0] [--output splats.ply] [--renders folder] [--profile 1]"
+let usage = "usage: kata-train <scene folder> [--images images] [--dssim 1] [--coverage 0.7] [--seed 0] [--output splats.ply] [--renders folder] [--profile 1] [--sparse folder with .bin files]"
 var arguments = Array(CommandLine.arguments.dropFirst())
 var values: [String: String] = [:]
 var folder: String?
 while let argument = arguments.first {
     arguments.removeFirst()
     if argument.hasPrefix("--") {
-        guard ["--images", "--dssim", "--coverage", "--seed", "--output", "--renders", "--profile"].contains(argument), let value = arguments.first else { fail(usage) }
+        guard ["--images", "--dssim", "--coverage", "--seed", "--output", "--renders", "--profile", "--sparse"].contains(argument), let value = arguments.first else { fail(usage) }
         arguments.removeFirst()
         values[argument] = value
     } else {
@@ -38,7 +38,8 @@ options.seed = UInt64(number("--seed", 0))
 do {
     var clock = Date()
     func lap() -> Double { defer { clock = Date() }; return Date().timeIntervalSince(clock) }
-    let scene = try ColmapScene(folder: URL(fileURLWithPath: folder), images: values["--images"] ?? "images")
+    let scene = try ColmapScene(folder: URL(fileURLWithPath: folder), images: values["--images"] ?? "images",
+                                sparse: values["--sparse"].map { URL(fileURLWithPath: $0) })
     let trainer = try Trainer(device: MTLCreateSystemDefaultDevice()!, scene: scene, options: options)
     print(String(format: "loaded %d photos and %d points in %.1f s", scene.train.count, scene.points.count, lap()))
     var before: [String: Double] = [:]

@@ -10,6 +10,7 @@ let package = Package(
         .target(name: "KataCore", resources: [.copy("Shaders")]),
         .executableTarget(name: "kata-bench", dependencies: ["KataCore"]),
         .executableTarget(name: "kata-train", dependencies: ["KataCore"]),
+        .executableTarget(name: "kata", dependencies: ["KataCore"]),
         .testTarget(name: "KataCoreTests", dependencies: ["KataCore"]),
     ]
 )

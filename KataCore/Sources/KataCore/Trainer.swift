@@ -18,8 +18,14 @@ public struct TrainingOptions: Sendable {
 }
 
 public struct TrainingProgress: Sendable {
-    public var iteration, splatCount: Int
+    public var iteration, iterations, splatCount: Int
     public var seconds: Double
+}
+
+/// A photo to learn from, with the camera that took it. Both have the same size, and the photo no lens distortion.
+struct TrainingPhoto: Sendable {
+    var image: PixelImage
+    var camera: Camera
 }
 
 /// Fits splats to posed photos with the InstantGS schedule.
@@ -32,6 +38,7 @@ public final class Trainer {
     public let options: TrainingOptions
     let gpu: GPU
     let rasterizer: Rasterizer
+    private let processor: ImageProcessor
     let state: TrainingState
     private let loss: Loss
     private let optimizer: Optimizer
@@ -44,49 +51,47 @@ public final class Trainer {
     private var stack: [Int] = []
     private var averages: MTLBuffer?
 
-    public init(device: MTLDevice, scene: ColmapScene, options: TrainingOptions = TrainingOptions()) throws {
+    /// Learns from the scene's training photos at full size.
+    public convenience init(device: MTLDevice, scene: ColmapScene, options: TrainingOptions = TrainingOptions()) throws {
+        let gpu = try GPU(device: device), photos = try PhotoSet(scene.train.map { try PhotoInfo($0.url) }, processor: ImageProcessor(gpu: gpu), room: 0)
+        var loaded: [TrainingPhoto] = []
+        try photos.resized(Array(scene.train.indices), longestSide: nil) { loaded += $0.map { TrainingPhoto(image: $0.image, camera: scene.train[$0.photo].camera) } }
+        try self.init(gpu: gpu, photos: loaded, points: scene.points, options: options)
+    }
+
+    init(gpu: GPU, photos: [TrainingPhoto], points: [ColmapScene.Point], options: TrainingOptions) throws {
         self.options = options
-        gpu = try GPU(device: device)
+        self.gpu = gpu
+        processor = try ImageProcessor(gpu: gpu)
         rasterizer = try Rasterizer(gpu: gpu)
         loss = try Loss(gpu: gpu)
         optimizer = try Optimizer(gpu: gpu)
         detail = try Detail(gpu: gpu)
-        radius = scene.radius
+        radius = ColmapScene.radius(of: photos.map(\.camera))
         random = SeededRandom(state: options.seed)
-        targets = try Self.loadTargets(scene.train, device: device)
-        state = try TrainingState(device: device, geometry: initialSplats(scene.points).flatMap(\.floats), rest: nil, step: 0)
+        let images = photos.map(\.image), levels = [images, try processor.shrink(images, by: 2), try processor.shrink(images, by: 4)]
+        targets = photos.indices.map { i in
+            levels.map { Target(camera: photos[i].camera.resized(width: $0[i].width, height: $0[i].height), pixels: $0[i].pixels) }
+        }
+        state = try TrainingState(device: gpu.device, geometry: initialSplats(points).flatMap(\.floats), rest: nil, step: 0)
     }
 
     public var splatCount: Int { state.model.count }
-
-    private static func loadTargets(_ views: [ColmapScene.View], device: MTLDevice) throws -> [[Target]] {
-        let results = try concurrentMap(views.count) { i in
-            let photo = try Photo(contentsOf: views[i].url)
-            return [photo, photo.downscaled(by: 2), photo.downscaled(by: 4)]
-        }
-        return try results.enumerated().map { i, sizes in
-            try sizes.map { photo in
-                guard let pixels = device.makeBuffer(bytes: photo.rgba, length: photo.rgba.count, options: .storageModeShared) else {
-                    throw KataError.gpu("not enough memory for the photos")
-                }
-                return Target(camera: views[i].camera.resized(width: photo.width, height: photo.height), pixels: pixels)
-            }
-        }
-    }
 
     /// Milliseconds of GPU time per stage so far. Only recorded while training with `profile`.
     public var stageMilliseconds: [String: Double] {
         gpu.timings.reduce(into: [:]) { $0[$1.stage, default: 0] += $1.seconds * 1000 }
     }
 
-    /// `profile` runs every stage on its own to time it, which slows training down.
-    public func train(profile: Bool = false, progress: (TrainingProgress) -> Void = { _ in }) throws {
+    /// `progress` may throw to stop, or call `draw` or `render`. `profile` runs every stage on its own to time it, which slows
+    /// training down.
+    public func train(profile: Bool = false, progress: (TrainingProgress) throws -> Void = { _ in }) throws {
         gpu.isDeferred = !profile
         defer { gpu.isDeferred = false }
         let start = Date()
         for i in 1..<schedule.iterations {
             try step(i)
-            progress(TrainingProgress(iteration: i, splatCount: splatCount, seconds: Date().timeIntervalSince(start)))
+            try progress(TrainingProgress(iteration: i, iterations: schedule.iterations, splatCount: splatCount, seconds: Date().timeIntervalSince(start)))
         }
         try gpu.commit(wait: true)
         applyAverages()
@@ -153,6 +158,14 @@ public final class Trainer {
         }
         stack += skipped
         return batch
+    }
+
+    /// Draws what `camera` sees into a texture of its size, which holds display values.
+    public func draw(_ camera: Camera, to texture: MTLTexture) throws {
+        precondition(camera.width == texture.width && camera.height == texture.height)
+        let (_, image) = try rasterizer.render(state.model, camera: camera, degree: 3, settings: options.renderSettings)
+        try gpu.run("present") { try processor.present(image, to: texture, $0) }
+        try gpu.commit(wait: true)
     }
 
     public func render(_ camera: Camera) throws -> Photo {

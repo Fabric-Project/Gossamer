@@ -8,6 +8,8 @@ enum Benchmark {
     static let root = URL(fileURLWithPath: ProcessInfo.processInfo.environment["KATA_DATA"]
         ?? URL(fileURLWithPath: #filePath).appending(path: "../../../../../Data").standardized.path)
     static var isDownloaded: Bool { FileManager.default.fileExists(atPath: root.appending(path: "tandt_db/tandt/truck/sparse/0/images.bin").path) }
+    static let vggt = root.appending(path: "vggt-1b/model.safetensors")
+    static var hasVGGT: Bool { (try? FileManager.default.attributesOfItem(atPath: vggt.path)[.size] as? Int) == 5_026_367_224 }
 }
 
 @Suite(.enabled(if: Benchmark.isDownloaded)) struct ColmapSceneTests {
@@ -82,13 +84,19 @@ enum Benchmark {
                 "median color error should form a valley around offset 0: \(errors)")
     }
 
-    @Test func downscalingAveragesTheCoveredPixels() {
-        // 4x1 to 2x1 with a triangle filter two source pixels wide on each side: weights 3/8, 3/8, 1/8, 0 inside
-        // the image, normalized by their sum.
-        let photo = Photo(width: 4, height: 1, rgba: [0, 0, 0, 255, 80, 0, 0, 255, 160, 0, 0, 255, 240, 0, 0, 255])
-        let half = photo.downscaled(by: 2)
-        #expect(half.width == 2 && half.height == 1)
-        // (0 * .75 + 80 * .75 + 160 * .25) / 1.75 = 57.1, and by symmetry 240 - 57.1.
-        #expect(half.rgba[0] == 57 && half.rgba[4] == 183)
+    @Test func savedCamerasAndPointsReadBack() throws {
+        let folder = Benchmark.root.appending(path: "tandt_db/tandt/truck")
+        let scene = try ColmapScene(folder: folder, images: "images", holdOut: false)
+        let output = FileManager.default.temporaryDirectory.appending(path: "kata-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: output) }
+        try ColmapScene.write(views: scene.train, points: scene.points, to: output)
+        let copy = try ColmapScene(folder: folder, images: "images", sparse: output, holdOut: false)
+        try #require(copy.train.count == scene.train.count && copy.points.count == scene.points.count)
+        for (a, b) in zip(copy.train, scene.train) {
+            #expect(a.url == b.url)
+            #expect(simd_distance(a.camera.rotation.2, b.camera.rotation.2) < 1e-6 && simd_distance(a.camera.position, b.camera.position) < 1e-5)
+            #expect(simd_distance(a.camera.focal, b.camera.focal) < 1e-3)
+        }
+        #expect(zip(copy.points, scene.points).allSatisfy { $0.position == $1.position && $0.color == $1.color })
     }
 }

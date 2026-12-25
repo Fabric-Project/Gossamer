@@ -1,0 +1,238 @@
+import Foundation
+import Metal
+import Testing
+import simd
+@testable import KataCore
+
+/// Real photos and COLMAP's geometry of Truck.
+@Suite(.enabled(if: Benchmark.isDownloaded)) struct RefineTests {
+    static let folder = Benchmark.root.appending(path: "tandt_db/tandt/truck")
+
+    private func nudged(_ camera: Camera, degrees: Float, distance: Float, _ random: inout SeededRandom) -> Camera {
+        func direction() -> SIMD3<Float> { simd_normalize(SIMD3.random(in: -1...1, using: &random)) }
+        let turn = simd_float3x3(simd_quatf(angle: degrees * .pi / 180, axis: direction()))
+        let r = simd_float3x3(rows: [camera.rotation.0, camera.rotation.1, camera.rotation.2]) * turn, rows = r.transpose
+        let center = camera.position + distance * direction()
+        var copy = camera
+        (copy.rotation, copy.translation) = ((rows[0], rows[1], rows[2]), -(r * center))
+        return copy
+    }
+
+    @Test func featuresFollowARotatedPhoto() throws {
+        let photo = try Photo(contentsOf: Self.folder.appending(path: "images/000001.jpg")).referenceTriangle(490, 273)
+        let (w, h) = (photo.width, photo.height)
+        // A quarter turn is exact, so the same features must come back: (x, y) moves to (h - y, x).
+        var pixels = [UInt8](repeating: 255, count: w * h * 4)
+        for y in 0..<h { for x in 0..<w { for c in 0..<4 { pixels[(x * h + h - 1 - y) * 4 + c] = photo.rgba[(y * w + x) * 4 + c] } } }
+        let a = Features(photo), b = Features(Photo(width: h, height: w, rgba: pixels))
+        #expect(a.count > 300)
+        let matches = try FeatureMatcher(gpu: GPU(device: MTLCreateSystemDefaultDevice()!), features: [a, b]).match([(0, 1)])[0]
+        try #require(!matches.isEmpty)
+        let errors = matches.map { simd_distance(SIMD2(Float(h) - a.positions[$0.a].y, a.positions[$0.a].x), b.positions[$0.b]) }.sorted()
+        #expect(matches.count > a.count / 2, "\(matches.count) of \(a.count)")
+        #expect(errors[errors.count / 2] < 0.1 && errors[errors.count * 9 / 10] < 0.5, "\(errors[errors.count / 2]) \(errors[errors.count * 9 / 10])")
+    }
+
+    @Test func choleskySolves() {
+        let n = 150
+        var random = SeededRandom(state: 1)
+        let m = (0..<n * n).map { _ in Double.random(in: -1...1, using: &random) }, x = (0..<n).map { Double($0) - 100 }
+        var a = [Double](repeating: 0, count: n * n)
+        var b = [Double](repeating: 0, count: n)
+        for i in 0..<n {
+            for j in 0..<n {
+                var sum: Double = i == j ? 1 : 0
+                for k in 0..<n { sum += m[i * n + k] * m[j * n + k] }
+                a[i * n + j] = sum
+                b[i] += sum * x[j]
+            }
+        }
+        #expect(solveSymmetric(&a, &b, n))
+        #expect(zip(b, x).allSatisfy { abs($0 - $1) < 1e-6 })
+        var bad = [Double](repeating: 1, count: 4), c = [1.0, 1]
+        bad[0] = -1
+        #expect(!solveSymmetric(&bad, &c, 2))
+    }
+
+    /// Observations computed from COLMAP's cameras and points have an exact answer, which the solver must find again.
+    @Test func bundleAdjustmentRecoversNudgedCameras() throws {
+        let scene = try ColmapScene(folder: Self.folder, images: "images", holdOut: false)
+        let cameras = stride(from: 0, to: 60, by: 4).map { scene.train[$0].camera }
+        var random = SeededRandom(state: 2)
+        let points = scene.points.shuffled(using: &random).prefix(3000).map(\.position)
+        var tracks: [Track] = [], start: [SIMD3<Float>] = []
+        for p in points {
+            var track = Track(observations: [])
+            for (i, c) in cameras.enumerated() {
+                let q = SIMD3(simd_dot(c.rotation.0, p), simd_dot(c.rotation.1, p), simd_dot(c.rotation.2, p)) + c.translation
+                guard q.z > 0.5 else { continue }
+                let at = c.focal * SIMD2(q.x, q.y) / q.z + c.center
+                if at.x > 0, at.y > 0, at.x < Float(c.width), at.y < Float(c.height) { track.observations.append(.init(photo: i, position: at)) }
+            }
+            if track.observations.count >= 3 { tracks.append(track); start.append(p + 0.02 * SIMD3.random(in: -1...1, using: &random)) }
+        }
+        let moved = cameras.map { camera -> Camera in
+            var c = nudged(camera, degrees: 1, distance: 0.05, &random)
+            c.focal *= 1.02
+            return c
+        }
+        var solver = BundleAdjuster(cameras: moved, points: start, tracks: tracks)
+        solver.solve(scale: 4, iterations: 60)
+        let result = PoseComparison(estimated: solver.cameras, reference: cameras)
+        #expect(result.rotationErrors.max()! < 0.01 && result.positionErrors.max()! < 1e-3 && abs(result.focalRatio - 1) < 1e-3, "\(result)")
+    }
+
+    /// As above, with photos from two lenses that bend differently, one of them zoomed in.
+    @Test func bundleAdjustmentFindsTwoLenses() throws {
+        let scene = try ColmapScene(folder: Self.folder, images: "images", holdOut: false)
+        var cameras = stride(from: 0, to: 60, by: 4).map { scene.train[$0].camera }
+        let truth = [Distortion(k1: -0.12, k2: 0.03), Distortion(k1: 0.05, k2: -0.01)], lenses = cameras.indices.map { $0 % 3 == 0 ? 1 : 0 }
+        for i in cameras.indices where lenses[i] == 1 { cameras[i].focal *= 1.3 }
+        var random = SeededRandom(state: 6), tracks: [Track] = [], start: [SIMD3<Float>] = []
+        for p in scene.points.shuffled(using: &random).prefix(3000).map(\.position) {
+            var track = Track(observations: [])
+            for (i, c) in cameras.enumerated() {
+                guard let straight = c.project(p) else { continue }
+                let ray = (straight - c.center) / c.focal, at = truth[lenses[i]].apply(ray) * c.focal + c.center
+                if simd_length(ray) < 1.1, at.x > 0, at.y > 0, at.x < Float(c.width), at.y < Float(c.height) { track.observations.append(.init(photo: i, position: at)) }
+            }
+            if track.observations.count >= 3 { tracks.append(track); start.append(p + 0.01 * SIMD3.random(in: -1...1, using: &random)) }
+        }
+        let moved = cameras.map { camera -> Camera in
+            var c = nudged(camera, degrees: 0.5, distance: 0.03, &random)
+            c.focal *= 1.02
+            return c
+        }
+        var solver = BundleAdjuster(cameras: moved, lenses: lenses, distortions: [Distortion(), Distortion()], bends: [true, true], points: start, tracks: tracks)
+        solver.solve(scale: 4, iterations: 60)
+        let result = PoseComparison(estimated: solver.cameras, reference: cameras)
+        #expect(result.rotationErrors.max()! < 0.02 && result.positionErrors.max()! < 2e-3, "\(result)")
+        for (a, b) in zip(solver.distortions, truth) { #expect(abs(a.k1 - b.k1) < 2e-3 && abs(a.k2 - b.k2) < 2e-3, "\(a)") }
+        for (a, b) in zip(solver.cameras, cameras) { #expect(simd_length(a.focal / b.focal - 1) < 1e-3) }
+        // Lenses told not to bend must keep their values.
+        var rigid = BundleAdjuster(cameras: moved, lenses: lenses, distortions: truth, bends: [false, false], points: start, tracks: tracks)
+        rigid.solve(scale: 4, iterations: 5)
+        #expect(zip(rigid.distortions, truth).allSatisfy { abs($0.k1 - $1.k1) < 1e-6 && abs($0.k2 - $1.k2) < 1e-6 })
+    }
+
+    /// Real photos, bent as a strong lens would, with only half of the cameras known roughly.
+    @Test func refinementFindsTheDistortion() throws {
+        let scene = try ColmapScene(folder: Self.folder, images: "images", holdOut: false)
+        let truth = Distortion(k1: -0.15, k2: 0.02), zoom: Float = 1.25, reference = (0..<12).map { scene.train[$0 * 2] }
+        var random = SeededRandom(state: 7)
+        let bent = try concurrentMap(reference.count) { try Photo(contentsOf: reference[$0].url).bent(truth, reference[$0].camera, zoom: zoom) }
+        let processor = try ImageProcessor(gpu: GPU(device: MTLCreateSystemDefaultDevice()!)), images = try bent.map { try processor.upload($0) }
+        let shots = reference.enumerated().map { i, view -> CameraRefiner.Shot in
+            var c = nudged(view.camera, degrees: 0.7, distance: 0.03, &random)
+            c.focal *= zoom * 1.02
+            return .init(url: view.url, start: i % 2 == 0 ? c : nil, guess: c)
+        }
+        let refiner = try CameraRefiner(device: MTLCreateSystemDefaultDevice()!)
+        let result = try refiner.refine(shots, pairs: (0..<12).flatMap { i in (i + 1..<12).map { (i, $0) } }, bends: true) { body in
+            try body(images.enumerated().map { ($0.offset, $0.element) })
+        }
+        try #require(result.unplaced.isEmpty)
+        let comparison = PoseComparison(estimated: result.views.map(\.camera), reference: reference.map(\.camera))
+        #expect(comparison.rotationErrors.max()! < 0.4 && comparison.positionErrors.max()! < 0.02 && abs(comparison.focalRatio / zoom - 1) < 0.01,
+                "\(comparison) \(refiner.log)")
+        // k1 and k2 trade off against each other, so compare where they put the pixels.
+        let c = result.views[0].camera, corner = c.center / c.focal
+        for share in [Float(0.3), 0.6, 0.9] {
+            #expect(simd_distance(result.distortions[0].apply(corner * share), truth.apply(corner * share)) * c.focal.x < 1.5, "\(result.distortions[0]) \(refiner.log)")
+        }
+    }
+
+    /// Points on a scene's subject say nothing about photos that look away from it, as some of Stump's do.
+    @Test func photosWithoutPointsStillGetPartners() throws {
+        let scene = try ColmapScene(folder: Self.folder, images: "images", holdOut: false)
+        let cameras = scene.train.map(\.camera), away = 40
+        let c = cameras[away]
+        let behind = scene.points.map(\.position).filter { simd_dot($0 - c.position, c.rotation.2) < 0 }
+        let partners = CameraRefiner.overlapping(cameras, behind, neighbors: 24).filter { $0.0 == away || $0.1 == away }
+        #expect(partners.count >= 24)
+        let directions = partners.map { simd_dot(cameras[$0.0].rotation.2, cameras[$0.1].rotation.2) }
+        #expect(directions.max()! > 0.98)
+    }
+
+    /// The whole refinement on real photos, starting as far off as VGGT is.
+    @Test func refinementMatchesColmap() throws {
+        let scene = try ColmapScene(folder: Self.folder, images: "images", holdOut: false)
+        let reference = (0..<12).map { scene.train[$0 * 2] }
+        var random = SeededRandom(state: 3)
+        let start = reference.map { view -> ColmapScene.View in
+            var c = nudged(view.camera, degrees: 0.7, distance: 0.03, &random)
+            c.focal *= 1.014
+            return .init(url: view.url, camera: c)
+        }
+        let result = try CameraRefiner(device: MTLCreateSystemDefaultDevice()!).refine(start, points: scene.points)
+        let comparison = PoseComparison(estimated: result.views.map(\.camera), reference: reference.map(\.camera))
+        #expect(comparison.rotationErrors.max()! < 0.2 && comparison.positionErrors.max()! < 0.02, "\(comparison)")
+        #expect(result.points.count > 1000)
+    }
+}
+
+@Suite(.enabled(if: Benchmark.isDownloaded)) struct PlacementTests {
+    static let scene = try! ColmapScene(folder: RefineTests.folder, images: "images", holdOut: false)
+
+    /// COLMAP's points seen by one of its cameras, with 40% of the positions wrong.
+    @Test func findsACameraDespiteWrongMatches() {
+        var random = SeededRandom(state: 4)
+        for index in [0, 90, 200] {
+            let camera = Self.scene.train[index].camera
+            var points: [SIMD3<Float>] = [], positions: [SIMD2<Float>] = []
+            for p in Self.scene.points.map(\.position).shuffled(using: &random) where points.count < 200 {
+                guard var at = camera.project(p), at.x > 0, at.y > 0, at.x < Float(camera.width), at.y < Float(camera.height) else { continue }
+                if points.count % 5 < 2 { at = SIMD2(.random(in: 0..<Float(camera.width), using: &random), .random(in: 0..<Float(camera.height), using: &random)) }
+                points.append(p)
+                positions.append(at)
+            }
+            var start = camera
+            (start.rotation, start.translation) = (([1, 0, 0], [0, 1, 0], [0, 0, 1]), .zero)
+            let found = CameraPlacement.place(start, points: points, positions: positions)
+            #expect(found != nil && found!.inliers.count >= 120)
+            guard let found else { continue }
+            #expect(simd_distance(found.camera.position, camera.position) < 1e-3 && simd_distance(found.camera.rotation.2, camera.rotation.2) < 1e-4)
+        }
+    }
+
+    @Test func refusesRandomMatches() {
+        var random = SeededRandom(state: 5)
+        let camera = Self.scene.train[0].camera, points = Self.scene.points.prefix(100).map(\.position)
+        let positions = points.map { _ in SIMD2<Float>(.random(in: 0..<979, using: &random), .random(in: 0..<546, using: &random)) }
+        #expect(CameraPlacement.place(camera, points: points, positions: positions) == nil)
+    }
+
+    /// Two sets of photos that share a single photo could still change size against each other.
+    @Test func groupsAreOnlyRigidWithSharedPoints() {
+        let left = [[Int]](repeating: [0, 1, 2], count: 30), right = [[Int]](repeating: [2, 3, 4, 5], count: 40)
+        #expect(CameraRefiner.rigidGroups(6, left + right) == [[2, 3, 4, 5], [0, 1, 2]])
+        #expect(CameraRefiner.rigidGroups(6, left + right + [[Int]](repeating: [1, 2, 3], count: 25)) == [[0, 1, 2, 3, 4, 5]])
+        #expect(CameraRefiner.rigidGroups(3, [[0, 1]]) == [])
+    }
+
+    /// Starting with a third of the cameras must lead to the same place as starting with all of them.
+    @Test func placesPhotosWithoutACamera() throws {
+        let reference = (0..<18).map { Self.scene.train[$0 * 2] }, urls = reference.map(\.url), cameras = reference.map { Optional($0.camera) }
+        let pairs = (0..<18).flatMap { i in (i + 1..<18).map { (i, $0) } }
+        let refiner = try CameraRefiner(device: MTLCreateSystemDefaultDevice()!)
+        let all = try refiner.refine(urls, cameras: cameras, pairs: pairs)
+        let some = try refiner.refine(urls, cameras: cameras.enumerated().map { $0 % 3 == 0 ? $1 : nil }, pairs: pairs)
+        try #require(all.unplaced.isEmpty && some.unplaced.isEmpty)
+        let comparison = PoseComparison(estimated: some.views.map(\.camera), reference: all.views.map(\.camera))
+        #expect(comparison.rotationErrors.max()! < 0.05 && comparison.positionErrors.max()! < 0.005, "\(comparison)")
+        let colmap = PoseComparison(estimated: some.views.map(\.camera), reference: reference.map(\.camera))
+        #expect(colmap.rotationErrors.max()! < 0.5, "\(colmap)")
+    }
+
+    /// One photo starts well away from its true place. Its neighbors must bring it back.
+    @Test func correctsAPhotoThatStartsInTheWrongPlace() throws {
+        let reference = (0..<12).map { Self.scene.train[$0 * 2] }, pairs = (0..<12).flatMap { i in (i + 1..<12).map { (i, $0) } }
+        var cameras = reference.map { Optional($0.camera) }
+        let turn = simd_float3x3(simd_quatf(angle: 0.5, axis: [0, 1, 0])), rows = cameras[5]!.rotation
+        cameras[5]!.rotation = (turn * rows.0, turn * rows.1, turn * rows.2)
+        let result = try CameraRefiner(device: MTLCreateSystemDefaultDevice()!).refine(reference.map(\.url), cameras: cameras, pairs: pairs)
+        try #require(result.unplaced.isEmpty)
+        let comparison = PoseComparison(estimated: result.views.map(\.camera), reference: reference.map(\.camera))
+        #expect(comparison.rotationErrors.max()! < 0.3 && comparison.positionErrors.max()! < 0.02, "\(comparison)")
+    }
+}

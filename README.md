@@ -4,8 +4,17 @@ A native macOS Gaussian splat trainer in Swift and Metal, implementing the algor
 [InstantGS](https://arxiv.org/abs/2612.29510) (Kim and Won, 2026). The schedule, thresholds and density rules follow the
 [InstantGS source](https://github.com/jonggul2/InstantGS); the Metal kernels are new.
 
-**Status:** trains real scenes at the quality InstantGS reports, given camera poses from COLMAP. Next: camera poses from
-photos alone, then the app.
+**Status:** Kata.app turns a folder of photos into a splat, with nothing else to install. A folder of 251 photos takes
+about 100 seconds on an M1 Max.
+
+## The app
+
+1. Drop a folder of photos, or open several. JPEG, HEIC and everything else macOS reads works, in any mix of sizes and lenses.
+2. Pick a training size: Fast (1000 pixels), Balanced (1600) or Full.
+3. Make Splat. It finds the cameras, places the photos and trains, with the time left. The splat can be turned while it trains.
+4. Export a .ply.
+
+Use 50 or more photos that overlap a lot. Photos that share too little with the others are left out, and the app says so.
 
 ## Quality
 
@@ -17,7 +26,7 @@ Every 8th photo is held out of training and compared with a render from the same
 | Bonsai (1/2 size) | 30.70 | 30.72 | 0.935 | 0.937 | 0.83M | 24 s |
 | Truck | 25.45 | 25.36 | 0.890 | 0.889 | 0.99M | 29 s |
 
-LPIPS is not measured. The scenes are from Mip-NeRF 360 and Tanks and Temples, with the options InstantGS uses for each:
+These numbers use COLMAP's cameras. LPIPS is not measured. The scenes are from Mip-NeRF 360 and Tanks and Temples, with the options InstantGS uses for each:
 
 ```bash
 swift run -c release kata-train ../../Data/mipnerf360/stump --images images_4 --dssim 0.65 --coverage 0.25
@@ -33,6 +42,60 @@ swift run -c release kata-train ../../Data/tandt_db/tandt/truck
 
 `--output splats.ply` saves the result, `--renders folder` the held-out views, and `--profile 1` times each GPU stage.
 
+## From photos alone
+
+`kata` runs what the app runs, and can compare the result with COLMAP and with photos left out of training:
+
+```bash
+swift run -c release kata ../../Data/tandt_db/tandt/truck/images --model ../../Data/kata-model/vggt-1b-half.safetensors --hold-out 8 --colmap ../../Data/tandt_db/tandt/truck --output truck.ply
+```
+
+One run each on an M1 Max, at the default size, with every 8th photo held out. Rotation errors are against COLMAP's cameras:
+
+| Scene | Photos placed | Largest rotation error | Cameras | Training | PSNR | SSIM |
+|---|---|---|---|---|---|---|
+| Truck | 251 of 251 | 0.05° | 66 s | 27 s | 25.31 | 0.887 |
+| Stump | 125 of 125 | 0.05° | 53 s | 43 s | 27.45 | 0.815 |
+| Bonsai | 292 of 292 | 0.18° | 157 s | 36 s | 31.62 | 0.949 |
+
+Training used up to 22 GB of GPU memory (Stump).
+
+How it works:
+
+1. Photos are decoded by ImageIO. Turning them upright, resizing, color conversion to sRGB and lens correction run on Metal.
+2. [VGGT-1B](https://github.com/facebookresearch/vggt) predicts approximate cameras for 40 evenly spaced photos, on
+   MPSGraph. Its image encoder also gives every photo an embedding.
+3. Each photo is compared with the 24 whose embeddings are most similar: the same details are found in both (SIFT) and
+   matched on the GPU. An exact solve of the first 40 cameras then places the other photos, strongest matches first.
+4. A last solve finds the cameras, points, and each lens's focal lengths and distortion (bundle adjustment).
+5. The photos are straightened where a lens bends by more than half a pixel, and training starts.
+
+Held-out photos take part in finding the cameras, as they do with COLMAP, but not in training.
+
+VGGT sees photos 336 pixels wide instead of the 518 it was trained at. That makes its cameras rougher (4 to 8° off) and
+several times faster, and the solve corrects them. At 252 pixels it no longer does.
+
+Opposite sides of a thing can look alike: Truck's two sides did. So a photo goes where the most distinct details agree, it
+may not contradict VGGT's rough cameras, and every photo is checked again once all are placed. Where photos are sparse,
+details seen in only two of them hold the scene together, so the solver uses those there.
+
+| Photos of Truck | Placed | Largest rotation error |
+|---|---|---|
+| 20 | 10 | 0.44° |
+| 30 | 15 | 0.25° |
+| 40 | 36 | 0.13° |
+| 60 | 60 | 0.15° |
+| 125 | 125 | 0.14° |
+
+## The model
+
+The app contains VGGT-1B's weights as 16-bit floats (2.25 GB), read with Metal IO. The build copies them from
+`../Data/kata-model`. To make that file from the original `model.safetensors` (5 GB, noncommercial license):
+
+```bash
+cd KataCore && swift run -c release kata pack ../../Data/vggt-1b/model.safetensors ../../Data/kata-model/vggt-1b-half.safetensors
+```
+
 ## Viewing the result
 
 The .ply has the standard 3DGS layout. Kata trains with an antialiasing filter that widens each splat by 0.1 square
@@ -46,13 +109,26 @@ of a batch at the same time, or splitting long tiles, should help.
 
 ## Layout
 
-- `KataCore/`: Swift package with the trainer, `kata-train`, tests and benchmark
-- `Kata/`, `Kata.xcodeproj`: Kata.app, for now a preview of a generated scene
+- `KataCore/`: Swift package with the trainer, VGGT, camera refinement, `kata`, `kata-train`, tests and benchmark
+- `Kata/`, `Kata.xcodeproj`: Kata.app
 
 ## Commands
 
 ```bash
 cd KataCore && swift test
+```
+
+The camera tests take far more than 10 minutes in this unoptimized build, and about a minute optimized:
+
+```bash
+cd KataCore && swift test -c release -Xswiftc -enable-testing --filter "Refine|Placement|Photo|SplatJob|VGGT"
+```
+
+The loss, detail and optimizer tests crash when optimized, for a reason not found yet; they pass unoptimized. This runs
+everything but the camera tests, in seconds:
+
+```bash
+cd KataCore && swift test --skip "Refine|Placement|Photo|SplatJob|VGGT"
 ```
 
 Tests that need the benchmark scenes look in `../../Data`, or in `KATA_DATA`, and are skipped without them.

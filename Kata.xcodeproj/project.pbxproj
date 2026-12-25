@@ -46,6 +46,22 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		4B0000000000000000000013 /* Copy the model */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/../Data/kata-model/vggt-1b-half.safetensors",
+			);
+			name = "Copy the model";
+			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/vggt-1b-half.safetensors",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "# Too large for git. The README says how to make it. A clone takes no extra space.\nif [ ! -f \"$SCRIPT_INPUT_FILE_0\" ]; then\n  echo \"error: $SCRIPT_INPUT_FILE_0 is missing. Make it with 'swift run -c release kata pack', see README.md.\"\n  exit 1\nfi\ncp -fc \"$SCRIPT_INPUT_FILE_0\" \"$SCRIPT_OUTPUT_FILE_0\" || cp -f \"$SCRIPT_INPUT_FILE_0\" \"$SCRIPT_OUTPUT_FILE_0\"\n";
+		};
 		4B000000000000000000000A /* Kata */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = 4B000000000000000000000B;
@@ -53,6 +69,7 @@
 				4B0000000000000000000007 /* Sources */,
 				4B0000000000000000000008 /* Frameworks */,
 				4B0000000000000000000009 /* Resources */,
+				4B0000000000000000000013 /* Copy the model */,
 			);
 			buildRules = (
 			);
@@ -126,6 +143,8 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.graphics-design";
 				GENERATE_INFOPLIST_FILE = YES;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
 				MARKETING_VERSION = 0.1;
@@ -142,6 +161,8 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.graphics-design";
 				GENERATE_INFOPLIST_FILE = YES;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
 				MARKETING_VERSION = 0.1;

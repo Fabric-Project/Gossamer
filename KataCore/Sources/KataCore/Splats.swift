@@ -1,4 +1,5 @@
 import Metal
+import Foundation
 import simd
 
 /// One trainable Gaussian. The GPU reads and writes the same 14 tightly packed floats, in this order.
@@ -94,6 +95,12 @@ public struct Camera: Sendable {
         return Camera(rotation: rotation, translation: translation, focal: focal * scale, center: center * scale, width: width, height: height)
     }
 
+    /// Where a point of the world appears in the image. Nil behind the camera.
+    func project(_ p: SIMD3<Float>) -> SIMD2<Float>? {
+        let q = SIMD3(simd_dot(rotation.0, p), simd_dot(rotation.1, p), simd_dot(rotation.2, p)) + translation
+        return q.z > 1e-6 ? focal * SIMD2(q.x, q.y) / q.z + center : nil
+    }
+
     /// Camera center in world space.
     public var position: SIMD3<Float> {
         -(rotation.0 * translation.x + rotation.1 * translation.y + rotation.2 * translation.z)
@@ -117,4 +124,17 @@ public enum KataError: Error {
     case unsupportedDevice(String)
     case gpu(String)
     case scene(String)
+    case model(String)
+}
+
+extension KataError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .unsupportedDevice: "Kata needs a Mac with Apple silicon."
+        case .gpu(let reason) where reason.contains("memory"): "This Mac ran out of memory. Try a smaller training size or fewer photos."
+        case .gpu(let reason): "The graphics processor reported a problem: \(reason)"
+        case .scene(let reason): reason.prefix(1).uppercased() + reason.dropFirst() + (reason.hasSuffix(".") ? "" : ".")
+        case .model: "This copy of Kata is incomplete. Please install it again."
+        }
+    }
 }

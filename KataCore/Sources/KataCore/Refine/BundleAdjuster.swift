@@ -1,0 +1,325 @@
+import Accelerate
+import Foundation
+import simd
+
+/// One point of the scene as seen in several photos.
+struct Track: Sendable {
+    struct Observation: Sendable { var photo: Int; var position: SIMD2<Float>; var color: SIMD3<UInt8> = .zero; var feature = 0 }
+    var observations: [Observation]
+}
+
+/// Moves all cameras and points at once until the points project onto their observations.
+///
+/// Levenberg-Marquardt with a Cauchy loss. Points are eliminated first (Schur complement), which leaves a dense system in
+/// the cameras. Photos of one lens share its focal lengths and distortion; the center of the image is its principal point.
+struct BundleAdjuster {
+    private struct Pose { var r: simd_double3x3; var t: SIMD3<Double> }
+    /// Focal lengths, k1 and k2.
+    private typealias LensValues = SIMD4<Double>
+    private struct State { var poses: [Pose]; var lenses: [LensValues]; var points: [SIMD3<Double>] }
+
+    private let template: [Camera]
+    private let lensOf: [Int]
+    private let bends: [Bool]
+    private let photos: [Int32]
+    private let pixels: [SIMD2<Double>] // Relative to the image center
+    private let starts: [Int]
+    private var state: State
+
+    /// `lenses` numbers each camera's lens. Lenses in `bends` have their distortion solved for, others keep it. Observations
+    /// are where details appear in the photos, distortion included.
+    init(cameras: [Camera], lenses: [Int]? = nil, distortions: [Distortion]? = nil, bends: [Bool]? = nil, points: [SIMD3<Float>], tracks: [Track]) {
+        precondition(points.count == tracks.count)
+        template = cameras
+        let lensOf = lenses ?? [Int](repeating: 0, count: cameras.count)
+        self.lensOf = lensOf
+        let count = distortions?.count ?? (lensOf.max() ?? 0) + 1
+        self.bends = bends ?? [Bool](repeating: false, count: count)
+        photos = tracks.flatMap { $0.observations.map { Int32($0.photo) } }
+        pixels = tracks.flatMap { $0.observations.map { SIMD2<Double>($0.position - cameras[$0.photo].center) } }
+        var sum = 0, starts = [0]
+        for track in tracks { sum += track.observations.count; starts.append(sum) }
+        self.starts = starts
+        let values = (0..<count).map { l -> LensValues in
+            let own = zip(cameras, lensOf).filter { $0.1 == l }.map { SIMD2<Double>($0.0.focal) }
+            let focal = own.isEmpty ? SIMD2(1, 1) : own.reduce(.zero, +) / Double(own.count), d = distortions?[l] ?? Distortion()
+            return LensValues(focal.x, focal.y, Double(d.k1), Double(d.k2))
+        }
+        state = State(poses: cameras.map { Pose(r: $0.matrix, t: SIMD3($0.translation)) }, lenses: values, points: points.map { SIMD3($0) })
+    }
+
+    var cameras: [Camera] {
+        template.indices.map { i in
+            let camera = template[i], pose = state.poses[i], rows = pose.r.transpose
+            return Camera(rotation: (SIMD3(rows[0]), SIMD3(rows[1]), SIMD3(rows[2])), translation: SIMD3(pose.t), focal: SIMD2(state.lenses[lensOf[i]].lowHalf),
+                          center: camera.center, width: camera.width, height: camera.height)
+        }
+    }
+
+    var distortions: [Distortion] { state.lenses.map { Distortion(k1: Float($0.z), k2: Float($0.w)) } }
+
+    var points: [SIMD3<Float>] { state.points.map { SIMD3($0) } }
+
+    /// `scale` is the error in pixels beyond which an observation starts to lose influence.
+    mutating func solve(scale: Double, iterations: Int = 30) {
+        solve(scale: scale, iterations: iterations) { _ in }
+    }
+
+    /// `progress` gets the share of the iterations done, and may throw to stop.
+    mutating func solve(scale: Double, iterations: Int = 30, progress: (Double) throws -> Void) rethrows {
+        var damping = 1e-4, cost = self.cost(state, scale)
+        for i in 0..<iterations {
+            try progress(Double(i) / Double(iterations))
+            var accepted = false, change = 0.0
+            for _ in 0..<8 {
+                if let next = step(scale, damping) {
+                    let new = self.cost(next, scale)
+                    if new < cost {
+                        change = (cost - new) / cost
+                        (state, cost, accepted) = (next, new, true)
+                        damping = max(damping / 5, 1e-10)
+                        break
+                    }
+                }
+                damping *= 6
+            }
+            if !accepted || change < 1e-6 { break }
+        }
+    }
+
+    private static let chunks = 10
+
+    private func parallel<T: Sendable>(_ body: @Sendable (Range<Int>) -> T) -> [T] {
+        let n = state.points.count
+        return try! concurrentMap(Self.chunks) { body(n * $0 / Self.chunks..<n * ($0 + 1) / Self.chunks) }
+    }
+
+    private func cost(_ s: State, _ scale: Double) -> Double {
+        parallel { range in
+            var sum = 0.0
+            for i in range {
+                for o in starts[i]..<starts[i + 1] {
+                    let photo = Int(photos[o]), pose = s.poses[photo], p = pose.r * s.points[i] + pose.t, lens = s.lenses[lensOf[photo]]
+                    // A point behind a camera, or so far to the side that the distortion folds back, counts as very wrong.
+                    var squared = 1e12
+                    if p.z > 1e-6 {
+                        let u = SIMD2(p.x, p.y) / p.z, r2 = simd_length_squared(u)
+                        if 1 + r2 * (3 * lens.z + 5 * lens.w * r2) > 0.1 {
+                            squared = simd_length_squared(lens.lowHalf * u * (1 + r2 * (lens.z + r2 * lens.w)) - pixels[o])
+                        }
+                    }
+                    sum += log1p(squared / (scale * scale))
+                }
+            }
+            return sum
+        }.reduce(0, +) + s.lenses.reduce(0) { $0 + ($1.z * $1.z + $1.w * $1.w) / (Self.usualBend * Self.usualBend) }
+    }
+
+    /// Keeps distortion small where few photos say anything about it.
+    private static let usualBend = 0.2
+
+    /// Sums over a share of the points. Rows and columns are 6 per camera (turn, shift), then 4 per lens.
+    private final class Partial: @unchecked Sendable {
+        var s, b: [Double]
+        init(_ n: Int) { (s, b) = ([Double](repeating: 0, count: n * n), [Double](repeating: 0, count: n)) }
+    }
+
+    private typealias Half = (SIMD3<Double>, SIMD3<Double>) // Rows for x and y
+
+    private func step(_ scale: Double, _ damping: Double) -> State? {
+        let first = state.poses.count * 6, n = first + state.lenses.count * 4
+        // Per observation: derivatives of x and y, already weighted, by turn, shift and point.
+        struct Row { var turn, shift, point: Half; var lens: (LensValues, LensValues); var error: SIMD2<Double> }
+        @Sendable func row(_ o: Int, _ x: SIMD3<Double>) -> Row? {
+            let photo = Int(photos[o]), pose = state.poses[photo], p = pose.r * x + pose.t, l = lensOf[photo], lens = state.lenses[l]
+            guard p.z > 1e-6 else { return nil }
+            let u = SIMD2(p.x, p.y) / p.z, r2 = simd_length_squared(u), bend = 1 + r2 * (lens.z + r2 * lens.w), f = lens.lowHalf
+            guard 1 + r2 * (3 * lens.z + 5 * lens.w * r2) > 0.1 else { return nil }
+            let error = f * u * bend - pixels[o], w = (1 / (1 + simd_length_squared(error) / (scale * scale))).squareRoot()
+            // How the bent ray follows the straight one
+            let g = 2 * (lens.z + 2 * lens.w * r2), xx = f.x * (bend + g * u.x * u.x), yy = f.y * (bend + g * u.y * u.y), xy = g * u.x * u.y
+            let dx = SIMD3(xx, f.x * xy, -xx * u.x - f.x * xy * u.y) * (w / p.z), dy = SIMD3(f.y * xy, yy, -f.y * xy * u.x - yy * u.y) * (w / p.z)
+            let back = pose.r.transpose, k = bends[l] ? w * r2 : 0
+            return Row(turn: (simd_cross(p, dx), simd_cross(p, dy)), shift: (dx, dy), point: (back * dx, back * dy),
+                       lens: (LensValues(u.x * bend * w, 0, f.x * u.x * k, f.x * u.x * k * r2), LensValues(0, u.y * bend * w, f.y * u.y * k, f.y * u.y * k * r2)), error: error * w)
+        }
+        @Sendable func outer(_ a: Half, _ b: Half) -> simd_double3x3 { // a transposed times b, column by column
+            simd_double3x3(columns: (a.0 * b.0.x + a.1 * b.1.x, a.0 * b.0.y + a.1 * b.1.y, a.0 * b.0.z + a.1 * b.1.z))
+        }
+        @Sendable func pointBlock(_ rows: [Row]) -> (inverse: simd_double3x3, gradient: SIMD3<Double>)? {
+            var c = simd_double3x3(0), g = SIMD3<Double>.zero
+            for r in rows { c += outer(r.point, r.point); g += r.point.0 * r.error.x + r.point.1 * r.error.y }
+            for k in 0..<3 { c[k][k] += damping * c[k][k] + 1e-12 }
+            let inverse = c.inverse
+            return inverse[0][0].isFinite ? (inverse, g) : nil
+        }
+
+        let partials = parallel { range -> Partial in
+            let partial = Partial(n)
+            partial.s.withUnsafeMutableBufferPointer { s in
+                partial.b.withUnsafeMutableBufferPointer { b in
+                    func add(_ m: simd_double3x3, _ i: Int, _ j: Int) {
+                        for r in 0..<3 { for c in 0..<3 { s[(i + r) * n + j + c] += m[c][r] } }
+                    }
+                    func add(_ v: SIMD3<Double>, _ i: Int) { for k in 0..<3 { b[i + k] += v[k] } }
+                    var rows: [Row] = [], places: [Int] = [], glass: [Int] = [], e: [(simd_double3x3, simd_double3x3)] = []
+                    for i in range {
+                        rows.removeAll(keepingCapacity: true); places.removeAll(keepingCapacity: true); glass.removeAll(keepingCapacity: true); e.removeAll(keepingCapacity: true)
+                        for o in starts[i]..<starts[i + 1] {
+                            if let r = row(o, state.points[i]) { rows.append(r); places.append(Int(photos[o]) * 6); glass.append(lensOf[Int(photos[o])]) }
+                        }
+                        guard rows.count >= 2, let (inverse, g) = pointBlock(rows) else { continue }
+                        // Lenses times the point, one row per lens value. Most points are seen through one lens.
+                        var seen: [(at: Int, rows: [SIMD3<Double>])] = []
+                        for ((r, at), l) in zip(zip(rows, places), glass) {
+                            let lens = first + l * 4
+                            if !seen.contains(where: { $0.at == lens }) { seen.append((lens, [SIMD3<Double>](repeating: .zero, count: 4))) }
+                            let own = seen.firstIndex { $0.at == lens }!
+                            let turnShift = outer(r.turn, r.shift)
+                            add(outer(r.turn, r.turn), at, at)
+                            add(turnShift, at, at + 3)
+                            add(turnShift.transpose, at + 3, at)
+                            add(outer(r.shift, r.shift), at + 3, at + 3)
+                            for m in 0..<4 {
+                                let (lx, ly) = (r.lens.0[m], r.lens.1[m])
+                                for k in 0..<3 {
+                                    s[(at + k) * n + lens + m] += r.turn.0[k] * lx + r.turn.1[k] * ly
+                                    s[(at + 3 + k) * n + lens + m] += r.shift.0[k] * lx + r.shift.1[k] * ly
+                                }
+                                for k in 0..<4 { s[(lens + m) * n + lens + k] += lx * r.lens.0[k] + ly * r.lens.1[k] }
+                                b[lens + m] -= lx * r.error.x + ly * r.error.y
+                                seen[own].rows[m] += lx * r.point.0 + ly * r.point.1
+                            }
+                            add(-(r.turn.0 * r.error.x + r.turn.1 * r.error.y), at)
+                            add(-(r.shift.0 * r.error.x + r.shift.1 * r.error.y), at + 3)
+                            e.append((outer(r.turn, r.point), outer(r.shift, r.point)))
+                        }
+                        let solved = inverse * g, reduced = seen.map { (at: $0.at, rows: $0.rows.map { inverse * $0 }) }
+                        for (a, at) in zip(e, places) {
+                            let w = (a.0 * inverse, a.1 * inverse)
+                            for (c, to) in zip(e, places) {
+                                let (t0, t1) = (c.0.transpose, c.1.transpose)
+                                add(-(w.0 * t0), at, to); add(-(w.0 * t1), at, to + 3)
+                                add(-(w.1 * t0), at + 3, to); add(-(w.1 * t1), at + 3, to + 3)
+                            }
+                            for lens in reduced {
+                                for m in 0..<4 {
+                                    let top = a.0 * lens.rows[m], bottom = a.1 * lens.rows[m]
+                                    for k in 0..<3 { s[(at + k) * n + lens.at + m] -= top[k]; s[(at + 3 + k) * n + lens.at + m] -= bottom[k] }
+                                }
+                            }
+                            add(a.0 * solved, at)
+                            add(a.1 * solved, at + 3)
+                        }
+                        for x in seen {
+                            for m in 0..<4 {
+                                for y in reduced { for k in 0..<4 { s[(x.at + m) * n + y.at + k] -= simd_dot(x.rows[m], y.rows[k]) } }
+                                b[x.at + m] += simd_dot(x.rows[m], solved)
+                            }
+                        }
+                    }
+                }
+            }
+            return partial
+        }
+        var s = partials[0].s, b = partials[0].b
+        for other in partials.dropFirst() {
+            vDSP_vaddD(s, 1, other.s, 1, &s, 1, vDSP_Length(s.count))
+            vDSP_vaddD(b, 1, other.b, 1, &b, 1, vDSP_Length(n))
+        }
+        for l in first..<n { for i in 0..<first { s[l * n + i] = s[i * n + l] } }
+        for l in state.lenses.indices {
+            for m in 2..<4 {
+                let i = first + l * 4 + m, weight = scale * scale / (Self.usualBend * Self.usualBend)
+                s[i * n + i] += weight
+                if bends[l] { b[i] -= weight * state.lenses[l][m] }
+            }
+        }
+        // Position, rotation and size of the whole scene are free; damping holds them.
+        for i in 0..<n { s[i * n + i] += damping * s[i * n + i] + 1e-9 }
+        guard solveSymmetric(&s, &b, n) else { return nil }
+
+        let solution = b
+        var next = state
+        for l in next.lenses.indices {
+            for m in 0..<4 { next.lenses[l][m] += b[first + l * 4 + m] }
+            guard next.lenses[l].x > 0, next.lenses[l].y > 0 else { return nil }
+        }
+        for i in next.poses.indices {
+            let r = turn(SIMD3(b[i * 6], b[i * 6 + 1], b[i * 6 + 2]))
+            next.poses[i] = Pose(r: r * state.poses[i].r, t: r * state.poses[i].t + SIMD3(b[i * 6 + 3], b[i * 6 + 4], b[i * 6 + 5]))
+        }
+        next.points = parallel { range in
+            range.map { i -> SIMD3<Double> in
+                let x = state.points[i], used = (starts[i]..<starts[i + 1]).compactMap { o in row(o, x).map { ($0, Int(photos[o]) * 6, first + lensOf[Int(photos[o])] * 4) } }
+                guard used.count >= 2, let (inverse, g) = pointBlock(used.map(\.0)) else { return x }
+                var right = -g
+                for (r, at, lens) in used {
+                    let change = LensValues(solution[lens], solution[lens + 1], solution[lens + 2], solution[lens + 3])
+                    let w = SIMD3(solution[at], solution[at + 1], solution[at + 2]), v = SIMD3(solution[at + 3], solution[at + 4], solution[at + 5])
+                    let dx = simd_dot(r.turn.0, w) + simd_dot(r.shift.0, v) + (r.lens.0 * change).sum()
+                    let dy = simd_dot(r.turn.1, w) + simd_dot(r.shift.1, v) + (r.lens.1 * change).sum()
+                    right -= r.point.0 * dx + r.point.1 * dy
+                }
+                return x + inverse * right
+            }
+        }.flatMap { $0 }
+        return next
+    }
+}
+
+/// Solves a x = b for a symmetric positive definite n x n matrix, leaving x in `b`. False if it is not positive definite.
+func solveSymmetric(_ a: inout [Double], _ b: inout [Double], _ n: Int) -> Bool {
+    let block = 64
+    var panel: [Double] = [], product: [Double] = []
+    let factored = a.withUnsafeMutableBufferPointer { a -> Bool in
+        for start in stride(from: 0, to: n, by: block) {
+            let end = min(start + block, n), size = end - start, rest = n - end
+            for j in start..<end {
+                var d = a[j * n + j]
+                for k in start..<j { d -= a[j * n + k] * a[j * n + k] }
+                guard d > 0, d.isFinite else { return false }
+                let root = d.squareRoot()
+                a[j * n + j] = root
+                for i in j + 1..<max(end, j + 1) {
+                    var v = a[i * n + j]
+                    for k in start..<j { v -= a[i * n + k] * a[j * n + k] }
+                    a[i * n + j] = v / root
+                }
+            }
+            guard rest > 0 else { continue }
+            // Below the block: L21 = A21 L11^-T, then A22 -= L21 L21^T.
+            for i in end..<n {
+                for j in start..<end {
+                    var v = a[i * n + j]
+                    for k in start..<j { v -= a[i * n + k] * a[j * n + k] }
+                    a[i * n + j] = v / a[j * n + j]
+                }
+            }
+            panel = []
+            panel.reserveCapacity(rest * size)
+            for i in end..<n { panel += a[i * n + start..<i * n + end] }
+            var turned = [Double](repeating: 0, count: rest * size)
+            vDSP_mtransD(panel, 1, &turned, 1, vDSP_Length(size), vDSP_Length(rest))
+            if product.count < rest * rest { product = [Double](repeating: 0, count: rest * rest) }
+            vDSP_mmulD(panel, 1, turned, 1, &product, 1, vDSP_Length(rest), vDSP_Length(rest), vDSP_Length(size))
+            product.withUnsafeBufferPointer { p in
+                for i in 0..<rest {
+                    let row = a.baseAddress! + (end + i) * n + end
+                    vDSP_vsubD(p.baseAddress! + i * rest, 1, row, 1, row, 1, vDSP_Length(i + 1))
+                }
+            }
+        }
+        return true
+    }
+    guard factored else { return false }
+    for i in 0..<n {
+        for k in 0..<i { b[i] -= a[i * n + k] * b[k] }
+        b[i] /= a[i * n + i]
+    }
+    for i in (0..<n).reversed() {
+        b[i] /= a[i * n + i]
+        for k in 0..<i { b[k] -= a[i * n + k] * b[i] }
+    }
+    return true
+}

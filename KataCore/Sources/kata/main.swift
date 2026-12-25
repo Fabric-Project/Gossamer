@@ -1,0 +1,80 @@
+import Foundation
+import KataCore
+import Metal
+
+// Turns photos into a splat, like the app does.
+
+func fail(_ message: String) -> Never {
+    FileHandle.standardError.write(Data((message + "\n").utf8))
+    exit(1)
+}
+let usage = """
+usage: kata <photos or folders> --model model [--size 1600|full] [--output splats.ply] [--limit photos]
+            [--hold-out 8] [--dssim 1] [--coverage 0.7] [--colmap scene folder] [--images images] [--cameras folder]
+       kata pack model.safetensors <target>
+--hold-out leaves every nth photo out of training and compares it with a render. --colmap compares the cameras with COLMAP's.
+--cameras saves the cameras in COLMAP's format.
+"""
+var arguments = Array(CommandLine.arguments.dropFirst())
+if arguments.first == "pack" {
+    guard arguments.count == 3 else { fail(usage) }
+    do { try VGGT.pack(URL(fileURLWithPath: arguments[1]), to: URL(fileURLWithPath: arguments[2])) } catch { fail("\(error)") }
+    exit(0)
+}
+var values: [String: String] = [:], inputs: [URL] = []
+while let argument = arguments.first {
+    arguments.removeFirst()
+    if argument.hasPrefix("--") {
+        guard ["--model", "--size", "--output", "--limit", "--hold-out", "--dssim", "--coverage", "--colmap", "--images", "--cameras"].contains(argument),
+              let value = arguments.first else { fail(usage) }
+        arguments.removeFirst()
+        values[argument] = value
+    } else { inputs.append(URL(fileURLWithPath: argument)) }
+}
+guard !inputs.isEmpty, let model = values["--model"] else { fail(usage) }
+
+do {
+    let device = MTLCreateSystemDefaultDevice()!, start = Date()
+    var (photos, unreadable) = PhotoInfo.collect(inputs)
+    unreadable.forEach { print("\($0) can't be read") }
+    if let limit = values["--limit"].flatMap(Int.init), limit < photos.count { photos = (0..<limit).map { photos[$0 * photos.count / limit] } }
+    var settings = SplatSettings()
+    if let size = values["--size"] { settings.longestSide = size == "full" ? nil : Int(size) }
+    if let share = values["--dssim"].flatMap(Float.init) { (settings.training.loss.dssim, settings.training.loss.l1) = (share, 1 - share) }
+    if let coverage = values["--coverage"].flatMap(Float.init) { settings.training.coverage = coverage }
+    print(String(format: "%d photos, estimated %.0f s", photos.count, SplatJob.estimate(photos: photos, settings: settings)))
+
+    let job = try SplatJob(device: device, photos: photos, model: URL(fileURLWithPath: model), settings: settings)
+    let found = try job.findCameras()
+    print(job.timings.map { String(format: "\($0.part) %.1f s", $0.seconds) }.joined(separator: ", ") + String(format: ", GPU memory %.1f GB", Double(device.currentAllocatedSize) / 1e9))
+    job.log.forEach { print("  " + $0) }
+    print(String(format: "cameras after %.1f s: %d of %d photos, %d points, median error %.2f px", Date().timeIntervalSince(start), found.shots.count, photos.count, found.points.count, found.medianError))
+    for lens in Dictionary(grouping: found.shots, by: { "\($0.distortion.k1) \($0.distortion.k2) \($0.camera.focal.x)" }).values.sorted(by: { $0.count > $1.count }) {
+        print(String(format: "  %d photos of %d x %d: focal %.1f %.1f, k1 %.4f, k2 %.4f", lens.count, lens[0].camera.width, lens[0].camera.height,
+                     lens[0].camera.focal.x, lens[0].camera.focal.y, lens[0].distortion.k1, lens[0].distortion.k2))
+    }
+    found.unplaced.forEach { print("  left out: \(photos[$0].url.lastPathComponent) shares too little with the other photos") }
+    if let folder = values["--colmap"] {
+        let scene = try ColmapScene(folder: URL(fileURLWithPath: folder), images: values["--images"] ?? "images", holdOut: false)
+        let known = Dictionary(uniqueKeysWithValues: scene.train.map { ($0.url.deletingPathExtension().lastPathComponent, $0.camera) })
+        func compare(_ name: String, _ cameras: [(photo: Int, camera: Camera)]) {
+            let both = cameras.compactMap { c in known[photos[c.photo].url.deletingPathExtension().lastPathComponent].map { (c.camera, $0) } }
+            print("\(name), \(both.count) cameras: \(PoseComparison(estimated: both.map(\.0), reference: both.map(\.1)))")
+        }
+        compare("VGGT", job.guesses)
+        compare("refined", found.shots.map { ($0.photo, $0.camera) })
+    }
+    if let path = values["--cameras"] {
+        try ColmapScene.write(views: found.shots.map { .init(url: photos[$0.photo].url, camera: $0.camera) }, points: found.points, to: URL(fileURLWithPath: path))
+    }
+    let nth = values["--hold-out"].flatMap(Int.init)
+    let (trainer, held) = try job.makeTrainer(found, holdOut: Set(nth.map { n in photos.indices.filter { $0 % n == 0 } } ?? []))
+    try job.train(trainer)
+    print(job.timings.suffix(2).map { String(format: "\($0.part) %.1f s", $0.seconds) }.joined(separator: ", ") + String(format: ", %d splats, GPU memory %.1f GB", trainer.splatCount, Double(device.currentAllocatedSize) / 1e9))
+    if let path = values["--output"] { try trainer.write(to: URL(fileURLWithPath: path)) }
+    print(String(format: "done after %.1f s", Date().timeIntervalSince(start)))
+    if !held.isEmpty {
+        let quality = try held.map { ImageQuality(try trainer.render($0.camera), $0.image.photo) }, count = Double(quality.count)
+        print(String(format: "%d held-out photos: PSNR %.2f dB, SSIM %.3f", quality.count, quality.reduce(0) { $0 + $1.psnr } / count, quality.reduce(0) { $0 + $1.ssim } / count))
+    }
+} catch { fail("\(error)") }

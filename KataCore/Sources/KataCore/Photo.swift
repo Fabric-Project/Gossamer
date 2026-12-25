@@ -53,42 +53,4 @@ public struct Photo: Sendable {
         else { throw KataError.scene("cannot read \(url.path)") }
         return SIMD2(width, height)
     }
-
-    /// Shrinks with a triangle filter as wide as the scale, like PyTorch's antialiased bilinear resize.
-    public func downscaled(by scale: Int) -> Photo {
-        func size(_ n: Int) -> Int { max(1, Int((Double(n) / Double(scale)).rounded(.toNearestOrEven))) }
-        let w = size(width), h = size(height)
-        let columns = Self.filter(from: width, to: w), rows = Self.filter(from: height, to: h)
-        var narrow = [Float](repeating: 0, count: w * height * 3)
-        for y in 0..<height {
-            for (x, taps) in columns.enumerated() {
-                for (k, weight) in taps.weights.enumerated() {
-                    let from = (y * width + taps.first + k) * 4
-                    for c in 0..<3 { narrow[(y * w + x) * 3 + c] += weight * Float(rgba[from + c]) }
-                }
-            }
-        }
-        var output = [UInt8](repeating: 255, count: w * h * 4)
-        for (y, taps) in rows.enumerated() {
-            for x in 0..<w {
-                for c in 0..<3 {
-                    var sum: Float = 0
-                    for (k, weight) in taps.weights.enumerated() { sum += weight * narrow[((taps.first + k) * w + x) * 3 + c] }
-                    output[(y * w + x) * 4 + c] = UInt8(min(max(sum + 0.5, 0), 255))
-                }
-            }
-        }
-        return Photo(width: w, height: h, rgba: output)
-    }
-
-    private static func filter(from input: Int, to output: Int) -> [(first: Int, weights: [Float])] {
-        let scale = Double(input) / Double(output), support = max(scale, 1)
-        return (0..<output).map { i in
-            let center = (Double(i) + 0.5) * scale
-            let first = max(0, Int(center - support + 0.5)), end = min(input, Int(center + support + 0.5))
-            let weights = (first..<end).map { max(0, 1 - abs((Double($0) + 0.5 - center) / support)) }
-            let sum = weights.reduce(0, +)
-            return (first, weights.map { Float($0 / sum) })
-        }
-    }
 }

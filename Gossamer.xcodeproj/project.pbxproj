@@ -46,22 +46,21 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		4B0000000000000000000013 /* Join the model */ = {
+		4B0000000000000000000013 /* Copy the model */ = {
 			isa = PBXShellScriptBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
 			);
 			inputPaths = (
-				"$(SRCROOT)/Model/vggt-1b-half.safetensors.part-a",
-				"$(SRCROOT)/Model/vggt-1b-half.safetensors.part-b",
+				"$(SRCROOT)/Model/vggt-mu-half.safetensors",
 			);
-			name = "Join the model";
+			name = "Copy the model";
 			outputPaths = (
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/vggt-1b-half.safetensors",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/vggt-mu-half.safetensors",
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "# In two parts, because GitHub's free plan takes files of up to 2 GB.\nfor part in \"$SCRIPT_INPUT_FILE_0\" \"$SCRIPT_INPUT_FILE_1\"; do\n  if [ ! -f \"$part\" ] || [ \"$(stat -f %z \"$part\")\" -lt 1000000 ]; then\n    echo \"error: $part is not downloaded. Run 'git lfs install' and 'git lfs pull' in the repository.\"\n    exit 1\n  fi\ndone\ncat \"$SCRIPT_INPUT_FILE_0\" \"$SCRIPT_INPUT_FILE_1\" > \"$SCRIPT_OUTPUT_FILE_0\"\n";
+			shellScript = "# In Git LFS. A clone of the file takes no extra space.\nif [ ! -f \"$SCRIPT_INPUT_FILE_0\" ] || [ \"$(stat -f %z \"$SCRIPT_INPUT_FILE_0\")\" -lt 1000000 ]; then\n  echo \"error: $SCRIPT_INPUT_FILE_0 is not downloaded. Run 'git lfs install' and 'git lfs pull' in the repository.\"\n  exit 1\nfi\ncp -fc \"$SCRIPT_INPUT_FILE_0\" \"$SCRIPT_OUTPUT_FILE_0\" || cp -f \"$SCRIPT_INPUT_FILE_0\" \"$SCRIPT_OUTPUT_FILE_0\"\n";
 		};
 		4B000000000000000000000A /* Gossamer */ = {
 			isa = PBXNativeTarget;
@@ -70,7 +69,7 @@
 				4B0000000000000000000007 /* Sources */,
 				4B0000000000000000000008 /* Frameworks */,
 				4B0000000000000000000009 /* Resources */,
-				4B0000000000000000000013 /* Join the model */,
+				4B0000000000000000000013 /* Copy the model */,
 			);
 			buildRules = (
 			);

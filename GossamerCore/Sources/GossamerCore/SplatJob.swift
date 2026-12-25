@@ -100,13 +100,13 @@ public final class SplatJob {
 
 /// Guesses how long each step takes from measurements on an M1 Max, then corrects itself by how long steps really take.
 struct Estimate {
-    private var planned: [Double]
+    private(set) var planned: [Double]
     private var spent = [Double](repeating: 0, count: SplatStep.allCases.count)
     private var current: SplatStep?
     private var began = Date()
 
     init(photos: [PhotoInfo], longestSide: Int?, matches: MatchCount = .fast) {
-        let n = Double(photos.count), core = min(n, 40)
+        let n = Double(photos.count), core = min(n, Double(VGGTMu.typicalCount))
         func megapixels(_ limit: Int?) -> Double {
             photos.map { p in
                 let scale = limit.map { min(1, Double($0) / Double(max(p.width, p.height))) } ?? 1
@@ -115,7 +115,7 @@ struct Estimate {
         }
         // Comparing more details takes longer, but small photos don't have more.
         let more = min(max((megapixels(1600) - 0.5) / 1.4, 0), 1) * (matches == .fast ? 0 : matches == .balanced ? 0.12 : 0.3)
-        planned = [2 + 0.035 * n + 0.22 * core, 2 + (0.06 + 0.07 * megapixels(1600) + more) * n, 24 + 9 * megapixels(longestSide)]
+        planned = [0.5 + 0.02 * n + 0.028 * core, 2 + (0.06 + 0.07 * megapixels(1600) + more) * n, 24 + 9 * megapixels(longestSide)]
     }
 
     var total: Double { planned.reduce(0, +) }

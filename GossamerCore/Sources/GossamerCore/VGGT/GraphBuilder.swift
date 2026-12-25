@@ -3,7 +3,7 @@ import Metal
 import MetalPerformanceShaders
 import MetalPerformanceShadersGraph
 
-/// The layers VGGT is made of, as pieces of an MPSGraph whose weights are inputs.
+/// The layers VGGT-mu is made of, as pieces of an MPSGraph whose weights are inputs.
 final class Builder {
     struct Input { var name: String; var tensor: MPSGraphTensor; var shape: [Int]; var isWeight: Bool }
 
@@ -55,10 +55,26 @@ final class Builder {
         return graph.addition(scaled, full(weight(name + ".bias", [size])), name: nil)
     }
 
-    /// Queries, keys and values as [batch, heads, tokens, size]. With a grid, queries and keys are normalized and
-    /// rotated by their patch position.
+    /// What each square of `patch` pixels of [images, height, width, RGBA] looks like, as [images, patches, dim].
+    func patches(_ pixels: MPSGraphTensor, _ name: String, dim: Int, patch: Int) -> MPSGraphTensor {
+        // Bytes become the normalized RGB that the networks were trained on.
+        func color(_ values: [Float]) -> MPSGraphTensor { graph.constant(values.withUnsafeBytes { Data($0) }, shape: [1, 1, 1, 3], dataType: .float32) }
+        let rgb = full(graph.sliceTensor(pixels, dimension: 3, start: 0, length: 3, name: nil)), shape = pixels.shape!.map(\.intValue)
+        let image = graph.division(graph.subtraction(rgb, color([0.485, 0.456, 0.406].map { $0 * 255 }), name: nil), color([0.229, 0.224, 0.225].map { $0 * 255 }), name: nil)
+        let convolution = MPSGraphConvolution2DOpDescriptor(strideInX: patch, strideInY: patch, dilationRateInX: 1, dilationRateInY: 1, groups: 1,
+                                                            paddingStyle: .explicit, dataLayout: .NHWC, weightsLayout: .OIHW)!
+        let x = graph.convolution2D(cast(image), weights: weight(name + ".weight", [dim, 3, patch, patch]), descriptor: convolution, name: nil)
+        return graph.addition(graph.reshape(x, shape: [shape[0], shape[1] / patch * (shape[2] / patch), dim].ns, name: nil), weight(name + ".bias", [dim]), name: nil)
+    }
+
+    /// Which patches the tokens after the first `special` are, for turning queries and keys by their position.
+    struct Turn: Hashable {
+        var rows: Int, columns: Int, special: Int
+    }
+
+    /// Queries, keys and values as [batch, heads, tokens, size].
     func queries(_ x: MPSGraphTensor, _ shape: [Int], prefix: String = "", epsilon: Float, heads: Int,
-                 grid: (rows: Int, columns: Int)?) -> (MPSGraphTensor, MPSGraphTensor, MPSGraphTensor) {
+                 normalized: Bool, turn: Turn?) -> (MPSGraphTensor, MPSGraphTensor, MPSGraphTensor) {
         let (batch, tokens, dim) = (shape[0], shape[1], shape[2]), size = dim / heads
         let all = linear(cast(norm(x, prefix + "norm1", epsilon: epsilon)), prefix + "attn.qkv", dim, 3 * dim)
         let split = graph.reshape(all, shape: [batch, tokens, 3, heads, size].ns, name: nil)
@@ -66,51 +82,54 @@ final class Builder {
             let one = graph.reshape(graph.sliceTensor(split, dimension: 2, start: i, length: 1, name: nil), shape: [batch, tokens, heads, size].ns, name: nil)
             return graph.transpose(one, permutation: [0, 2, 1, 3], name: nil)
         }
-        guard let grid else { return (part(0), part(1), part(2)) }
-        let q = norm(part(0), prefix + "attn.q_norm", epsilon: 1e-5), k = norm(part(1), prefix + "attn.k_norm", epsilon: 1e-5)
-        return (cast(rotate(q, grid, size)), cast(rotate(k, grid, size)), part(2))
+        var q = part(0), k = part(1)
+        if normalized { (q, k) = (norm(q, prefix + "attn.q_norm", epsilon: 1e-5), norm(k, prefix + "attn.k_norm", epsilon: 1e-5)) }
+        if let turn { (q, k) = (rotate(full(q), turn, size), rotate(full(k), turn, size)) }
+        return (cast(q), cast(k), part(2))
     }
 
-    /// 2D rotary embedding: the first half of the features turns with the row, the second with the column. Special tokens
-    /// sit at position 0 and patches start at 1.
-    private func rotate(_ x: MPSGraphTensor, _ grid: (rows: Int, columns: Int), _ size: Int) -> MPSGraphTensor {
-        let quarter = size / 4, special = VGGT.specialTokens
-        var cosines: [Float] = [], sines: [Float] = []
-        for token in 0..<special + grid.rows * grid.columns {
-            let patch = token - special
-            let position = patch < 0 ? (0, 0) : (patch / grid.columns + 1, patch % grid.columns + 1)
-            for p in [position.0, position.1] {
-                let angles = (0..<quarter).map { Double(p) / pow(100, Double($0) / Double(quarter)) }
-                for angle in angles + angles {
-                    cosines.append(Float(cos(angle)))
-                    sines.append(Float(sin(angle)))
-                }
+    /// 2D rotary embedding: half of the features turn with the row, the others with the column. Positions run from -1 to 1 along
+    /// the longer side. Special tokens stay as they are.
+    private func rotate(_ x: MPSGraphTensor, _ grid: Turn, _ size: Int) -> MPSGraphTensor {
+        let quarter = size / 4, longer = Double(max(grid.rows, grid.columns))
+        var angles = [Double](repeating: 0, count: grid.special * size)
+        for patch in 0..<grid.rows * grid.columns {
+            var half: [Double] = []
+            for place in [patch / grid.columns, patch % grid.columns] {
+                let position: Double = 2 * (Double(place) + 0.5) / longer - 1
+                for i in 0..<quarter { half.append(2 * .pi * position / pow(100, Double(i) / Double(quarter))) }
             }
+            angles += half + half
         }
-        func constant(_ values: [Float]) -> MPSGraphTensor {
-            graph.constant(values.withUnsafeBytes { Data($0) }, shape: [1, 1, values.count / size, size].ns, dataType: .float32)
+        func constant(_ values: [Double]) -> MPSGraphTensor {
+            graph.constant(values.map { Float($0) }.withUnsafeBytes { Data($0) }, shape: [1, 1, values.count / size, size].ns, dataType: .float32)
         }
-        func part(_ i: Int) -> MPSGraphTensor { graph.sliceTensor(x, dimension: 3, start: i * quarter, length: quarter, name: nil) }
-        let turned = graph.concatTensors([graph.negative(with: part(1), name: nil), part(0), graph.negative(with: part(3), name: nil), part(2)], dimension: 3, name: nil)
-        return graph.addition(graph.multiplication(x, constant(cosines), name: nil), graph.multiplication(turned, constant(sines), name: nil), name: nil)
+        func half(_ i: Int) -> MPSGraphTensor { graph.sliceTensor(x, dimension: 3, start: i * size / 2, length: size / 2, name: nil) }
+        let turned = graph.concatTensors([graph.negative(with: half(1), name: nil), half(0)], dimension: 3, name: nil)
+        return graph.addition(graph.multiplication(x, constant(angles.map { cos($0) }), name: nil), graph.multiplication(turned, constant(angles.map { sin($0) }), name: nil), name: nil)
     }
 
-    /// The rest of a block after attention: output projection, then the two-layer network.
-    func finish(_ x: MPSGraphTensor, attention: MPSGraphTensor, prefix: String = "", dim: Int, epsilon: Float) -> MPSGraphTensor {
-        func add(_ x: MPSGraphTensor, _ change: MPSGraphTensor, _ scale: String) -> MPSGraphTensor {
-            graph.addition(x, graph.multiplication(full(change), full(weight(prefix + scale + ".gamma", [dim])), name: nil), name: nil)
+    /// The rest of a block after attention: output projection, then the two-layer network. `gates` are 3 * dim factors for what
+    /// attention adds, what the network adds, and the result.
+    func finish(_ x: MPSGraphTensor, attention: MPSGraphTensor, prefix: String = "", dim: Int, epsilon: Float, gates: MPSGraphTensor? = nil) -> MPSGraphTensor {
+        func gated(_ x: MPSGraphTensor, _ i: Int) -> MPSGraphTensor {
+            gates.map { graph.multiplication(x, graph.sliceTensor($0, dimension: 0, start: i * dim, length: dim, name: nil), name: nil) } ?? x
         }
-        let y = add(x, linear(attention, prefix + "attn.proj", dim, dim), "ls1")
+        func add(_ x: MPSGraphTensor, _ change: MPSGraphTensor, _ scale: String, _ gate: Int) -> MPSGraphTensor {
+            graph.addition(x, gated(graph.multiplication(full(change), full(weight(prefix + scale + ".gamma", [dim])), name: nil), gate), name: nil)
+        }
+        let y = add(x, linear(attention, prefix + "attn.proj", dim, dim), "ls1", 0)
         let hidden = gelu(linear(cast(norm(y, prefix + "norm2", epsilon: epsilon)), prefix + "mlp.fc1", dim, 4 * dim))
-        return add(y, linear(hidden, prefix + "mlp.fc2", 4 * dim, dim), "ls2")
+        return gated(add(y, linear(hidden, prefix + "mlp.fc2", 4 * dim, dim), "ls2", 1), 2)
     }
 
     /// A whole transformer block with attention inside each batch entry.
-    func block(_ x: MPSGraphTensor, _ shape: [Int], prefix: String, epsilon: Float, heads: Int, grid: (rows: Int, columns: Int)?) -> MPSGraphTensor {
-        let (q, k, v) = queries(x, shape, prefix: prefix, epsilon: epsilon, heads: heads, grid: grid)
+    func block(_ x: MPSGraphTensor, _ shape: [Int], prefix: String, epsilon: Float, heads: Int, normalized: Bool = false, turn: Turn? = nil,
+               gates: MPSGraphTensor? = nil) -> MPSGraphTensor {
+        let (q, k, v) = queries(x, shape, prefix: prefix, epsilon: epsilon, heads: heads, normalized: normalized, turn: turn)
         let mixed = graph.scaledDotProductAttention(query: q, key: k, value: v, mask: nil, scale: 1 / Float(shape[2] / heads).squareRoot(), name: nil)
         let flat = graph.reshape(graph.transpose(mixed, permutation: [0, 2, 1, 3], name: nil), shape: shape.ns, name: nil)
-        return finish(x, attention: flat, prefix: prefix, dim: shape[2], epsilon: epsilon)
+        return finish(x, attention: flat, prefix: prefix, dim: shape[2], epsilon: epsilon, gates: gates)
     }
 }
 
@@ -154,4 +173,8 @@ final class Program {
         descriptor.preferPackedRows = true
         return MPSGraphTensorData(MPSNDArray(buffer: buffer, offset: offset, descriptor: descriptor))
     }
+}
+
+extension [Int] {
+    var ns: [NSNumber] { map { NSNumber(value: $0) } }
 }

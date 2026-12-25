@@ -47,7 +47,7 @@ final class SplatEngine: @unchecked Sendable {
 
     private func make(_ photos: [PhotoInfo], _ settings: SplatSettings, _ report: @escaping @Sendable (Event) -> Void) throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw GossamerError.unsupportedDevice("no Metal device") }
-        guard let model = Bundle.main.url(forResource: "vggt-1b-half", withExtension: "safetensors") else { throw GossamerError.model("no model in the app") }
+        guard let model = Bundle.main.url(forResource: "vggt-mu-half", withExtension: "safetensors") else { throw GossamerError.model("no model in the app") }
         // A few reports per second are enough for the window.
         var last = Date.distantPast, lastStep: SplatStep?
         func tell(_ progress: SplatProgress) throws {

@@ -11,23 +11,25 @@ func fail(_ message: String) -> Never {
 let usage = """
 usage: gossamer <photos, movies or folders> --model model [--size 1600|full] [--output splats.ply] [--limit photos]
             [--hold-out 8] [--dssim 1] [--coverage 0.7] [--colmap scene folder] [--images images] [--cameras folder] [--colors off]
-            [--matches fast|balanced|high] [--retries 0|1|2]
-       gossamer pack model.safetensors <target>
+            [--matches fast|balanced|high] [--retries 0|1|2] [--train off]
 --hold-out leaves every nth photo out of training and compares it with a render. --colmap compares the cameras with COLMAP's.
 --cameras saves the cameras in COLMAP's format. --matches is how many details are compared to find the cameras, and
 --retries how often photos that could not be tied to the rest are placed again.
 """
 var arguments = Array(CommandLine.arguments.dropFirst())
-if arguments.first == "pack" {
-    guard arguments.count == 3 else { fail(usage) }
-    do { try VGGT.pack(URL(fileURLWithPath: arguments[1]), to: URL(fileURLWithPath: arguments[2])) } catch { fail("\(error)") }
+if arguments.first == "dump-network" { // For Scripts/check-vggt-mu.py
+    guard arguments.count >= 6 else { fail("usage: gossamer dump-network <vggt-mu weights> <target folder> full|half <photo> <photo> ...") }
+    do {
+        let device = MTLCreateSystemDefaultDevice()!, photos = try PhotoSet(arguments[4...].map { try PhotoInfo(URL(fileURLWithPath: $0)) }, device: device)
+        try VGGTMu.dump(photos, device: device, weights: URL(fileURLWithPath: arguments[1]), precision: arguments[3] == "full" ? .full : .half, to: URL(fileURLWithPath: arguments[2]))
+    } catch { fail("\(error)") }
     exit(0)
 }
 var values: [String: String] = [:], inputs: [URL] = []
 while let argument = arguments.first {
     arguments.removeFirst()
     if argument.hasPrefix("--") {
-        guard ["--model", "--size", "--output", "--limit", "--hold-out", "--dssim", "--coverage", "--colmap", "--images", "--cameras", "--colors", "--matches", "--retries"].contains(argument),
+        guard ["--model", "--size", "--output", "--limit", "--hold-out", "--dssim", "--coverage", "--colmap", "--images", "--cameras", "--colors", "--matches", "--retries", "--train"].contains(argument),
               let value = arguments.first else { fail(usage) }
         arguments.removeFirst()
         values[argument] = value
@@ -74,12 +76,13 @@ do {
             let both = cameras.compactMap { c in known[photos[c.photo].url.deletingPathExtension().lastPathComponent].map { (c.camera, $0) } }
             print("\(name), \(both.count) cameras: \(PoseComparison(estimated: both.map(\.0), reference: both.map(\.1)))")
         }
-        compare("VGGT", job.guesses)
+        compare("guessed", job.guesses)
         compare("refined", found.shots.map { ($0.photo, $0.camera) })
     }
     if let path = values["--cameras"] {
         try ColmapScene.write(views: found.shots.map { .init(url: photos[$0.photo].url, camera: $0.camera) }, points: found.points, to: URL(fileURLWithPath: path))
     }
+    if values["--train"] == "off" { exit(0) }
     let nth = values["--hold-out"].flatMap(Int.init)
     let (trainer, held) = try job.makeTrainer(found, holdOut: Set(nth.map { n in photos.indices.filter { $0 % n == 0 } } ?? []))
     try job.train(trainer)

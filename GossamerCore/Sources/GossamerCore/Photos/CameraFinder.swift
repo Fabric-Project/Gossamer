@@ -64,12 +64,12 @@ public struct LeftOut: Sendable, Equatable {
 
 /// Finds the cameras of photos that nothing is known about.
 ///
-/// VGGT guesses the cameras of a few evenly spaced photos and tells which photos look alike. Matching details between those
+/// A network guesses the cameras of all photos, or of 100 evenly spaced ones, and tells which photos look alike. Matching details between those
 /// makes the cameras exact, and places all other photos.
 public final class CameraFinder {
     public struct Settings: Sendable {
-        /// How many photos VGGT places, and how many partners each photo is compared with.
-        public var core = 40, neighbors = 24
+        /// How many photos the network places, or nil for what suits it, and how many partners each photo is compared with.
+        public var core: Int?, neighbors = 24
         /// Longest side of the photos in which details are matched.
         public var matchingSize = 1600
         public var matches = MatchCount.fast
@@ -78,20 +78,20 @@ public final class CameraFinder {
         public init() {}
     }
 
-    private let load: () throws -> VGGT
+    private let load: () throws -> VGGTMu
     /// Only while it is needed, for it takes gigabytes.
-    private var vggt: VGGT?
+    private var network: VGGTMu?
     private let refiner: CameraRefiner
     private let settings: Settings
     /// Seconds per part of the last call, and what was found along the way.
     public private(set) var timings: [(part: String, seconds: Double)] = [], log: [String] = []
-    /// VGGT's cameras of the last call, in pixels of the full photos.
+    /// The network's cameras of the last call, in pixels of the full photos.
     public private(set) var guesses: [(photo: Int, camera: Camera)] = []
 
     /// Starts reading the model in the background.
-    public init(device: MTLDevice, model: URL, settings: Settings = Settings(), width: Int = 336) throws {
-        load = { try VGGT(device: device, weights: model, width: width) }
-        vggt = try load()
+    public init(device: MTLDevice, model: URL, settings: Settings = Settings(), size: Int = 256) throws {
+        load = { try VGGTMu(device: device, weights: model, size: size) }
+        network = try load()
         refiner = try CameraRefiner(device: device)
         self.settings = settings
     }
@@ -109,20 +109,21 @@ public final class CameraFinder {
         // The network sees all photos in the most common shape. Others lose their outer parts.
         let shapes = Dictionary(grouping: infos) { SIMD2($0.width, $0.height) }
         let common = shapes.max { ($0.value.count, $0.key.x) < ($1.value.count, $1.key.x) }!.key
-        var network = Optional(try vggt ?? load())
-        vggt = nil
-        let input = network!.inputSize(width: common.x, height: common.y), shape = min(Double(common.y) / Double(common.x), 1)
-        let crops = infos.map { VGGT.crop(width: $0.width, height: $0.height, to: input, shape: shape) }
+        var running = Optional(try network ?? load())
+        network = nil
+        let input = running!.inputSize(width: common.x, height: common.y), limits = VGGTMu.shapes
+        let shape = min(max(Double(common.y) / Double(common.x), limits.lowerBound), limits.upperBound)
+        let crops = infos.map { VGGTMu.crop(width: $0.width, height: $0.height, to: input, shape: shape) }
         var images: [PixelImage] = []
         try photos.process(all, { (.crop(origin: crops[$0].origin, size: crops[$0].size), input.width, input.height) }) { batch in
             try guessing(0.1 * Double(images.count) / Double(n))
             images += batch.map(\.image)
         }
         lap("read photos")
-        let core = min(settings.core, n), chosen = (0..<core).map { $0 * n / core }
-        let (predictions, embeddings) = try network!.predict(images, chosen: chosen) { try guessing(0.1 + 0.9 * $0) }
-        timings += network!.timings
-        network = nil
+        let core = min(settings.core ?? VGGTMu.typicalCount, n), chosen = (0..<core).map { $0 * n / core }
+        let (predictions, embeddings) = try running!.predict(images, chosen: chosen) { try guessing(0.1 + 0.9 * $0) }
+        timings += running!.timings
+        running = nil
         images = []
         clock = Date()
 

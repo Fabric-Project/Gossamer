@@ -68,26 +68,27 @@ swift run -c release gossamer-train ../../Data/tandt_db/tandt/truck
 `gossamer` runs what the app runs, and can compare the result with COLMAP and with photos left out of training:
 
 ```bash
-swift run -c release gossamer ../../Data/tandt_db/tandt/truck/images --model ../../Data/kata-model/vggt-1b-half.safetensors --hold-out 8 --colmap ../../Data/tandt_db/tandt/truck --output truck.ply
+swift run -c release gossamer ../../Data/tandt_db/tandt/truck/images --model ../Model/vggt-mu-half.safetensors --hold-out 8 --colmap ../../Data/tandt_db/tandt/truck --output truck.ply
 ```
 
 One run each on an M1 Max, with Pose Match Count at Fast, with every 8th photo held out. Rotation errors are against COLMAP's cameras:
 
 | Scene | Photos placed | Largest rotation error | Cameras | Training | PSNR | SSIM |
 |---|---|---|---|---|---|---|
-| Truck | 251 of 251 | 0.04° | 46 s | 27 s | 25.33 | 0.887 |
-| Stump | 125 of 125 | 0.04° | 38 s | 41 s | 27.71 | 0.818 |
-| Bonsai | 292 of 292 | 0.19° | 90 s | 35 s | 31.52 | 0.949 |
+| Truck | 251 of 251 | 0.04° | 31 s | 28 s | 25.34 | 0.887 |
+| Stump | 125 of 125 | 0.04° | 19 s | 37 s | 27.67 | 0.816 |
+| Bonsai | 292 of 292 | 0.18° | 74 s | 35 s | 31.60 | 0.949 |
 
-Training used up to 6.4 GB of GPU memory (Stump). While VGGT runs, the whole process takes up to 5.8 GB (Truck).
+Training and quality were measured with cameras that the network guessed for all photos instead of 100, which are equally exact.
+Training used up to 6.2 GB of GPU memory (Stump).
 
 How it works:
 
 1. Photos are decoded by ImageIO. Turning them upright, resizing, color conversion to sRGB and lens correction run on Metal.
-2. [VGGT-1B](https://github.com/facebookresearch/vggt) predicts approximate cameras for 40 evenly spaced photos, on
+2. [VGGT-μ](https://github.com/davnords/VGGT-Mu) predicts approximate cameras for 100 evenly spaced photos, on
    MPSGraph. Its image encoder also gives every photo an embedding.
 3. Each photo is compared with the 24 whose embeddings are most similar: the same details are found in both (SIFT) and
-   matched on the GPU. An exact solve of the first 40 cameras then places the other photos, strongest matches first.
+   matched on the GPU. An exact solve of the first 100 cameras then places the other photos, strongest matches first.
    The details are spread over the whole photo, or a busy texture would take them all.
 4. A last solve finds the cameras, points, and each lens's focal lengths and distortion (bundle adjustment). Photos that are
    not firmly tied to the largest set are taken back, and placed again from what is left.
@@ -95,11 +96,10 @@ How it works:
 
 Held-out photos take part in finding the cameras, as they do with COLMAP, but not in training.
 
-VGGT sees photos 336 pixels wide instead of the 518 it was trained at. That makes its cameras rougher (4 to 8° off) and
-several times faster, and the solve corrects them. At 252 pixels it no longer does.
+VGGT-μ sees photos 256 pixels long, and its cameras are 0.5 to 1.3° off (median). The solve corrects them.
 
 Opposite sides of a thing can look alike: Truck's two sides did. So a photo goes where the most distinct details agree, it
-may not contradict VGGT's rough cameras, and every photo is checked again once all are placed. Where photos are sparse,
+may not contradict VGGT-μ's rough cameras, and every photo is checked again once all are placed. Where photos are sparse,
 details seen in only two of them hold the scene together, so the solver uses those there.
 
 Measured before details were spread over the photo:
@@ -114,25 +114,20 @@ Measured before details were spread over the photo:
 
 ## The model
 
-The app contains VGGT-1B's weights as 16-bit floats (2.25 GB), read with Metal IO. They are in `Model/`, in Git LFS, and have a
-noncommercial license. GitHub's free plan takes files of up to 2 GB, so there are two parts, which the app's build joins. If the
-build says that they are not downloaded, with [Git LFS](https://git-lfs.com) installed:
+The app contains VGGT-μ's weights as 16-bit floats (241 MB), read with Metal IO. They are in `Model/`, in Git LFS; the encoder's
+are under Meta's DINOv3 License. If the build says that they are not downloaded, with [Git LFS](https://git-lfs.com) installed:
 
 ```bash
 git lfs install && git lfs pull
 ```
 
-`gossamer` and the tests need them as one file:
+That file was made from the released `vggtmu.pt` (484 MB), with numpy:
 
 ```bash
-mkdir -p ../Data/kata-model && cat Model/vggt-1b-half.safetensors.part-* > ../Data/kata-model/vggt-1b-half.safetensors
+python3 -I GossamerCore/Scripts/convert-vggt-mu.py ../Data/vggt-mu/vggtmu.pt Model/vggt-mu-half.safetensors
 ```
 
-That file was made from the original `model.safetensors` (5 GB):
-
-```bash
-cd GossamerCore && swift run -c release gossamer pack ../../Data/vggt-1b/model.safetensors ../../Data/kata-model/vggt-1b-half.safetensors
-```
+`GossamerCore/Scripts/check-vggt-mu.py` compares the network with its authors' version, rewritten in numpy.
 
 ## Viewing the result
 
@@ -147,9 +142,9 @@ of a batch at the same time, or splitting long tiles, should help.
 
 ## Layout
 
-- `GossamerCore/`: Swift package with the trainer, VGGT, camera refinement, `gossamer`, `gossamer-train`, tests and benchmark
+- `GossamerCore/`: Swift package with the trainer, VGGT-μ, camera refinement, `gossamer`, `gossamer-train`, tests and benchmark
 - `Gossamer/`, `Gossamer.xcodeproj`: Gossamer.app
-- `Model/`: VGGT-1B's weights, in Git LFS
+- `Model/`: VGGT-μ's weights, in Git LFS
 
 ## Commands
 
@@ -160,14 +155,14 @@ cd GossamerCore && swift test
 The camera tests take far more than 10 minutes in this unoptimized build, and about a minute optimized:
 
 ```bash
-cd GossamerCore && swift test -c release -Xswiftc -enable-testing --filter "Refine|Placement|Photo|Movie|SplatJob|VGGT"
+cd GossamerCore && swift test -c release -Xswiftc -enable-testing --filter "Refine|Placement|Photo|Movie|SplatJob|VGGT|PoseAveraging"
 ```
 
 The loss, detail and optimizer tests crash when optimized, for a reason not found yet; they pass unoptimized. This runs
 everything but the camera tests, in seconds:
 
 ```bash
-cd GossamerCore && swift test --skip "Refine|Placement|Photo|Movie|SplatJob|VGGT"
+cd GossamerCore && swift test --skip "Refine|Placement|Photo|Movie|SplatJob|VGGT|PoseAveraging"
 ```
 
 Tests that need the benchmark scenes look in `../../Data`, or in `GOSSAMER_DATA`, and are skipped without them.

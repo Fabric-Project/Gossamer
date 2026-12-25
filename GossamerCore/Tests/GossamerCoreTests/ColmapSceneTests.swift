@@ -10,8 +10,8 @@ enum Benchmark {
     static var isDownloaded: Bool { FileManager.default.fileExists(atPath: root.appending(path: "tandt_db/tandt/truck/sparse/0/images.bin").path) }
     static let stump = root.appending(path: "mipnerf360/stump")
     static var hasStump: Bool { isDownloaded && FileManager.default.fileExists(atPath: stump.appending(path: "sparse/0/images.bin").path) }
-    static let vggt = root.appending(path: "vggt-1b/model.safetensors")
-    static var hasVGGT: Bool { (try? FileManager.default.attributesOfItem(atPath: vggt.path)[.size] as? Int) == 5_026_367_224 }
+    static let model = URL(fileURLWithPath: #filePath).appending(path: "../../../../Model/vggt-mu-half.safetensors").standardized
+    static var hasModel: Bool { ((try? FileManager.default.attributesOfItem(atPath: model.path)[.size] as? Int) ?? 0) > 1_000_000 }
 }
 
 @Suite(.enabled(if: Benchmark.isDownloaded)) struct ColmapSceneTests {

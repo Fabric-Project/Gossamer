@@ -59,16 +59,17 @@ import simd
         var estimate = Estimate(photos: [], longestSide: 1000)
         let start = Date(), total = estimate.total
         #expect(abs(estimate.progress(.findingCameras, 0, now: start).remaining - total) < 0.01)
-        // Twice as slow as planned: 2 s planned, 4 s spent.
-        _ = estimate.progress(.findingCameras, 1, now: start + 4)
-        let next = estimate.progress(.placingPhotos, 0, now: start + 4)
-        #expect(next.remaining > (total - 2) * 1.2 && next.remaining < (total - 2) * 2.1)
+        // Twice as slow as planned
+        let planned = estimate.planned[0]
+        _ = estimate.progress(.findingCameras, 1, now: start + 2 * planned)
+        let next = estimate.progress(.placingPhotos, 0, now: start + 2 * planned)
+        #expect(next.remaining > (total - planned) * 1.2 && next.remaining < (total - planned) * 2.1)
         #expect(estimate.progress(.training, 0.5, now: start + 20).remaining >= 0)
     }
 }
 
 /// Real photos through the whole job, without any COLMAP files.
-@Suite(.serialized, .enabled(if: Benchmark.isDownloaded && Benchmark.hasVGGT)) struct SplatJobTests {
+@Suite(.serialized, .enabled(if: Benchmark.isDownloaded && Benchmark.hasModel)) struct SplatJobTests {
     static func photos(_ count: Int, every: Int) throws -> [PhotoInfo] {
         let all = PhotoInfo.collect([Benchmark.root.appending(path: "tandt_db/tandt/truck/images")]).photos
         #expect(all.count == 251)
@@ -85,7 +86,7 @@ import simd
 
     @Test func stopsWhenAsked() throws {
         struct Stop: Error {}
-        let job = try SplatJob(device: MTLCreateSystemDefaultDevice()!, photos: Self.photos(12, every: 2), model: Benchmark.vggt)
+        let job = try SplatJob(device: MTLCreateSystemDefaultDevice()!, photos: Self.photos(12, every: 2), model: Benchmark.model)
         var last = 0.0
         #expect(throws: Stop.self) {
             _ = try job.findCameras { p in
@@ -99,7 +100,7 @@ import simd
     /// Every fourth photo of Truck, so that its far side hardly shares points with the rest, and what looks alike from
     /// opposite sides would put photos on the wrong one.
     @Test func fewPhotosFindTheirCameras() throws {
-        let photos = try Self.photos(60, every: 4), job = try SplatJob(device: MTLCreateSystemDefaultDevice()!, photos: photos, model: Benchmark.vggt)
+        let photos = try Self.photos(60, every: 4), job = try SplatJob(device: MTLCreateSystemDefaultDevice()!, photos: photos, model: Benchmark.model)
         let found = try job.findCameras()
         #expect(found.unplaced.count <= 2, "\(found.unplaced.map { photos[$0].url.lastPathComponent })")
         let scene = try ColmapScene(folder: RefineTests.folder, images: "images", holdOut: false)
@@ -113,7 +114,7 @@ import simd
         let device = MTLCreateSystemDefaultDevice()!
         var settings = SplatSettings()
         settings.longestSide = 500
-        let job = try SplatJob(device: device, photos: Self.photos(16, every: 2), model: Benchmark.vggt, settings: settings)
+        let job = try SplatJob(device: device, photos: Self.photos(16, every: 2), model: Benchmark.model, settings: settings)
         var steps: [SplatStep] = []
         let found = try job.findCameras { p in
             #expect(p.fraction >= 0 && p.fraction <= 1 && p.remaining >= 0)

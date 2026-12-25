@@ -4,7 +4,7 @@ import Metal
 
 /// Read access to a .safetensors file, which is a JSON index followed by raw little-endian arrays.
 ///
-/// Files whose arrays are all 16-bit, as `pack` writes them, go from disk to GPU memory in one piece.
+/// Files whose arrays are all 16-bit, as `Scripts/convert-vggt-mu.py` writes them, go from disk to GPU memory in one piece.
 final class SafeTensors {
     private struct Entry { var type: String; var shape: [Int]; var range: Range<Int> }
 
@@ -72,32 +72,6 @@ final class SafeTensors {
             if half { try Self.shorten(values, to: buffer.contents()) } else { buffer.contents().copyMemory(from: values.baseAddress!, byteCount: values.count * 4) }
             return (buffer, 0)
         }
-    }
-
-    /// Copies the arrays that `keep` accepts to a new file, as 16-bit numbers that start at multiples of 256 bytes.
-    static func pack(_ source: URL, to target: URL, keep: (String) -> Bool) throws {
-        let file = try SafeTensors(contentsOf: source), names = file.names.filter(keep)
-        guard !names.isEmpty else { throw GossamerError.model("\(source.lastPathComponent) is not VGGT-1B") }
-        var index: [String: Any] = [:], end = 0
-        for name in names {
-            let shape = file.entries[name]!.shape, length = shape.reduce(1, *) * 2
-            index[name] = ["dtype": "F16", "shape": shape, "data_offsets": [end, end + length]]
-            end = (end + length + alignment - 1) / alignment * alignment
-        }
-        var header = try JSONSerialization.data(withJSONObject: index, options: .sortedKeys)
-        header.append(contentsOf: [UInt8](repeating: 32, count: alignment - (header.count + 8) % alignment)) // Spaces are allowed
-        FileManager.default.createFile(atPath: target.path, contents: nil)
-        let output = try FileHandle(forWritingTo: target)
-        try output.write(contentsOf: withUnsafeBytes(of: UInt64(header.count).littleEndian) { Data($0) } + header)
-        for name in names {
-            try autoreleasepool {
-                let shape = file.entries[name]!.shape, count = shape.reduce(1, *)
-                var bytes = Data(count: (count * 2 + alignment - 1) / alignment * alignment)
-                try bytes.withUnsafeMutableBytes { target in try file.withFloats(name, shape: shape) { try shorten($0, to: target.baseAddress!) } }
-                try output.write(contentsOf: bytes)
-            }
-        }
-        try output.close()
     }
 
     private static func shorten(_ values: UnsafeBufferPointer<Float>, to target: UnsafeMutableRawPointer) throws {

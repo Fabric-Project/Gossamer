@@ -37,7 +37,7 @@ public struct Similarity: Sendable {
     }
 
     /// Jacobi rotations on a symmetric matrix.
-    private static func largestEigenvector(_ matrix: simd_double4x4) -> SIMD4<Double> {
+    static func largestEigenvector(_ matrix: simd_double4x4) -> SIMD4<Double> {
         var a = matrix, vectors = matrix_identity_double4x4
         for _ in 0..<50 {
             var off = 0.0
@@ -53,7 +53,7 @@ public struct Similarity: Sendable {
                     vectors = vectors * j
                 }
             }
-            if off == 0 { break }
+            if off <= 1e-16 * (abs(a[0][0]) + abs(a[1][1]) + abs(a[2][2]) + abs(a[3][3])) { break }
         }
         return vectors[(0..<4).max { a[$0][$0] < a[$1][$1] }!]
     }

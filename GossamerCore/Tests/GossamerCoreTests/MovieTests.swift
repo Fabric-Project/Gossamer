@@ -99,12 +99,12 @@ import simd
         #expect(PhotoInfo.collect([folder.appending(path: "a.mov"), folder], adding: frames).photos.count == frames.count + 1, "nothing twice")
     }
 
-    @Test(.enabled(if: Benchmark.hasVGGT)) func moviesFindTheirCameras() throws {
+    @Test(.enabled(if: Benchmark.hasModel)) func moviesFindTheirCameras() throws {
         let frames = (0..<125).flatMap { [($0 * 2, true), ($0 * 2, false)] }, url = try Self.movie(frames)
         defer { try? FileManager.default.removeItem(at: url) }
         let photos = PhotoInfo.collect([url]).photos
         #expect(photos.count >= 60 && photos.count <= 250, "\(photos.count)")
-        let found = try SplatJob(device: MTLCreateSystemDefaultDevice()!, photos: photos, model: Benchmark.vggt).findCameras()
+        let found = try SplatJob(device: MTLCreateSystemDefaultDevice()!, photos: photos, model: Benchmark.model).findCameras()
         #expect(found.unplaced.count <= 3, "\(found.unplaced.count) of \(photos.count)")
         let scene = try ColmapScene(folder: RefineTests.folder, images: "images", holdOut: false), names = PhotoInfo.collect([Self.folder]).photos.map(\.url.lastPathComponent)
         let known = Dictionary(uniqueKeysWithValues: scene.train.map { ($0.url.lastPathComponent, $0.camera) })

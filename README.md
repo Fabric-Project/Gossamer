@@ -130,4 +130,9 @@ Gossamer builds on the work of these researchers.
 - **[COLMAP](https://doi.org/10.1109/CVPR.2016.445)**: Structure-from-Motion Revisited (Schönberger and Frahm, 2016): the reference
   cameras.
 
-The image encoder's weights are under Meta's [DINOv3 License](Model/DINOv3-LICENSE.md). Ideas we may try next are in [RESEARCH.md](RESEARCH.md).
+Ideas we may try next are in [RESEARCH.md](RESEARCH.md).
+
+## License
+
+Gossamer's code is under the [Apache License 2.0](LICENSE). The model it uses is not: VGGT-μ's weights are under the MIT License, and
+its image encoder's under Meta's [DINOv3 License](Model/DINOv3-LICENSE.md). [NOTICE](NOTICE) has the details.

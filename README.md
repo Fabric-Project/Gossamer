@@ -114,8 +114,21 @@ Measured before details were spread over the photo:
 
 ## The model
 
-The app contains VGGT-1B's weights as 16-bit floats (2.25 GB), read with Metal IO. The build copies them from
-`../Data/kata-model`. To make that file from the original `model.safetensors` (5 GB, noncommercial license):
+The app contains VGGT-1B's weights as 16-bit floats (2.25 GB), read with Metal IO. They are in `Model/`, in Git LFS, and have a
+noncommercial license. GitHub's free plan takes files of up to 2 GB, so there are two parts, which the app's build joins. If the
+build says that they are not downloaded, with [Git LFS](https://git-lfs.com) installed:
+
+```bash
+git lfs install && git lfs pull
+```
+
+`gossamer` and the tests need them as one file:
+
+```bash
+mkdir -p ../Data/kata-model && cat Model/vggt-1b-half.safetensors.part-* > ../Data/kata-model/vggt-1b-half.safetensors
+```
+
+That file was made from the original `model.safetensors` (5 GB):
 
 ```bash
 cd GossamerCore && swift run -c release gossamer pack ../../Data/vggt-1b/model.safetensors ../../Data/kata-model/vggt-1b-half.safetensors
@@ -136,6 +149,7 @@ of a batch at the same time, or splitting long tiles, should help.
 
 - `GossamerCore/`: Swift package with the trainer, VGGT, camera refinement, `gossamer`, `gossamer-train`, tests and benchmark
 - `Gossamer/`, `Gossamer.xcodeproj`: Gossamer.app
+- `Model/`: VGGT-1B's weights, in Git LFS
 
 ## Commands
 

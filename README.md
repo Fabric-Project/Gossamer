@@ -6,6 +6,10 @@ Drop in photos or a movie and get a 3D Gaussian splat, trained on your Mac, at w
 
 Gossamer is a native app written in Swift and Metal.
 
+<img width="1556" height="1233" alt="image" src="https://github.com/user-attachments/assets/fea29cb2-3de1-4b91-9d31-9f1a57f811fc" />
+
+<img width="1556" height="1233" alt="image" src="https://github.com/user-attachments/assets/10950353-9a6e-402a-84d8-7a98a108c422" />
+
 ## Features
 
 - **Photos or a movie.** JPEG, HEIC and everything else macOS reads, in any mix of sizes and lenses. From a movie, Gossamer picks

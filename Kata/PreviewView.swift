@@ -2,18 +2,21 @@ import AppKit
 import KataCore
 import SwiftUI
 
-/// The splat, live. Drag to turn, drag with the right button or two fingers to move, pinch or use a wheel to zoom.
+/// The cameras and the splat, live. Click a camera to select its photo, drag to turn, drag with the right button or two fingers to move, pinch or use a wheel to zoom.
 struct PreviewView: NSViewRepresentable {
     let viewport: Viewport
+    let onSelect: (Int) -> Void
 
     func makeNSView(context: Context) -> SplatView { SplatView(viewport: viewport) }
-    func updateNSView(_ view: SplatView, context: Context) {}
+    func updateNSView(_ view: SplatView, context: Context) { view.onSelect = onSelect }
     static func dismantleNSView(_ view: SplatView, coordinator: ()) { view.detach() }
 }
 
 final class SplatView: NSView {
     private let viewport: Viewport
     private let metal = CAMetalLayer()
+    var onSelect: (Int) -> Void = { _ in }
+    private var pressed: NSPoint?
 
     init(viewport: Viewport) {
         self.viewport = viewport
@@ -29,7 +32,7 @@ final class SplatView: NSView {
         viewport.attach(Viewport.Surface(layer: metal))
         setAccessibilityElement(true)
         setAccessibilityRole(.image)
-        setAccessibilityLabel("Splat preview")
+        setAccessibilityLabel("Cameras and splat")
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
@@ -64,22 +67,37 @@ final class SplatView: NSView {
         viewport.invalidate()
     }
 
+    private var aspect: Float { Float(bounds.width / max(bounds.height, 1)) }
+
     private func share(_ x: CGFloat, _ y: CGFloat) -> SIMD2<Float> { SIMD2(Float(x), Float(y)) / Float(max(bounds.height, 1)) }
 
+    override func mouseDown(with event: NSEvent) { pressed = event.locationInWindow }
+
+    override func mouseUp(with event: NSEvent) {
+        defer { pressed = nil }
+        guard pressed != nil else { return }
+        let p = convert(event.locationInWindow, from: nil), scale = Float(metal.contentsScale)
+        if let photo = viewport.photo(at: SIMD2(Float(p.x), Float(bounds.height - p.y)) * scale, radius: 14 * scale) { onSelect(photo) }
+    }
+
     override func mouseDragged(with event: NSEvent) {
-        let drag = share(event.deltaX, event.deltaY), pans = event.modifierFlags.contains(.shift)
-        viewport.change { if pans { $0.pan(by: drag) } else { $0.turn(by: drag) } }
+        if let start = pressed {
+            guard hypot(event.locationInWindow.x - start.x, event.locationInWindow.y - start.y) > 3 else { return }
+            pressed = nil // Not a click
+        }
+        let drag = share(event.deltaX, event.deltaY), aspect = aspect, pans = event.modifierFlags.contains(.shift)
+        viewport.change { if pans { $0.pan(by: drag, aspect: aspect) } else { $0.turn(by: drag) } }
     }
 
     override func rightMouseDragged(with event: NSEvent) {
-        let drag = share(event.deltaX, event.deltaY)
-        viewport.change { $0.pan(by: drag) }
+        let drag = share(event.deltaX, event.deltaY), aspect = aspect
+        viewport.change { $0.pan(by: drag, aspect: aspect) }
     }
 
     override func scrollWheel(with event: NSEvent) {
         if event.hasPreciseScrollingDeltas {
-            let drag = share(event.scrollingDeltaX, event.scrollingDeltaY)
-            viewport.change { $0.pan(by: drag) }
+            let drag = share(event.scrollingDeltaX, event.scrollingDeltaY), aspect = aspect
+            viewport.change { $0.pan(by: drag, aspect: aspect) }
         } else {
             let factor = exp(Float(event.scrollingDeltaY) * 0.05)
             viewport.change { $0.approach(by: factor) }

@@ -71,7 +71,8 @@ private struct ResampleUniforms {
     var stored, output: SIMD2<UInt32>
     var cropOrigin, cropSize: SIMD2<Float>
     var focalOut = SIMD2<Float>(1, 1), centerOut = SIMD2<Float>.zero, focalIn = SIMD2<Float>(1, 1), centerIn = SIMD2<Float>.zero, distortion = SIMD2<Float>.zero
-    var isBicubic: UInt32, correctsLens: UInt32 = 0, tableSize: UInt32 = 0
+    var isBicubic: UInt32, correctsLens: UInt32 = 0, tableSize: UInt32 = 0, matchesColor: UInt32 = 0
+    var gain = SIMD4<Float>.one
 }
 
 /// Everything that happens to a photo's pixels, in one pass on the GPU.
@@ -95,10 +96,10 @@ final class ImageProcessor {
     }
 
     /// Resizes a view of each photo. All are encoded together.
-    func process(_ photos: [(photo: DecodedPhoto, view: View, width: Int, height: Int)], filter: Filter = .bicubic) throws -> [PixelImage] {
+    func process(_ photos: [(photo: DecodedPhoto, view: View, width: Int, height: Int)], gains: [SIMD3<Float>]? = nil, filter: Filter = .bicubic) throws -> [PixelImage] {
         var results: [PixelImage] = []
         try gpu.run("photos") { commands in
-            for (photo, view, width, height) in photos {
+            for (k, (photo, view, width, height)) in photos.enumerated() {
                 let to = photo.orientation.toStored(width: Float(photo.width), height: Float(photo.height))
                 var u = ResampleUniforms(column0: to.x, column1: to.y, offset: to.offset, stored: [UInt32(photo.width), UInt32(photo.height)],
                                          output: [UInt32(width), UInt32(height)], cropOrigin: .zero, cropSize: .one, isBicubic: filter == .bicubic ? 1 : 0)
@@ -111,6 +112,7 @@ final class ImageProcessor {
                 }
                 let colors = try photo.space.flatMap { try table(for: $0) }
                 if colors != nil { u.tableSize = UInt32(ColorTable.size) }
+                if let gain = gains?[k], gain != .one { (u.gain, u.matchesColor) = (SIMD4(gain, 1), 1) }
                 results.append(try encode(commands, &u, photo.pixels, colors, width, height))
             }
         }

@@ -1,4 +1,5 @@
 import KataCore
+import simd
 import SwiftUI
 
 struct ContentView: View {
@@ -8,7 +9,7 @@ struct ContentView: View {
         Group {
             if session.photos.isEmpty { EmptyScreen(session: session) } else { MainScreen(session: session) }
         }
-        .frame(minWidth: 760, minHeight: 520)
+        .frame(minWidth: 820, minHeight: 560)
         .dropDestination(for: URL.self) { urls, _ in
             guard !session.isWorking else { return false }
             session.add(urls)
@@ -41,28 +42,77 @@ private struct EmptyScreen: View {
     }
 }
 
+/// The scene above, its photos below, and what to do on the right.
 private struct MainScreen: View {
     let session: Session
 
     var body: some View {
         HStack(spacing: 0) {
-            VStack(spacing: 0) {
-                if session.hasPreview {
-                    Picker("Show", selection: Bindable(session).showsPhotos) {
-                        Text("Splat").tag(false)
-                        Text("Photos").tag(true)
-                    }
-                    .pickerStyle(.segmented).labelsHidden().fixedSize().padding(8)
-                    Divider()
-                }
-                Group {
-                    if session.hasPreview && !session.showsPhotos { PreviewView(viewport: session.viewport) } else { PhotoGrid(session: session) }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            VSplitView {
+                SceneArea(session: session).frame(maxWidth: .infinity, minHeight: 200, idealHeight: 560, maxHeight: .infinity)
+                PhotoArea(session: session).frame(maxWidth: .infinity, minHeight: 150, idealHeight: 270, maxHeight: .infinity)
             }
             Divider()
             Sidebar(session: session).frame(width: 270)
         }
+    }
+}
+
+private struct SceneArea: View {
+    @Bindable var session: Session
+
+    var body: some View {
+        PreviewView(viewport: session.viewport) { session.select($0) }
+            .overlay {
+                if !session.hasCameras {
+                    VStack(spacing: 8) {
+                        Image(systemName: "camera.metering.center.weighted").font(.system(size: 34))
+                        Text(session.isWorking ? "Looking for the cameras…" : "The cameras and the splat will appear here")
+                    }
+                    .foregroundStyle(.white.opacity(0.55)).allowsHitTesting(false)
+                }
+            }
+            .overlay(alignment: .topTrailing) {
+                if session.hasCameras {
+                    HStack(spacing: 6) {
+                        Toggle("Cameras", systemImage: "camera", isOn: $session.showsCameras).toggleStyle(.button).help("Show or hide the cameras (⌘K)")
+                        Button("Show Everything", systemImage: "arrow.up.left.and.arrow.down.right") { session.viewport.overview() }.help("See all cameras from above (⌘0)")
+                    }
+                    .padding(6).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8)).padding(10)
+                }
+            }
+            .overlay(alignment: .bottomLeading) { if let photo = session.selection { PhotoCard(session: session, index: photo).padding(10) } }
+    }
+}
+
+/// The selected photo, and what became of it.
+private struct PhotoCard: View {
+    let session: Session
+    let index: Int
+
+    var body: some View {
+        let photo = session.photos[index], status = session.status(index), shot = session.found?.shots.first { $0.photo == index }
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Button("Previous Photo", systemImage: "chevron.left") { session.step(-1) }.help("Previous photo (⌘←)")
+                Button("Next Photo", systemImage: "chevron.right") { session.step(1) }.help("Next photo (⌘→)")
+                Text(photo.name).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 4)
+                Button("Close", systemImage: "xmark") { session.select(nil) }.keyboardShortcut(session.isWorking ? nil : .cancelAction).help("Close")
+            }
+            .labelStyle(.iconOnly).buttonStyle(.borderless)
+            Thumbnail(photo: photo, status: .waiting, isSelected: false, longestSide: 640).id(photo.id)
+            if let symbol = status.symbol {
+                Label(status.title, systemImage: symbol).font(.callout.weight(.semibold)).foregroundStyle(status.color)
+            }
+            if let advice = status.advice { Text(advice).font(.callout).fixedSize(horizontal: false, vertical: true) }
+            if let shot {
+                let change = simd_reduce_max(simd_max(shot.gain, 1 / shot.gain)) - 1
+                Text("Held in place by \(shot.support.formatted()) points" + (session.matchesColors && change > 0.02 ? ", colors evened out by up to \(Int((change * 100).rounded()))%" : ""))
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(10).frame(width: 250).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
     }
 }
 
@@ -81,71 +131,99 @@ private struct ReadingProgress: View {
     }
 }
 
-private extension LeftOut.Reason {
-    static let all: [Self] = [.onlyMatchesLeftOut, .noMatches, .unclear, .noDetail]
-
-    var title: String {
+private extension PhotoStatus {
+    var symbol: String? {
         switch self {
-        case .onlyMatchesLeftOut: "Cut off from the rest"
-        case .noMatches: "No overlap"
-        case .unclear: "Place unclear"
-        case .noDetail: "Too little detail"
+        case .waiting: nil
+        case .used: "checkmark.circle.fill"
+        case .doubtful: "exclamationmark.triangle.fill"
+        case .leftOut: "xmark.circle.fill"
         }
     }
 
-    var advice: String {
+    var color: Color { switch self { case .waiting: .secondary; case .used: .green; case .doubtful: .orange; case .leftOut: .red } }
+
+    var title: String {
         switch self {
-        case .onlyMatchesLeftOut: "These overlap with each other, but not enough with the others. Photos taken in between would connect them."
-        case .noMatches: "No other photo shows enough of the same things. Take more photos nearby, with small steps in between."
-        case .unclear: "These share some details with the others, but not enough to agree on one place. That happens when things look alike, or with too few photos nearby."
-        case .noDetail: "Blurry, dark, or of something plain, like a bare wall. Hold the camera steady, or include something with texture."
+        case .waiting: ""
+        case .used: "Used"
+        case .doubtful(.fewPoints): "Used, but loosely placed"
+        case .doubtful(.exposure): "Used, but exposed differently"
+        case .leftOut(.onlyMatchesLeftOut): "Left out: cut off from the rest"
+        case .leftOut(.noMatches): "Left out: no overlap"
+        case .leftOut(.unclear): "Left out: place unclear"
+        case .leftOut(.noDetail): "Left out: too little detail"
+        }
+    }
+
+    var advice: String? {
+        switch self {
+        case .waiting, .used: nil
+        case .doubtful(.fewPoints): "It shares little with the other photos, so its camera may be slightly off. More photos nearby would help."
+        case .doubtful(.exposure): "It is more than twice as bright or dark as the others. Kata evened that out, but some detail is lost. Lock the exposure when you can."
+        case .leftOut(.onlyMatchesLeftOut): "It overlaps with a few photos, but those are cut off from the others too. Photos taken in between would connect them."
+        case .leftOut(.noMatches): "No other photo shows enough of the same things. Take more photos nearby, with small steps in between."
+        case .leftOut(.unclear): "It shares some details with the others, but not enough to agree on one place. That happens when things look alike, or with too few photos nearby."
+        case .leftOut(.noDetail): "Blurry, dark, or of something plain, like a bare wall. Hold the camera steady, or include something with texture."
         }
     }
 }
 
-/// All photos. Once they are placed, the ones that were left out come first, by reason.
-private struct PhotoGrid: View {
-    let session: Session
+/// All photos in the order they were taken, marked by what became of them.
+private struct PhotoArea: View {
+    @Bindable var session: Session
 
     var body: some View {
-        ScrollView {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 110, maximum: 160), spacing: 8, alignment: .top)], alignment: .leading, spacing: 8) {
-                if let leftOut = session.placement?.leftOut, !leftOut.isEmpty {
-                    ForEach(LeftOut.Reason.all, id: \.self) { reason in
-                        let own = leftOut.filter { $0.reason == reason }.map { session.photos[$0.photo] }
-                        if !own.isEmpty {
-                            Section { ForEach(own) { Thumbnail(photo: $0, isLeftOut: true) } } header: {
-                                header("Left out: \(reason.title.lowercased())", session.count(own.count), reason.advice, isWarning: true)
-                            }
-                        }
-                    }
-                    let missing = Set(leftOut.map(\.photo)), used = session.photos.indices.filter { !missing.contains($0) }.map { session.photos[$0] }
-                    Section { ForEach(used) { Thumbnail(photo: $0) } } header: { header("In the splat", session.count(used.count), nil, isWarning: false) }
-                } else {
-                    ForEach(session.photos) { Thumbnail(photo: $0) }
+        let problems = session.problems, shown = session.showsProblems ? problems : Array(session.photos.indices)
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Picker("Show", selection: $session.showsProblems) {
+                    Text("All \(session.photos.count.formatted())").tag(false)
+                    Text("Needs Attention \(problems.count.formatted())").tag(true)
+                }
+                .pickerStyle(.segmented).labelsHidden().fixedSize().disabled(problems.isEmpty && !session.showsProblems)
+                Spacer()
+                if session.found != nil {
+                    tally(.used, session.statuses.count { $0 == .used }, "used")
+                    tally(.doubtful(.fewPoints), session.statuses.count { if case .doubtful = $0 { true } else { false } }, "used with doubts")
+                    tally(.leftOut(.unclear), session.leftOutCount, "left out")
                 }
             }
-            .padding(12)
+            .font(.callout).padding(.horizontal, 12).padding(.vertical, 7)
+            Divider()
+            ScrollViewReader { reader in
+                ScrollView {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 96, maximum: 140), spacing: 6)], spacing: 6) {
+                        ForEach(shown, id: \.self) { i in
+                            let photo = session.photos[i]
+                            Button { session.select(i) } label: { Thumbnail(photo: photo, status: session.status(i), isSelected: session.selection == i).id(photo.id) }
+                                .buttonStyle(.plain).id(i)
+                        }
+                    }
+                    .padding(10)
+                }
+                .onChange(of: session.selection) { _, i in if let i { withAnimation { reader.scrollTo(i) } } }
+            }
         }
+        .background(Color(nsColor: .windowBackgroundColor))
     }
 
-    private func header(_ title: String, _ count: String, _ note: String?, isWarning: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
-                Image(systemName: isWarning ? "exclamationmark.triangle.fill" : "checkmark.circle.fill").foregroundStyle(isWarning ? .orange : .green)
-                Text(title).font(.headline)
-                Text(count).foregroundStyle(.secondary)
+    @ViewBuilder private func tally(_ status: PhotoStatus, _ count: Int, _ what: String) -> some View {
+        if count > 0, let symbol = status.symbol {
+            HStack(spacing: 4) {
+                Image(systemName: symbol).foregroundStyle(status.color)
+                Text("\(count.formatted()) \(what)").foregroundStyle(.secondary)
             }
-            if let note { Text(note).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+            .accessibilityElement(children: .combine)
         }
-        .padding(.top, 8)
-        .accessibilityElement(children: .combine)
     }
 }
 
 private struct Thumbnail: View {
     let photo: PhotoInfo
-    var isLeftOut = false
+    let status: PhotoStatus
+    let isSelected: Bool
+    var longestSide = 320
     @State private var image: CGImage?
 
     /// Reading blocks, so it stays away from Swift's own threads.
@@ -155,18 +233,28 @@ private struct Thumbnail: View {
         return queue
     }()
 
+    private var isLeftOut: Bool { if case .leftOut = status { true } else { false } }
+
     var body: some View {
         Color.secondary.opacity(0.12)
             .aspectRatio(4 / 3, contentMode: .fit)
             .overlay { if let image { Image(decorative: image, scale: 1).resizable().scaledToFill() } }
-            .saturation(isLeftOut ? 0.2 : 1)
+            .opacity(isLeftOut ? 0.45 : 1)
             .clipShape(RoundedRectangle(cornerRadius: 6))
-            .overlay { if isLeftOut { RoundedRectangle(cornerRadius: 6).strokeBorder(.orange, lineWidth: 2) } }
-            .accessibilityLabel(isLeftOut ? "\(photo.name), left out" : photo.name)
-            .help(photo.name)
+            .overlay {
+                if isSelected { RoundedRectangle(cornerRadius: 6).strokeBorder(.blue, lineWidth: 3) }
+                else if status.symbol != nil { RoundedRectangle(cornerRadius: 6).strokeBorder(status.color, lineWidth: status.needsAttention ? 2 : 1) }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if let symbol = status.symbol { Image(systemName: symbol).symbolRenderingMode(.palette).foregroundStyle(.white, status.color).font(.system(size: 13)).padding(5).shadow(radius: 1) }
+            }
+            .contentShape(Rectangle())
+            .accessibilityLabel(photo.name)
+            .accessibilityValue(status.title)
+            .help(status.title.isEmpty ? photo.name : "\(photo.name)\n\(status.title)")
             .task {
                 image = await withCheckedContinuation { done in
-                    Self.queue.addOperation { [photo] in done.resume(returning: photo.thumbnail(longestSide: 320)) }
+                    Self.queue.addOperation { [photo, longestSide] in done.resume(returning: photo.thumbnail(longestSide: longestSide)) }
                 }
             }
     }
@@ -202,6 +290,10 @@ private struct Sidebar: View {
             Text(session.size.note).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Text("\(Self.duration(session.estimate(session.size)))").font(.callout).foregroundStyle(.secondary)
         }
+        VStack(alignment: .leading, spacing: 4) {
+            Toggle("Match colors", isOn: $session.matchesColors)
+            Text("Evens out exposure and white balance between photos.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
         Spacer()
         if session.photos.count < 50 {
             Text("With fewer than 50, some may be left out, and parts may be missing or blurry.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -218,22 +310,22 @@ private struct Sidebar: View {
         Text("Making your splat").font(.title2.weight(.semibold))
         steps
         if let progress = session.progress { Text("\(Self.duration(progress.remaining)) left").foregroundStyle(.secondary).monospacedDigit() }
-        if session.hasPreview { Text("\(session.splatCount.formatted()) splats").foregroundStyle(.secondary).monospacedDigit() }
+        if session.splatCount > 0 { Text("\(session.splatCount.formatted()) splats").foregroundStyle(.secondary).monospacedDigit() }
         leftOut
         Spacer()
-        if session.hasPreview && !session.showsPhotos { hint }
+        if session.hasCameras { hint }
         wide("Cancel") { session.cancel() }.controlSize(.large).keyboardShortcut(.cancelAction)
     }
 
     @ViewBuilder private var finished: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Your splat is ready").font(.title2.weight(.semibold))
-            Text("\(session.splatCount.formatted()) splats from \(session.count(session.photos.count - (session.placement?.leftOut.count ?? 0)))").foregroundStyle(.secondary)
+            Text("\(session.splatCount.formatted()) splats from \(session.count(session.photos.count - (session.leftOutCount)))").foregroundStyle(.secondary)
         }
         leftOut
         details
         Spacer()
-        if !session.showsPhotos { hint }
+        hint
         VStack(spacing: 8) {
             wide(session.isExporting ? "Exporting…" : session.isSaved ? "Export Again…" : "Export…") { session.export() }
                 .buttonStyle(.borderedProminent).tint(.blue).foregroundStyle(.white).keyboardShortcut(.defaultAction).disabled(session.isExporting)
@@ -270,27 +362,28 @@ private struct Sidebar: View {
     }
 
     @ViewBuilder private var leftOut: some View {
-        if let placement = session.placement {
-            let missing = placement.leftOut.count, total = session.photos.count
+        if session.found != nil {
+            let missing = session.leftOutCount, total = session.photos.count
             if missing == 0 {
                 Label("All \(session.count(total)) used", systemImage: "checkmark.circle.fill").foregroundStyle(.secondary)
             } else {
                 VStack(alignment: .leading, spacing: 6) {
-                    Label("\(session.count(missing)) of \(total.formatted()) left out", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Label("\(session.count(missing)) of \(total.formatted()) left out", systemImage: "xmark.circle.fill").foregroundStyle(.red)
                     if missing * 5 > total {
                         Text("Parts of the scene may be missing. More photos with smaller steps in between would help.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
-                    if session.hasPreview && !session.showsPhotos { Button("Show Which and Why") { session.showsPhotos = true } }
+                    if !session.showsProblems { Button("Show Which and Why") { session.showsProblems = true; session.select(session.problems.first) } }
                 }
             }
         }
     }
 
     @ViewBuilder private var details: some View {
-        if let placement = session.placement {
+        if let found = session.found {
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 5) {
-                row("Camera fit", (placement.error < 0.5 ? "Very good" : placement.error < 1 ? "Good" : "Rough") + String(format: ", %.1f px off", placement.error))
-                row("Lens correction", placement.correction > 0 ? String(format: "Up to %.1f%% of width", placement.correction * 100) : "Not needed")
+                row("Camera fit", (found.medianError < 0.5 ? "Very good" : found.medianError < 1 ? "Good" : "Rough") + String(format: ", %.1f px off", found.medianError))
+                row("Lens correction", found.largestCorrection > 0 ? String(format: "Up to %.1f%% of width", found.largestCorrection * 100) : "Not needed")
+                row("Color matching", !session.matchesColors ? "Off" : found.largestColorChange > 0.02 ? "Up to \(Int((found.largestColorChange * 100).rounded()))%" : "Not needed")
                 row("Time", Duration.seconds(session.duration).formatted(.units(allowed: [.minutes, .seconds], width: .abbreviated)))
             }
             .font(.callout)
@@ -299,7 +392,7 @@ private struct Sidebar: View {
 
     private func row(_ name: String, _ value: String) -> some View { GridRow { Text(name).foregroundStyle(.secondary); Text(value).monospacedDigit() } }
 
-    private var hint: some View { Text("Drag to turn, pinch to zoom, scroll with two fingers to move.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+    private var hint: some View { Text("Click a photo or camera to look through it. Drag to turn, pinch to zoom, scroll with two fingers to move.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
 
     private func wide(_ title: String, _ action: @escaping () -> Void) -> some View { Button(action: action) { Text(title).frame(maxWidth: .infinity) } }
 

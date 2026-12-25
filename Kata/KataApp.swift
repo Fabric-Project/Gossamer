@@ -10,23 +10,32 @@ struct KataApp: App {
             ContentView(session: session)
                 .onAppear { delegate.session = session }
         }
-        .defaultSize(width: 1100, height: 720)
+        .defaultSize(width: 1240, height: 860)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("Open Photos or Movie…") { session.choosePhotos() }.keyboardShortcut("o").disabled(session.isWorking)
                 Button("Export Splat…") { session.export() }.keyboardShortcut("e").disabled(!session.isFinished)
             }
             CommandGroup(before: .toolbar) {
-                Button("Show Splat") { session.showsPhotos = false }.keyboardShortcut("1").disabled(!session.hasPreview)
-                Button("Show Photos") { session.showsPhotos = true }.keyboardShortcut("2").disabled(!session.hasPreview)
+                Toggle("Show Cameras", isOn: $session.showsCameras).keyboardShortcut("k").disabled(!session.hasCameras)
+                Button("Show Everything") { session.viewport.overview() }.keyboardShortcut("0").disabled(!session.hasCameras)
+                Button("Next Photo") { session.step(1) }.keyboardShortcut(.rightArrow, modifiers: .command).disabled(session.photos.isEmpty)
+                Button("Previous Photo") { session.step(-1) }.keyboardShortcut(.leftArrow, modifiers: .command).disabled(session.photos.isEmpty)
                 Divider()
             }
         }
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
-    var session: Session?
+@MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
+    var session: Session? { didSet { if !waiting.isEmpty { session?.add(waiting); waiting = [] } } }
+    /// Files that came before the window did.
+    private var waiting: [URL] = []
+
+    /// Photos dropped on the icon in the Dock, or opened with Kata.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        if let session { session.add(urls) } else { waiting += urls }
+    }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 

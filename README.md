@@ -15,13 +15,19 @@ about 100 seconds on an M1 Max.
 3. Make Splat. It finds the cameras, places the photos and trains, with the time left. The splat can be turned while it trains.
 4. Export a .ply.
 
-Use 50 or more photos that overlap a lot. Photos that share too little with the others are left out. The Photos view
+Use 50 or more photos that overlap a lot. Photos that share too little with the others are left out. The photo list
 shows which, and why.
 
 Of a movie, Kata takes 60 to 250 sharp frames, evenly spaced along the camera's way rather than in time, so pauses add
 nothing. In a folder with photos, movies are ignored, because every Live Photo comes with one.
 
-White balance and exposure are not evened out between photos.
+The window shows the scene above and the photos below. Cameras appear in the scene while they are being found. Click a photo or
+a camera to look through it; photos that were left out, or may harm the splat, say why.
+
+Exposure and white balance are evened out between photos, judging by the details they share. "Match colors" turns that off.
+
+Known issue: photos can settle into slightly bent camera paths that still fit well. Of eight versions of one test movie, one, at
+8 Mbit/s, still ends up with cameras 17% of the scene's radius off.
 
 ## Quality
 

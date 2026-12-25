@@ -20,6 +20,10 @@ public final class CameraRefiner {
         /// Which of the given photos `views` are, and the distortion of their lenses. The views' cameras are free of it.
         public var photos: [Int]
         public var distortions: [Distortion]
+        /// Per view, what to multiply its light by so that all photos agree on colors.
+        public var gains: [SIMD3<Float>]
+        /// Per view, how many points hold it in place.
+        public var support: [Int]
         /// The photos whose camera was found, in the given order.
         public var views: [ColmapScene.View]
         public var points: [ColmapScene.Point]
@@ -59,8 +63,8 @@ public final class CameraRefiner {
 
     /// Photos without a camera are placed one group after another, from the points that already placed photos agree on.
     /// Only `pairs` of photos are compared. `load` passes on the photos at the size of their cameras, a few at a time.
-    /// With `bends`, also finds how the lenses distort.
-    func refine(_ shots: [Shot], pairs: [(Int, Int)], bends: Bool, progress: @escaping (Double) throws -> Void = { _ in },
+    /// With `bends`, also finds how the lenses distort. `watch` sees the cameras and points as they improve.
+    func refine(_ shots: [Shot], pairs: [(Int, Int)], bends: Bool, progress: @escaping (Double) throws -> Void = { _ in }, watch: (([Camera?], [ColmapScene.Point]) -> Void)? = nil,
                 load: (([(photo: Int, image: PixelImage)]) throws -> Void) throws -> Void) throws -> Result {
         let urls = shots.map(\.url), start = shots.map(\.start), lensOf = shots.map(\.lens), lensCount = lensOf.max()! + 1
         (timings, log) = ([], [])
@@ -131,6 +135,7 @@ public final class CameraRefiner {
             let used = pairs.indices.filter { !(matches[$0] ?? []).isEmpty }
             return Self.tracks(allFeatures, ideal, used.map { pairs[$0] }, used.map { matches[$0]! })
         }
+        var points: [ColmapScene.Point] = [] // As last solved, to look at
         func solve(_ tracks: inout [Track], _ rounds: [Round], iterations: Int = 30, share: ClosedRange<Double>) throws {
             for (k, round) in rounds.enumerated() {
                 let placed = cameras.indices.filter { cameras[$0] != nil }, now = cameras, current = tracks
@@ -148,6 +153,10 @@ public final class CameraRefiner {
                 setFocals(cameras)
                 try straighten()
                 follow(&tracks)
+                points = zip(solved, solver.points).map { track, position in
+                    .init(position: position, color: SIMD3<UInt8>(track.0.observations.map { SIMD3<Float>($0.color) }.reduce(.zero, +) / Float(track.0.observations.count)))
+                }
+                watch?(cameras, points)
                 log.append(String(format: "%d photos within %.0f px: %d points, %d observations, focal %.1f %.1f, distortion %.4f %.4f", placed.count, round.limit, solved.count,
                                   renumbered.map(\.observations.count).reduce(0, +), cameras[placed[0]]!.focal.x, cameras[placed[0]]!.focal.y,
                                   distortions[lensOf[placed[0]]].k1, distortions[lensOf[placed[0]]].k2))
@@ -266,6 +275,7 @@ public final class CameraRefiner {
                 setFocals(cameras)
                 for i in cameras.indices where cameras[i] != nil { cameras[i]!.focal = templates[i].focal }
             }
+            watch?(cameras, points)
             tracks = try connect()
             // Solving again is only worth its time once enough has changed.
             if unsolved * 5 > cameras.count || isNew, cameras.contains(where: { $0 == nil }) {
@@ -286,7 +296,12 @@ public final class CameraRefiner {
         }
         lap("placing")
         try progress(0.8)
-        try solve(&tracks, Self.exact, share: 0.8...1)
+        // Where two stretches of photos disagree, points keep only the larger half of their observations, and what could pull
+        // the stretches together is lost. So start over with all matches and a wide limit.
+        for i in matches.indices { matches[i] = nil }
+        tracks = try connect()
+        try solve(&tracks, [(40, 8), (12, 3)], iterations: 15, share: 0.8...0.88)
+        try solve(&tracks, Self.exact, share: 0.88...1)
         let turns = cameras.indices.filter { start[$0] != nil && cameras[$0] != nil }.map { Self.turnedAway($0, cameras[$0]!, start, cameras) }
         if let worst = turns.max() { log.append(String(format: "turned from the starting cameras by %.1f median, %.1f max degrees", PoseComparison.median(turns), worst)) }
         let dropped = try release(tracks, limit: 2, keepsGroups: false)
@@ -298,13 +313,16 @@ public final class CameraRefiner {
         let final = cameras, last = tracks
         let found = try concurrentMap(tracks.count) { Self.triangulate(last[$0], final, limit: 2) }.compactMap { $0 }
         let placed = urls.indices.filter { final[$0] != nil }
+        let gains = ColorMatch.gains(cameras.count, found.map(\.0))
+        var support = [Int](repeating: 0, count: cameras.count)
         var output: [ColmapScene.Point] = [], errors: [Float] = [], depths: [Float] = []
         for (track, position) in found {
             var color = SIMD3<Float>.zero
             for o in track.observations {
                 errors.append(Self.error(final[o.photo]!, position, o.position))
                 depths.append(simd_dot(final[o.photo]!.rotation.2, position) + final[o.photo]!.translation.z)
-                color += SIMD3<Float>(o.color)
+                color += ColorMatch.apply(gains[o.photo], to: SIMD3<Float>(o.color))
+                support[o.photo] += 1
             }
             output.append(.init(position: position, color: SIMD3<UInt8>(color / Float(track.observations.count))))
         }
@@ -312,7 +330,7 @@ public final class CameraRefiner {
         let unit = Similarity(scale: 5 / PoseComparison.median(depths), rotation: simd_quatf(ix: 0, iy: 0, iz: 0, r: 1), translation: .zero)
         for i in output.indices { output[i].position = unit.applied(to: output[i].position) }
         lap("last solve")
-        return Result(photos: placed, distortions: placed.map { distortions[lensOf[$0]] }, views: placed.map { .init(url: urls[$0], camera: unit.applied(to: final[$0]!)) }, points: output,
+        return Result(photos: placed, distortions: placed.map { distortions[lensOf[$0]] }, gains: placed.map { gains[$0] }, support: placed.map { support[$0] }, views: placed.map { .init(url: urls[$0], camera: unit.applied(to: final[$0]!)) }, points: output,
                       medianError: PoseComparison.median(errors), leftOut: Self.explain(Set(urls.indices).subtracting(placed).sorted(), details: features.map(\.count), pairs: pairs, matches: raw.map(\.count)))
     }
 

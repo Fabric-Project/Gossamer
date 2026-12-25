@@ -11,6 +11,10 @@ public struct Reconstruction: Sendable {
         /// In pixels of the full upright photo. The lens bends light by `distortion` on top.
         public var camera: Camera
         public var distortion: Distortion
+        /// What to multiply the photo's light by to match the exposure and white balance of the others.
+        public var gain = SIMD3<Float>.one
+        /// How many points hold the photo in place.
+        public var support = 0
     }
 
     public var shots: [Shot]
@@ -19,6 +23,22 @@ public struct Reconstruction: Sendable {
     public var leftOut: [LeftOut]
     /// Median distance in pixels between a detail and where its point projects, in photos of at most 1600 pixels.
     public var medianError: Float
+
+    /// How much the photos' brightness was evened out at most, as a share. 0 if they agreed already.
+    public var largestColorChange: Float { shots.map { simd_reduce_max(simd_max($0.gain, 1 / $0.gain)) - 1 }.max() ?? 0 }
+    /// Why a photo that was used may still harm the splat.
+    public enum Doubt: Sendable, Equatable {
+        /// Few points hold it in place, so it may be slightly off.
+        case fewPoints
+        /// Far brighter or darker than the others. Evening that out costs detail.
+        case exposure
+    }
+
+    public func doubt(_ shot: Shot) -> Doubt? {
+        let usual = shots.map(\.support).sorted()[shots.count / 2]
+        if shot.support < max(usual / 5, 30) { return .fewPoints }
+        return simd_reduce_max(simd_max(shot.gain, 1 / shot.gain)) > 2 ? .exposure : nil
+    }
 
     public var unplaced: [Int] { leftOut.map(\.photo) }
     /// The farthest any pixel moves when the lenses are corrected, as a share of the photo's width. 0 if none needs it.
@@ -70,8 +90,10 @@ public final class CameraFinder {
         self.settings = settings
     }
 
-    /// `guessing` and `placing` get the share of each half that is done, and may throw to stop.
-    public func find(_ photos: PhotoSet, guessing: @escaping (Double) throws -> Void = { _ in }, placing: @escaping (Double) throws -> Void = { _ in }) throws -> Reconstruction {
+    /// `guessing` and `placing` get the share of each half that is done, and may throw to stop. `watch` sees what is known so far, whenever
+    /// that improves.
+    public func find(_ photos: PhotoSet, guessing: @escaping (Double) throws -> Void = { _ in }, placing: @escaping (Double) throws -> Void = { _ in },
+                     watch: ((PreviewScene) -> Void)? = nil) throws -> Reconstruction {
         let infos = photos.infos, n = infos.count, all = Array(infos.indices)
         guard n >= 3 else { throw KataError.scene("Kata needs at least 3 photos") }
         (timings, log) = ([], [])
@@ -110,16 +132,38 @@ public final class CameraFinder {
         }
         for (i, camera) in guesses { shots[i].start = camera.resized(width: sizes[i].width, height: sizes[i].height) }
 
+        func show(_ cameras: [(photo: Int, camera: Camera)], _ points: [ColmapScene.Point]) {
+            guard let watch, let scene = Self.preview(cameras, points) else { return }
+            watch(scene)
+        }
+        show(guesses, [])
         let pairs = CameraRefiner.similar(embeddings, core: chosen, neighbors: settings.neighbors)
-        let found = try refiner.refine(shots, pairs: pairs, bends: true, progress: placing) { try photos.resized(all, longestSide: self.settings.matchingSize, $0) }
+        let found = try refiner.refine(shots, pairs: pairs, bends: true, progress: placing, watch: { cameras, points in
+            show(all.compactMap { i in cameras[i].map { (i, $0) } }, points)
+        }) { try photos.resized(all, longestSide: self.settings.matchingSize, $0) }
         timings += refiner.timings
         log = refiner.log
         let level = Self.leveling(found.views.map(\.camera), found.points.map(\.position))
-        let result = zip(found.photos, zip(found.views, found.distortions)).map { i, view -> Reconstruction.Shot in
-            .init(photo: i, camera: level.applied(to: view.0.camera).resized(width: infos[i].width, height: infos[i].height), distortion: view.1)
+        let result = found.photos.enumerated().map { k, i -> Reconstruction.Shot in
+            .init(photo: i, camera: level.applied(to: found.views[k].camera).resized(width: infos[i].width, height: infos[i].height), distortion: found.distortions[k],
+                  gain: found.gains[k], support: found.support[k])
         }
         let points = found.points.map { point in var p = point; p.position = level.applied(to: p.position); return p }
         return Reconstruction(shots: result, points: points, leftOut: found.leftOut, medianError: found.medianError)
+    }
+
+    /// Upright, and about where and as large as the result will be, so that the view stays steady while it is worked on.
+    private static func preview(_ cameras: [(photo: Int, camera: Camera)], _ points: [ColmapScene.Point]) -> PreviewScene? {
+        guard cameras.count >= 2 else { return nil }
+        let own = cameras.map(\.camera), focus = Orbit(at: own[0], among: own).target
+        var level = leveling(own, points.isEmpty ? [focus] : points.map(\.position))
+        let some = stride(from: 0, to: points.count, by: max(points.count / 200, 1)).map { points[$0].position }
+        // Without knowing which camera sees which point, distances to all of them are close enough.
+        let depths = own.flatMap { c in some.isEmpty ? [simd_distance(c.position, focus)] : [PoseComparison.median(some.map { simd_distance(c.position, $0) })] }
+        let scale = 5 / max(PoseComparison.median(depths), 1e-6)
+        level = Similarity(scale: scale, rotation: level.rotation, translation: level.translation * scale)
+        return PreviewScene(shots: cameras.map { .init(photo: $0.photo, camera: level.applied(to: $0.camera)) },
+                            points: points.map { var p = $0; p.position = level.applied(to: p.position); return p })
     }
 
     /// A number per photo that says which lens took it, and a guess of its focal lengths in pixels.

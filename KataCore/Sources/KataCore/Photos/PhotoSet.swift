@@ -26,7 +26,7 @@ public final class PhotoSet {
     }
 
     /// Calls `body` with a few finished images at a time, in order.
-    func process(_ photos: [Int], _ request: (Int) -> (view: ImageProcessor.View, width: Int, height: Int),
+    func process(_ photos: [Int], _ request: (Int) -> (view: ImageProcessor.View, width: Int, height: Int), gain: ((Int) -> SIMD3<Float>)? = nil,
                  _ body: ([(photo: Int, image: PixelImage)]) throws -> Void) throws {
         for start in stride(from: 0, to: photos.count, by: Self.atOnce) {
             let batch = Array(photos[start..<min(start + Self.atOnce, photos.count)])
@@ -34,7 +34,7 @@ public final class PhotoSet {
             let images = try processor.process(zip(batch, decoded).map { i, photo in
                 let r = request(i)
                 return (photo, r.view, r.width, r.height)
-            })
+            }, gains: gain.map { batch.map($0) })
             try body(Array(zip(batch, images)))
         }
     }

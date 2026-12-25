@@ -43,8 +43,11 @@ import simd
     @Test func panningFollowsThePointer() {
         var orbit = Orbit(circle)
         let old = orbit.target
-        orbit.pan(by: [0.25, -0.1])
+        orbit.pan(by: [0.25, -0.1], aspect: 1)
         #expect(simd_distance(orbit.camera(width: 800, height: 800).project(old)!, [600, 320]) < 0.5)
+        var wide = Orbit(circle)
+        wide.pan(by: [0.25, -0.1], aspect: 3)
+        #expect(simd_distance(wide.camera(width: 2400, height: 800).project(old)!, [1400, 320]) < 0.5)
         let before = orbit.distance
         orbit.approach(by: 2)
         #expect(abs(orbit.distance - before / 2) < 1e-5)

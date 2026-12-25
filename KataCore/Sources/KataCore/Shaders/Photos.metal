@@ -7,7 +7,8 @@ struct Resample {
     float2 cropOrigin, cropSize;
     // Lens correction: the camera to imitate, and the one that took the photo.
     float2 focalOut, centerOut, focalIn, centerIn, distortion;
-    uint isBicubic, correctsLens, tableSize;
+    uint isBicubic, correctsLens, tableSize, matchesColor;
+    float4 gain;
 };
 
 static float cubic(float x) {
@@ -16,6 +17,11 @@ static float cubic(float x) {
     if (x < 2) return (((x - 5) * x + 8) * x - 4) * -0.5f;
     return 0;
 }
+
+static float3 toLight(float3 v) { return select(pow((v + 0.055f) / 1.055f, 2.4f), v / 12.92f, v <= 0.04045f); }
+static float3 toValue(float3 l) { return select(1.055f * pow(l, 1 / 2.4f) - 0.055f, l * 12.92f, l <= 0.0031308f); }
+/// White stays white when a photo is darkened, for it may have been any brightness.
+static float3 adjust(float3 light, float3 gain) { return min(light * gain + max(1 - gain, 0.0f) * smoothstep(0.8f, 1.0f, light), 1.0f); }
 
 static float3 convert(float3 color, device const float4* table, uint n) {
     float3 at = color * float(n - 1);
@@ -62,6 +68,7 @@ kernel void resample(constant Resample& u [[buffer(0)]], device const uchar4* so
     }
     float3 color = total > 1e-6f ? clamp(sum / total, 0.0f, 255.0f) : 0;
     if (u.tableSize > 0) color = clamp(convert(color / 255, table, u.tableSize), 0.0f, 1.0f) * 255;
+    if (u.matchesColor) color = toValue(adjust(toLight(color / 255), u.gain.rgb)) * 255;
     output[id.y * u.output.x + id.x] = uchar4(uchar3(color + 0.5f), 255);
 }
 

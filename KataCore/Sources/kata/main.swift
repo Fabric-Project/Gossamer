@@ -10,7 +10,7 @@ func fail(_ message: String) -> Never {
 }
 let usage = """
 usage: kata <photos, movies or folders> --model model [--size 1600|full] [--output splats.ply] [--limit photos]
-            [--hold-out 8] [--dssim 1] [--coverage 0.7] [--colmap scene folder] [--images images] [--cameras folder]
+            [--hold-out 8] [--dssim 1] [--coverage 0.7] [--colmap scene folder] [--images images] [--cameras folder] [--colors off]
        kata pack model.safetensors <target>
 --hold-out leaves every nth photo out of training and compares it with a render. --colmap compares the cameras with COLMAP's.
 --cameras saves the cameras in COLMAP's format.
@@ -25,7 +25,7 @@ var values: [String: String] = [:], inputs: [URL] = []
 while let argument = arguments.first {
     arguments.removeFirst()
     if argument.hasPrefix("--") {
-        guard ["--model", "--size", "--output", "--limit", "--hold-out", "--dssim", "--coverage", "--colmap", "--images", "--cameras"].contains(argument),
+        guard ["--model", "--size", "--output", "--limit", "--hold-out", "--dssim", "--coverage", "--colmap", "--images", "--cameras", "--colors"].contains(argument),
               let value = arguments.first else { fail(usage) }
         arguments.removeFirst()
         values[argument] = value
@@ -42,6 +42,7 @@ do {
     if let size = values["--size"] { settings.longestSide = size == "full" ? nil : Int(size) }
     if let share = values["--dssim"].flatMap(Float.init) { (settings.training.loss.dssim, settings.training.loss.l1) = (share, 1 - share) }
     if let coverage = values["--coverage"].flatMap(Float.init) { settings.training.coverage = coverage }
+    if values["--colors"] == "off" { settings.matchesColors = false }
     print(String(format: "%d photos, estimated %.0f s", photos.count, SplatJob.estimate(photos: photos, settings: settings)))
 
     let job = try SplatJob(device: device, photos: photos, model: URL(fileURLWithPath: model), settings: settings)
@@ -53,6 +54,8 @@ do {
         print(String(format: "  %d photos of %d x %d: focal %.1f %.1f, k1 %.4f, k2 %.4f", lens.count, lens[0].camera.width, lens[0].camera.height,
                      lens[0].camera.focal.x, lens[0].camera.focal.y, lens[0].distortion.k1, lens[0].distortion.k2))
     }
+    let changes = found.shots.map { max($0.gain.max(), 1 / $0.gain.min()) - 1 }.sorted(), support = found.shots.map(\.support).sorted()
+    print(String(format: "  colors evened out by %.1f%% median, %.1f%% at most; points per photo %d least, %d median", changes[changes.count / 2] * 100, changes.last! * 100, support[0], support[support.count / 2]))
     found.leftOut.forEach { print("  left out: \(photos[$0.photo].name), \($0.reason)") }
     if let folder = values["--colmap"] {
         let scene = try ColmapScene(folder: URL(fileURLWithPath: folder), images: values["--images"] ?? "images", holdOut: false)

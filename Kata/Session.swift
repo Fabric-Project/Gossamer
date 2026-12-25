@@ -18,6 +18,18 @@ enum TrainingSize: String, CaseIterable, Identifiable {
     }
 }
 
+/// What became of a photo.
+enum PhotoStatus: Equatable {
+    /// Not known yet.
+    case waiting
+    case used
+    /// Used, but it may harm the splat.
+    case doubtful(Reconstruction.Doubt)
+    case leftOut(LeftOut.Reason)
+
+    var needsAttention: Bool { switch self { case .waiting, .used: false; case .doubtful, .leftOut: true } }
+}
+
 /// One splat from photos to export: what the window shows.
 @MainActor @Observable final class Session {
     enum Phase { case choosing, working, finished, failed(String) }
@@ -29,16 +41,22 @@ enum TrainingSize: String, CaseIterable, Identifiable {
     /// Share of the movies looked through so far.
     private(set) var readProgress = 0.0
     var size = TrainingSize.balanced
+    var matchesColors = true
     private(set) var progress: SplatProgress?
     private(set) var splatCount = 0
     /// Known once the photos are placed.
-    private(set) var placement: SplatEngine.Placement?
+    private(set) var found: Reconstruction?
+    /// One per photo.
+    private(set) var statuses: [PhotoStatus] = []
+    /// True once the 3D view has cameras to show.
+    private(set) var hasCameras = false
+    /// Index of the photo that is looked at.
+    private(set) var selection: Int?
+    /// Lists only the photos that need attention.
+    var showsProblems = false
+    var showsCameras = true { didSet { viewport.showCameras(showsCameras) } }
     /// Seconds the finished splat took.
     private(set) var duration = 0.0
-    /// Shows the photos in place of the splat.
-    var showsPhotos = false
-    /// True once there is something to look at.
-    private(set) var hasPreview = false
     private(set) var isSaved = false
     private(set) var isExporting = false
     var exportError: String?
@@ -60,7 +78,7 @@ enum TrainingSize: String, CaseIterable, Identifiable {
 
     var settings: SplatSettings {
         var settings = SplatSettings()
-        settings.longestSide = size.longestSide
+        (settings.longestSide, settings.matchesColors) = (size.longestSide, matchesColors)
         return settings
     }
 
@@ -68,6 +86,32 @@ enum TrainingSize: String, CaseIterable, Identifiable {
         var settings = SplatSettings()
         settings.longestSide = size.longestSide
         return SplatJob.estimate(photos: photos, settings: settings)
+    }
+
+    var problems: [Int] { statuses.indices.filter { statuses[$0].needsAttention } }
+    var leftOutCount: Int { found?.leftOut.count ?? 0 }
+    func status(_ photo: Int) -> PhotoStatus { statuses.indices.contains(photo) ? statuses[photo] : .waiting }
+
+    // MARK: Looking around
+
+    /// Selects a photo, and looks through its camera if it has one.
+    func select(_ photo: Int?) {
+        selection = photo
+        viewport.visit(photo)
+    }
+
+    /// Goes to the next listed photo, or back.
+    func step(_ by: Int) {
+        let listed = showsProblems ? problems : Array(photos.indices)
+        guard !listed.isEmpty else { return }
+        guard let selection, let i = listed.firstIndex(of: selection) else { return select(by > 0 ? listed.first : listed.last) }
+        select(listed[(i + by + listed.count) % listed.count])
+    }
+
+    private func forgetResult() {
+        viewport.clear()
+        viewport.showCameras(showsCameras)
+        (progress, found, statuses, hasCameras, selection, showsProblems, splatCount) = (nil, nil, [], false, nil, false, 0)
     }
 
     // MARK: Photos
@@ -101,6 +145,7 @@ enum TrainingSize: String, CaseIterable, Identifiable {
             isReading = false
             guard let found, !Task.isCancelled else { return }
             photos = found.photos
+            selection = nil
             unreadable = Array(Set(unreadable + found.unreadable)).sorted()
         }
     }
@@ -115,18 +160,17 @@ enum TrainingSize: String, CaseIterable, Identifiable {
     private func reset() {
         engine?.stop()
         engine = nil
-        viewport.clear()
-        (phase, photos, unreadable, progress, placement) = (.choosing, [], [], nil, nil)
-        (hasPreview, isSaved, splatCount, showsPhotos) = (false, false, 0, false)
+        forgetResult()
+        (phase, photos, unreadable, isSaved) = (.choosing, [], [], false)
     }
 
     // MARK: Making the splat
 
     func start() {
         guard photos.count >= 3, !isWorking else { return }
-        (phase, progress, placement, hasPreview, isSaved) = (.working, nil, nil, false, false)
-        (showsPhotos, began) = (false, Date())
-        viewport.clear()
+        engine?.stop()
+        forgetResult()
+        (phase, isSaved, began) = (.working, false, Date())
         let engine = SplatEngine(viewport: viewport)
         self.engine = engine
         engine.start(photos, settings) { [weak self] event in
@@ -134,8 +178,11 @@ enum TrainingSize: String, CaseIterable, Identifiable {
                 guard let self, self.engine === engine else { return }
                 switch event {
                 case .progress(let progress): self.progress = progress
-                case .placed(let placement): self.placement = placement
-                case .training(let count): (self.splatCount, self.hasPreview) = (count, true)
+                case .locating(let known):
+                    self.statuses = self.photos.indices.map { known.contains($0) ? .used : .waiting }
+                    self.hasCameras = true
+                case .placed(let found): self.placed(found)
+                case .training(let count): self.splatCount = count
                 case .finished(let count): (self.splatCount, self.phase, self.duration) = (count, .finished, Date().timeIntervalSince(self.began))
                 case .failed(let message): self.phase = .failed(message)
                 case .stopped: break
@@ -144,12 +191,21 @@ enum TrainingSize: String, CaseIterable, Identifiable {
         }
     }
 
+    private func placed(_ found: Reconstruction) {
+        self.found = found
+        var statuses = [PhotoStatus](repeating: .waiting, count: photos.count)
+        for shot in found.shots { statuses[shot.photo] = found.doubt(shot).map { .doubtful($0) } ?? .used }
+        for photo in found.leftOut { statuses[photo.photo] = .leftOut(photo.reason) }
+        self.statuses = statuses
+        viewport.mark(Set(found.shots.filter { found.doubt($0) != nil }.map(\.photo)))
+    }
+
     /// Keeps the photos, so that another training size can be tried.
     func cancel() {
         engine?.stop()
         engine = nil
-        viewport.clear()
-        (phase, progress, hasPreview, placement) = (.choosing, nil, false, nil)
+        forgetResult()
+        phase = .choosing
     }
 
     /// Back to the photos and settings.

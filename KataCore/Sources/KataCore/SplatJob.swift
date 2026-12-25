@@ -7,6 +7,8 @@ public struct SplatSettings: Sendable {
     /// Longest side in pixels of the photos to train on, nil for full size. Larger is sharper, slower and takes more memory.
     /// Finding cameras does not depend on it.
     public var longestSide: Int? = 1600
+    /// Evens out exposure and white balance between photos.
+    public var matchesColors = true
     public var training = TrainingOptions()
     public init() {}
 }
@@ -44,10 +46,11 @@ public final class SplatJob {
 
     private var estimate: Estimate
 
-    /// Steps 1 and 2. The result does not depend on the training size, so it can be reused.
-    public func findCameras(_ report: @escaping (SplatProgress) throws -> Void = { _ in }) throws -> Reconstruction {
+    /// Steps 1 and 2. The result does not depend on the training size, so it can be reused. `watch` sees the
+    /// cameras as they are found.
+    public func findCameras(_ report: @escaping (SplatProgress) throws -> Void = { _ in }, watch: ((PreviewScene) -> Void)? = nil) throws -> Reconstruction {
         let found = try finder.find(photos, guessing: { try report(self.estimate.progress(.findingCameras, $0)) },
-                                    placing: { try report(self.estimate.progress(.placingPhotos, $0)) })
+                                    placing: { try report(self.estimate.progress(.placingPhotos, $0)) }, watch: watch)
         timings = finder.timings
         reconstruction = found
         return found
@@ -65,7 +68,7 @@ public final class SplatJob {
             let view: ImageProcessor.View = shot.distortion == Distortion() ? .crop(origin: .zero, size: [Float(shot.camera.width), Float(shot.camera.height)])
                 : .corrected(camera: shot.camera, distortion: shot.distortion, ideal: ideal[i]!)
             return (view, size.width, size.height)
-        }) { batch in
+        }, gain: settings.matchesColors ? { shots[$0]!.gain } : nil) { batch in
             for (i, image) in batch {
                 let camera = ideal[i]!.resized(width: image.width, height: image.height)
                 if holdOut.contains(i) { held.append((image, camera)) } else { ready.append(TrainingPhoto(image: image, camera: camera)) }

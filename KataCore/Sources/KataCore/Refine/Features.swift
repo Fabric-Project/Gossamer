@@ -54,10 +54,20 @@ struct Features: Sendable {
             let unit = Float(1 << k.octave), at = SIMD2(k.x * unit + 0.5, k.y * unit + 0.5) / Float(zoom)
             positions.append(at)
             scales.append(k.blur * unit / Float(zoom))
-            let i = (min(max(Int(at.y), 0), photo.height - 1) * photo.width + min(max(Int(at.x), 0), photo.width - 1)) * 4
-            colors.append(SIMD3(photo.rgba[i], photo.rgba[i + 1], photo.rgba[i + 2]))
+            colors.append(Self.color(photo, Int(at.x), Int(at.y)))
             descriptors += Self.descriptor(k, pyramid[k.octave][k.level])
         }
+    }
+
+    /// Mean of 3 x 3 pixels, which has less noise than one.
+    private static func color(_ photo: Photo, _ x: Int, _ y: Int) -> SIMD3<UInt8> {
+        var sum = SIMD3<Int>.zero, count = 0
+        for v in max(y - 1, 0)...min(max(y, 0) + 1, photo.height - 1) { for u in max(x - 1, 0)...min(max(x, 0) + 1, photo.width - 1) {
+            let i = (v * photo.width + u) * 4
+            sum = sum &+ SIMD3(Int(photo.rgba[i]), Int(photo.rgba[i + 1]), Int(photo.rgba[i + 2]))
+            count += 1
+        } }
+        return SIMD3(UInt8(sum.x / count), UInt8(sum.y / count), UInt8(sum.z / count))
     }
 
     /// Local extrema over position and blur of the difference between neighboring levels, refined below a pixel.

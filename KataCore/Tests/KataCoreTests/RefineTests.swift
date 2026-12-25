@@ -142,6 +142,31 @@ import simd
         }
     }
 
+    /// Real photos, made brighter, darker, warmer and cooler by known amounts, as an automatic camera would.
+    @Test func evensOutExposureAndWhiteBalance() throws {
+        let scene = try ColmapScene(folder: Self.folder, images: "images", holdOut: false), views = (0..<14).map { scene.train[$0 * 2] }
+        var random = SeededRandom(state: 8)
+        let truth = views.map { _ in SIMD3<Float>(repeating: exp2(.random(in: -0.6...0.3, using: &random))) * SIMD3(.random(in: 0.85...1.15, using: &random), 1, .random(in: 0.85...1.15, using: &random)) }
+        let processor = try ImageProcessor(gpu: GPU(device: MTLCreateSystemDefaultDevice()!)), size = views[0].camera
+        func refine(_ gains: [SIMD3<Float>]) throws -> [SIMD3<Float>] {
+            var images: [PixelImage] = []
+            try PhotoSet(views.map { try PhotoInfo($0.url) }, processor: processor).process(Array(views.indices), { _ in
+                (.crop(origin: .zero, size: [Float(size.width), Float(size.height)]), size.width, size.height)
+            }, gain: { gains[$0] }) { images += $0.map(\.image) }
+            let shots = views.map { CameraRefiner.Shot(url: $0.url, start: $0.camera, guess: $0.camera) }
+            let result = try CameraRefiner(device: MTLCreateSystemDefaultDevice()!).refine(shots, pairs: (0..<14).flatMap { i in (i + 1..<14).map { (i, $0) } }, bends: false) { body in
+                try body(images.enumerated().map { ($0.offset, $0.element) })
+            }
+            #expect(result.leftOut.isEmpty && result.support.min()! > 200)
+            return result.gains
+        }
+        // The photos may differ a little already.
+        let before = try refine([SIMD3<Float>](repeating: .one, count: 14)), after = try refine(truth)
+        #expect(before.allSatisfy { simd_reduce_max(simd_abs($0 - 1)) < 0.15 }, "\(before)")
+        let products = (0..<14).map { after[$0] * truth[$0] / before[$0] }, mean = products.reduce(.zero, +) / 14
+        for p in products { #expect(simd_reduce_max(simd_abs(p / mean - 1)) < 0.04, "\(p / mean)") }
+    }
+
     /// Truck, plus photos that can't belong: other places, one without details, and two of another place that match each other.
     @Test(.enabled(if: Benchmark.hasStump)) func saysWhyPhotosAreLeftOut() throws {
         let scene = try ColmapScene(folder: Self.folder, images: "images", holdOut: false), stump = try ColmapScene(folder: Benchmark.stump, images: "images_4", holdOut: false)

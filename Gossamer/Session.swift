@@ -11,9 +11,20 @@ enum TrainingSize: String, CaseIterable, Identifiable {
     var longestSide: Int? { switch self { case .fast: 1000; case .balanced: 1600; case .full: nil } }
     var note: String {
         switch self {
-        case .fast: "Photos at up to 1000 pixels. Quickest."
-        case .balanced: "Photos at up to 1600 pixels. Sharper."
-        case .full: "Photos at their original size. Slowest, and needs the most memory."
+        case .fast: "Up to 1000 pixels. Quickest."
+        case .balanced: "Up to 1600 pixels. Sharper."
+        case .full: "Original size. Slowest, needs the most memory."
+        }
+    }
+}
+
+extension MatchCount {
+    var title: String { rawValue.capitalized }
+    var note: String {
+        switch self {
+        case .fast: "8,192 details per photo. Enough for most."
+        case .balanced: "12,288 details per photo. A little slower."
+        case .high: "16,384 details per photo. Slowest."
         }
     }
 }
@@ -41,6 +52,9 @@ enum PhotoStatus: Equatable {
     /// Share of the movies looked through so far.
     private(set) var readProgress = 0.0
     var size = TrainingSize.balanced
+    var matches = MatchCount.fast
+    /// How often photos that could not be tied to the rest are placed again.
+    var retries = 1
     var matchesColors = true
     private(set) var progress: SplatProgress?
     private(set) var splatCount = 0
@@ -57,6 +71,8 @@ enum PhotoStatus: Equatable {
     var showsCameras = true { didSet { viewport.showCameras(showsCameras) } }
     /// Seconds the finished splat took.
     private(set) var duration = 0.0
+    /// How close the finished splat comes to its photos, in dB.
+    private(set) var photoMatch: Double?
     private(set) var isSaved = false
     private(set) var isExporting = false
     var exportError: String?
@@ -78,15 +94,11 @@ enum PhotoStatus: Equatable {
 
     var settings: SplatSettings {
         var settings = SplatSettings()
-        (settings.longestSide, settings.matchesColors) = (size.longestSide, matchesColors)
+        (settings.longestSide, settings.matches, settings.retries, settings.matchesColors) = (size.longestSide, matches, retries, matchesColors)
         return settings
     }
 
-    func estimate(_ size: TrainingSize) -> Double {
-        var settings = SplatSettings()
-        settings.longestSide = size.longestSide
-        return SplatJob.estimate(photos: photos, settings: settings)
-    }
+    var estimate: Double { SplatJob.estimate(photos: photos, settings: settings) }
 
     var problems: [Int] { statuses.indices.filter { statuses[$0].needsAttention } }
     var leftOutCount: Int { found?.leftOut.count ?? 0 }
@@ -111,7 +123,7 @@ enum PhotoStatus: Equatable {
     private func forgetResult() {
         viewport.clear()
         viewport.showCameras(showsCameras)
-        (progress, found, statuses, hasCameras, selection, showsProblems, splatCount) = (nil, nil, [], false, nil, false, 0)
+        (progress, found, statuses, hasCameras, selection, showsProblems, splatCount, photoMatch) = (nil, nil, [], false, nil, false, 0, nil)
     }
 
     // MARK: Photos
@@ -183,7 +195,7 @@ enum PhotoStatus: Equatable {
                     self.hasCameras = true
                 case .placed(let found): self.placed(found)
                 case .training(let count): self.splatCount = count
-                case .finished(let count): (self.splatCount, self.phase, self.duration) = (count, .finished, Date().timeIntervalSince(self.began))
+                case .finished(let count, let match): (self.splatCount, self.photoMatch, self.phase, self.duration) = (count, match, .finished, Date().timeIntervalSince(self.began))
                 case .failed(let message): self.phase = .failed(message)
                 case .stopped: break
                 }
@@ -200,7 +212,7 @@ enum PhotoStatus: Equatable {
         viewport.mark(Set(found.shots.filter { found.doubt($0) != nil }.map(\.photo)))
     }
 
-    /// Keeps the photos, so that another training size can be tried.
+    /// Keeps the photos, so that other settings can be tried.
     func cancel() {
         engine?.stop()
         engine = nil

@@ -49,6 +49,18 @@ import simd
         }
     }
 
+    /// The largest features of a photo may crowd in one place, but every part of it should have some.
+    @Test func featuresSpreadOverThePhoto() throws {
+        let gpu = try GPU(device: MTLCreateSystemDefaultDevice()!), photo = try ImageProcessor(gpu: gpu).upload(Photo(contentsOf: Self.folder.appending(path: "images/000008.jpg")))
+        let finder = try FeatureFinder(gpu: gpu), all = try finder.find([photo], limit: 100_000)[0], some = try finder.find([photo], limit: 1000)[0]
+        #expect(all.count > 5000 && some.count <= 1000 && some.count > 900)
+        func parts(_ features: Features) -> [SIMD2<Int>: Int] {
+            features.positions.reduce(into: [:]) { $0[SIMD2(Int($1.x), Int($1.y)) &* 16 / max(photo.width, photo.height), default: 0] += 1 }
+        }
+        let there = parts(all).filter { $0.value >= 10 }, kept = parts(some)
+        #expect(there.keys.allSatisfy { kept[$0, default: 0] >= 2 }, "\(there.keys.filter { kept[$0, default: 0] < 2 })")
+    }
+
     @Test func choleskySolves() {
         let n = 150
         var random = SeededRandom(state: 1)
@@ -285,6 +297,22 @@ import simd
         #expect(comparison.rotationErrors.max()! < 0.05 && comparison.positionErrors.max()! < 0.005, "\(comparison)")
         let colmap = PoseComparison(estimated: some.views.map(\.camera), reference: reference.map(\.camera))
         #expect(colmap.rotationErrors.max()! < 0.5, "\(colmap)")
+    }
+
+    /// Two sets of photos, each right by itself, but the smaller one starts in the wrong place next to the other. Only trying
+    /// again puts it where it belongs.
+    @Test func placesASetThatStartsInTheWrongPlaceAgain() throws {
+        // Neighbors only, so that most photos of the smaller set have nothing in common with the larger one.
+        let reference = (0..<24).map { Self.scene.train[$0 * 2] }, pairs = (0..<24).flatMap { i in (i + 1..<min(i + 4, 24)).map { (i, $0) } }
+        let wrong = Similarity(scale: 1, rotation: simd_quatf(angle: 0.75, axis: [0, 1, 0]), translation: [-6, 2, 0])
+        let cameras = reference.enumerated().map { Optional($0 < 14 ? $1.camera : wrong.applied(to: $1.camera)) }
+        let refiner = try CameraRefiner(device: MTLCreateSystemDefaultDevice()!)
+        let once = try refiner.refine(reference.map(\.url), cameras: cameras, pairs: pairs, retries: 0)
+        #expect(once.photos == Array(0..<14))
+        let again = try refiner.refine(reference.map(\.url), cameras: cameras, pairs: pairs, retries: 1)
+        try #require(again.leftOut.isEmpty)
+        let comparison = PoseComparison(estimated: again.views.map(\.camera), reference: reference.map(\.camera))
+        #expect(comparison.rotationErrors.max()! < 0.5, "\(comparison)")
     }
 
     /// One photo starts well away from its true place. Its neighbors must bring it back.

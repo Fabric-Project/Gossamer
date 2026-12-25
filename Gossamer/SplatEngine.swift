@@ -12,7 +12,8 @@ final class SplatEngine: @unchecked Sendable {
         case locating(Set<Int>)
         case placed(Reconstruction)
         case training(splats: Int)
-        case finished(splats: Int)
+        /// `match` is how close the splat comes to its photos, in dB.
+        case finished(splats: Int, match: Double)
         case failed(String)
         case stopped
     }
@@ -82,7 +83,8 @@ final class SplatEngine: @unchecked Sendable {
         self.trainer = trainer
         viewport.needsDrawing.store(true, ordering: .relaxed)
         _ = try viewport.draw(trainer)
-        report(.finished(splats: trainer.splatCount))
+        let match = try trainer.photoMatch { if isStopped.load(ordering: .relaxed) { throw Stopped() } }
+        report(.finished(splats: trainer.splatCount, match: match))
     }
 
     /// While training runs, the queue is busy and the training loop draws instead.

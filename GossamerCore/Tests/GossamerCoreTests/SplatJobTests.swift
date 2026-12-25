@@ -134,5 +134,7 @@ import simd
         #expect(mean > 90 && mean < 230, "the preview shows something: \(mean)") // Alpha alone gives 64
         let quality = ImageQuality(try trainer.render(held[0].camera), held[0].image.photo)
         #expect(quality.psnr > 19, "\(quality)")
+        #expect(abs(try trainer.psnr(held[0].image.pixels, held[0].camera) - quality.psnr) < 0.001)
+        #expect(try trainer.photoMatch() > quality.psnr, "photos it learned from match better")
     }
 }

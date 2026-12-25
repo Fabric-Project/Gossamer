@@ -72,6 +72,9 @@ public final class CameraFinder {
         public var core = 40, neighbors = 24
         /// Longest side of the photos in which details are matched.
         public var matchingSize = 1600
+        public var matches = MatchCount.fast
+        /// How often photos that could not be tied to the rest are placed again.
+        public var retries = 1
         public init() {}
     }
 
@@ -145,7 +148,7 @@ public final class CameraFinder {
         }
         show(guesses, [])
         let pairs = CameraRefiner.similar(embeddings, core: chosen, neighbors: settings.neighbors)
-        let found = try refiner.refine(shots, pairs: pairs, bends: true, progress: placing, watch: { cameras, points in
+        let found = try refiner.refine(shots, pairs: pairs, bends: true, count: settings.matches, retries: settings.retries, progress: placing, watch: { cameras, points in
             show(all.compactMap { i in cameras[i].map { (i, $0) } }, points)
         }) { try photos.resized(all, longestSide: self.settings.matchingSize, $0) }
         timings += refiner.timings

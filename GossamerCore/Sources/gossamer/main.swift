@@ -11,9 +11,11 @@ func fail(_ message: String) -> Never {
 let usage = """
 usage: gossamer <photos, movies or folders> --model model [--size 1600|full] [--output splats.ply] [--limit photos]
             [--hold-out 8] [--dssim 1] [--coverage 0.7] [--colmap scene folder] [--images images] [--cameras folder] [--colors off]
+            [--matches fast|balanced|high] [--retries 0|1|2]
        gossamer pack model.safetensors <target>
 --hold-out leaves every nth photo out of training and compares it with a render. --colmap compares the cameras with COLMAP's.
---cameras saves the cameras in COLMAP's format.
+--cameras saves the cameras in COLMAP's format. --matches is how many details are compared to find the cameras, and
+--retries how often photos that could not be tied to the rest are placed again.
 """
 var arguments = Array(CommandLine.arguments.dropFirst())
 if arguments.first == "pack" {
@@ -25,7 +27,7 @@ var values: [String: String] = [:], inputs: [URL] = []
 while let argument = arguments.first {
     arguments.removeFirst()
     if argument.hasPrefix("--") {
-        guard ["--model", "--size", "--output", "--limit", "--hold-out", "--dssim", "--coverage", "--colmap", "--images", "--cameras", "--colors"].contains(argument),
+        guard ["--model", "--size", "--output", "--limit", "--hold-out", "--dssim", "--coverage", "--colmap", "--images", "--cameras", "--colors", "--matches", "--retries"].contains(argument),
               let value = arguments.first else { fail(usage) }
         arguments.removeFirst()
         values[argument] = value
@@ -43,6 +45,14 @@ do {
     if let share = values["--dssim"].flatMap(Float.init) { (settings.training.loss.dssim, settings.training.loss.l1) = (share, 1 - share) }
     if let coverage = values["--coverage"].flatMap(Float.init) { settings.training.coverage = coverage }
     if values["--colors"] == "off" { settings.matchesColors = false }
+    if let name = values["--matches"] {
+        guard let matches = MatchCount(rawValue: name) else { fail(usage) }
+        settings.matches = matches
+    }
+    if let text = values["--retries"] {
+        guard let retries = Int(text), retries >= 0 else { fail(usage) }
+        settings.retries = retries
+    }
     print(String(format: "%d photos, estimated %.0f s", photos.count, SplatJob.estimate(photos: photos, settings: settings)))
 
     let job = try SplatJob(device: device, photos: photos, model: URL(fileURLWithPath: model), settings: settings)
@@ -76,6 +86,8 @@ do {
     print(job.timings.suffix(2).map { String(format: "\($0.part) %.1f s", $0.seconds) }.joined(separator: ", ") + String(format: ", %d splats, GPU memory %.1f GB", trainer.splatCount, Double(device.currentAllocatedSize) / 1e9))
     if let path = values["--output"] { try trainer.write(to: URL(fileURLWithPath: path)) }
     print(String(format: "done after %.1f s", Date().timeIntervalSince(start)))
+    let measuring = Date(), match = try trainer.photoMatch()
+    print(String(format: "photos used for training: PSNR %.2f dB, measured in %.1f s", match, Date().timeIntervalSince(measuring)))
     if !held.isEmpty {
         let quality = try held.map { ImageQuality(try trainer.render($0.camera), $0.image.photo) }, count = Double(quality.count)
         print(String(format: "%d held-out photos: PSNR %.2f dB, SSIM %.3f", quality.count, quality.reduce(0) { $0 + $1.psnr } / count, quality.reduce(0) { $0 + $1.ssim } / count))

@@ -2,6 +2,14 @@ import Foundation
 import Metal
 import simd
 
+/// How many details are compared per photo at most. More can hold photos in place that overlap little. The time to compare
+/// them grows with the square.
+public enum MatchCount: String, CaseIterable, Sendable {
+    case fast, balanced, high
+
+    var details: Int { switch self { case .fast: 8192; case .balanced: 12288; case .high: 16384 } }
+}
+
 /// Turns approximate cameras into exact ones: finds the same details in many photos, then solves for the cameras and
 /// points that explain where they appear. Photos without a camera are placed along the way.
 public final class CameraRefiner {
@@ -52,23 +60,28 @@ public final class CameraRefiner {
     }
 
     /// Photos of one size and one lens without distortion.
-    public func refine(_ urls: [URL], cameras: [Camera?], pairs: [(Int, Int)]) throws -> Result {
+    public func refine(_ urls: [URL], cameras: [Camera?], pairs: [(Int, Int)], matches: MatchCount = .fast, retries: Int = 1) throws -> Result {
         precondition(urls.count == cameras.count)
         guard let guess = cameras.compactMap({ $0 }).first else { throw GossamerError.scene("no photo has a camera to start from") }
         let photos = try PhotoSet(urls.map { try PhotoInfo($0) }, processor: ImageProcessor(gpu: gpu))
-        return try refine(zip(urls, cameras).map { Shot(url: $0, start: $1, guess: guess) }, pairs: pairs, bends: false) {
+        return try refine(zip(urls, cameras).map { Shot(url: $0, start: $1, guess: guess) }, pairs: pairs, bends: false, count: matches, retries: retries) {
             try photos.resized(Array(urls.indices), longestSide: nil, $0)
         }
     }
 
     /// Photos without a camera are placed one group after another, from the points that already placed photos agree on.
     /// Only `pairs` of photos are compared. `load` passes on the photos at the size of their cameras, a few at a time.
-    /// With `bends`, also finds how the lenses distort. `watch` sees the cameras and points as they improve.
-    func refine(_ shots: [Shot], pairs: [(Int, Int)], bends: Bool, progress: @escaping (Double) throws -> Void = { _ in }, watch: (([Camera?], [ColmapScene.Point]) -> Void)? = nil,
+    /// With `bends`, also finds how the lenses distort. Photos that end up apart from the rest are placed again up to `retries`
+    /// times. `watch` sees the cameras and points as they improve.
+    func refine(_ shots: [Shot], pairs: [(Int, Int)], bends: Bool, count: MatchCount = .fast, retries: Int = 1, progress report: @escaping (Double) throws -> Void = { _ in }, watch: (([Camera?], [ColmapScene.Point]) -> Void)? = nil,
                 load: (([(photo: Int, image: PixelImage)]) throws -> Void) throws -> Void) throws -> Result {
         let urls = shots.map(\.url), start = shots.map(\.start), lensOf = shots.map(\.lens), lensCount = lensOf.max()! + 1
         (timings, log) = ([], [])
-        var clock = Date()
+        var clock = Date(), reached = 0.0
+        func progress(_ share: Double) throws { // Placing photos again must not turn it back
+            reached = max(reached, share)
+            try report(reached)
+        }
         func lap(_ part: String) {
             let seconds = Date().timeIntervalSince(clock)
             if let i = timings.firstIndex(where: { $0.part == part }) { timings[i].seconds += seconds } else { timings.append((part, seconds)) }
@@ -99,7 +112,7 @@ public final class CameraRefiner {
         let finder = try FeatureFinder(gpu: gpu)
         try load { batch in
             try progress(0.2 * Double(features.count) / Double(shots.count))
-            features += try finder.find(batch.map(\.image))
+            features += try finder.find(batch.map(\.image), limit: count.details)
         }
         precondition(features.count == shots.count)
         gpu.forget()
@@ -259,60 +272,80 @@ public final class CameraRefiner {
             }
         }
 
-        // Things can look alike from opposite sides, and a few dozen matches may agree on the wrong one. True neighbors share
-        // many more, so photos with the most go first, and starting cameras veto what contradicts them.
-        var unsolved = 0
-        while cameras.contains(where: { $0 == nil }) {
-            let open = cameras.indices.filter { cameras[$0] == nil }
-            let done = 0.65 + 0.15 * (1 - Double(open.count) / Double(cameras.count))
-            try progress(done)
-            let found = try locate(open, tracks)
-            guard let fewest = [200, 100, 50, 25].first(where: { least in found.contains { ($0?.details ?? 0) >= least } }) else { break }
-            var count = 0, isNew = false
-            for (i, result) in zip(open, found) {
-                if let result, result.details >= fewest { cameras[i] = result.camera; count += 1; isNew = isNew || !isKnown[lensOf[i]] }
+        func placedCount() -> Int { cameras.count { $0 != nil } }
+        /// Places the photos without a camera, then solves for all, and takes back those that are not tied to the rest. Returns
+        /// how many those are. Does nothing if there are no more than `known` cameras after placing.
+        func place(beyond known: Int? = nil) throws -> Int {
+            // Things can look alike from opposite sides, and a few dozen matches may agree on the wrong one. True neighbors share
+            // many more, so photos with the most go first, and starting cameras veto what contradicts them.
+            var unsolved = 0
+            while cameras.contains(where: { $0 == nil }) {
+                let open = cameras.indices.filter { cameras[$0] == nil }
+                let done = 0.65 + 0.15 * (1 - Double(open.count) / Double(cameras.count))
+                try progress(done)
+                let found = try locate(open, tracks)
+                guard let fewest = [200, 100, 50, 25].first(where: { least in found.contains { ($0?.details ?? 0) >= least } }) else { break }
+                var count = 0, isNew = false
+                for (i, result) in zip(open, found) {
+                    if let result, result.details >= fewest { cameras[i] = result.camera; count += 1; isNew = isNew || !isKnown[lensOf[i]] }
+                }
+                log.append("placed \(count) of \(open.count) photos, with at least \(fewest) points each")
+                unsolved += count
+                if isNew { // Photos of a new lens must agree on one focal length first
+                    setFocals(cameras)
+                    for i in cameras.indices where cameras[i] != nil { cameras[i]!.focal = templates[i].focal }
+                }
+                watch?(cameras, points)
+                tracks = try connect()
+                // Solving again is only worth its time once enough has changed.
+                if unsolved * 5 > cameras.count || isNew, cameras.contains(where: { $0 == nil }) {
+                    try solve(&tracks, [(8, 2)], iterations: 10, share: done...done)
+                    unsolved = 0
+                }
             }
-            log.append("placed \(count) of \(open.count) photos, with at least \(fewest) points each")
-            unsolved += count
-            if isNew { // Photos of a new lens must agree on one focal length first
-                setFocals(cameras)
-                for i in cameras.indices where cameras[i] != nil { cameras[i]!.focal = templates[i].focal }
+            // The first photos had little to go by, and may have settled in the wrong place. Now their true neighbors are known.
+            let settled = cameras.indices.filter { cameras[$0] != nil }
+            var corrected = Set<Int>()
+            for (i, result) in zip(settled, try locate(settled, tracks)) {
+                if let result, result.moved, result.details >= 50 { cameras[i] = result.camera; corrected.insert(i) }
             }
-            watch?(cameras, points)
-            tracks = try connect()
-            // Solving again is only worth its time once enough has changed.
-            if unsolved * 5 > cameras.count || isNew, cameras.contains(where: { $0 == nil }) {
-                try solve(&tracks, [(8, 2)], iterations: 10, share: done...done)
-                unsolved = 0
+            if !corrected.isEmpty {
+                log.append("moved \(corrected.count) photos to where their neighbors put them")
+                for i in pairs.indices where corrected.contains(pairs[i].0) || corrected.contains(pairs[i].1) { matches[i] = nil }
+                tracks = try connect()
             }
-        }
-        // The first photos had little to go by, and may have settled in the wrong place. Now their true neighbors are known.
-        let settled = cameras.indices.filter { cameras[$0] != nil }
-        var corrected = Set<Int>()
-        for (i, result) in zip(settled, try locate(settled, tracks)) {
-            if let result, result.moved, result.details >= 50 { cameras[i] = result.camera; corrected.insert(i) }
-        }
-        if !corrected.isEmpty {
-            log.append("moved \(corrected.count) photos to where their neighbors put them")
-            for i in pairs.indices where corrected.contains(pairs[i].0) || corrected.contains(pairs[i].1) { matches[i] = nil }
+            lap("placing")
+            if let known, placedCount() <= known { return 0 }
+            try progress(0.8)
+            // Where two stretches of photos disagree, points keep only the larger half of their observations, and what could pull
+            // the stretches together is lost. So start over with all matches and a wide limit.
+            for i in matches.indices { matches[i] = nil }
             tracks = try connect()
+            try solve(&tracks, [(40, 8), (12, 3)], iterations: 15, share: 0.8...0.88)
+            // Each round starts where the last one ended, so only the last needs to settle.
+            try solve(&tracks, Array(Self.exact.dropLast()), share: 0.88...0.95)
+            try solve(&tracks, Array(Self.exact.suffix(1)), until: 1e-5, share: 0.95...1)
+            let turns = cameras.indices.filter { start[$0] != nil && cameras[$0] != nil }.map { Self.turnedAway($0, cameras[$0]!, start, cameras) }
+            if let worst = turns.max() { log.append(String(format: "turned from the starting cameras by %.1f median, %.1f max degrees", PoseComparison.median(turns), worst)) }
+            let dropped = try release(tracks, limit: 2, keepsGroups: false)
+            if dropped > 0 {
+                log.append("released \(dropped) photos")
+                tracks = try connect()
+            }
+            lap("last solve")
+            return dropped
         }
-        lap("placing")
-        try progress(0.8)
-        // Where two stretches of photos disagree, points keep only the larger half of their observations, and what could pull
-        // the stretches together is lost. So start over with all matches and a wide limit.
-        for i in matches.indices { matches[i] = nil }
-        tracks = try connect()
-        try solve(&tracks, [(40, 8), (12, 3)], iterations: 15, share: 0.8...0.88)
-        // Each round starts where the last one ended, so only the last needs to settle.
-        try solve(&tracks, Array(Self.exact.dropLast()), share: 0.88...0.95)
-        try solve(&tracks, Array(Self.exact.suffix(1)), until: 1e-5, share: 0.95...1)
-        let turns = cameras.indices.filter { start[$0] != nil && cameras[$0] != nil }.map { Self.turnedAway($0, cameras[$0]!, start, cameras) }
-        if let worst = turns.max() { log.append(String(format: "turned from the starting cameras by %.1f median, %.1f max degrees", PoseComparison.median(turns), worst)) }
-        let dropped = try release(tracks, limit: 2, keepsGroups: false)
-        if dropped > 0 {
-            log.append("released \(dropped) photos")
-            tracks = try connect()
+        var dropped = try place()
+        // Two sets of photos may each be right by themselves, but not where one is in the other. Then nothing between them
+        // fits. Now that only the larger one is left, the rest can find their places in it.
+        for _ in 0..<retries where dropped > 0 {
+            let before = (cameras, distortions, templates, isKnown, ideal, matches, tracks), count = placedCount()
+            dropped = try place(beyond: count)
+            log.append("placed again: \(count) photos before, \(placedCount()) now")
+            if placedCount() <= count {
+                (cameras, distortions, templates, isKnown, ideal, matches, tracks) = before
+                break
+            }
         }
 
         let final = cameras

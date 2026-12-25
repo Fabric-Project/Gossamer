@@ -283,21 +283,21 @@ private struct Sidebar: View {
             NameList(title: "can't be read", names: session.unreadable)
             if session.isReading { ReadingProgress(session: session).padding(.top, 8) }
         }
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Training size").font(.headline)
-            Picker("Training size", selection: $session.size) { ForEach(TrainingSize.allCases) { Text($0.rawValue).tag($0) } }
-                .pickerStyle(.segmented).labelsHidden()
-            Text(session.size.note).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Text("\(Self.duration(session.estimate(session.size)))").font(.callout).foregroundStyle(.secondary)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                choice("Image Size", $session.size, TrainingSize.allCases, session.size.note) { $0.rawValue }
+                choice("Pose Match Count", $session.matches, MatchCount.allCases, session.matches.note) { $0.title }
+                choice("Pose Retry", $session.retries, [0, 1, 2], session.retries == 0 ? "Photos that don't fit at first are left out." : "Tries again to place photos that don't fit at first.") { "\($0)" }
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle("Match Color", isOn: $session.matchesColors).font(.headline)
+                    note("Evens out exposure and white balance between photos.")
+                }
+                if session.photos.count < 50 { note("With fewer than 50, some may be left out, and parts may be missing or blurry.") }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        VStack(alignment: .leading, spacing: 4) {
-            Toggle("Match colors", isOn: $session.matchesColors)
-            Text("Evens out exposure and white balance between photos.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        }
-        Spacer()
-        if session.photos.count < 50 {
-            Text("With fewer than 50, some may be left out, and parts may be missing or blurry.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        }
+        .scrollBounceBehavior(.basedOnSize)
+        Text(Self.duration(session.estimate)).foregroundStyle(.secondary)
         VStack(spacing: 8) {
             wide("Make Splat") { session.start() }.buttonStyle(.borderedProminent).tint(.blue).foregroundStyle(.white).keyboardShortcut(.defaultAction).disabled(session.photos.count < 3 || session.isReading)
             wide("Add Photos or Movie…") { session.choosePhotos() }.disabled(session.isReading)
@@ -305,6 +305,16 @@ private struct Sidebar: View {
         }
         .controlSize(.large)
     }
+
+    private func choice<Value: Hashable>(_ title: String, _ value: Binding<Value>, _ all: [Value], _ text: String, name: @escaping (Value) -> String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.headline)
+            Picker(title, selection: value) { ForEach(all, id: \.self) { Text(name($0)).tag($0) } }.pickerStyle(.segmented).labelsHidden()
+            note(text)
+        }
+    }
+
+    private func note(_ text: String) -> some View { Text(text).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
 
     @ViewBuilder private var working: some View {
         Text("Making your splat").font(.title2.weight(.semibold))
@@ -329,7 +339,7 @@ private struct Sidebar: View {
         VStack(spacing: 8) {
             wide(session.isExporting ? "Exporting…" : session.isSaved ? "Export Again…" : "Export…") { session.export() }
                 .buttonStyle(.borderedProminent).tint(.blue).foregroundStyle(.white).keyboardShortcut(.defaultAction).disabled(session.isExporting)
-            wide("Change Size and Redo") { session.changeSettings() }.disabled(session.isExporting)
+            wide("Change Settings and Redo") { session.changeSettings() }.disabled(session.isExporting)
             wide("New Splat") { session.startOver() }.disabled(session.isExporting)
         }
         .controlSize(.large)
@@ -381,6 +391,10 @@ private struct Sidebar: View {
     @ViewBuilder private var details: some View {
         if let found = session.found {
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 5) {
+                if let match = session.photoMatch {
+                    row("Photo match", String(format: "%.1f dB", match))
+                        .help("How close the splat comes to the photos it learned from (PSNR). Higher is closer. Compare it only between splats of the same photos: with more photos to satisfy it can drop, though the splat got better.")
+                }
                 row("Camera fit", (found.medianError < 0.5 ? "Very good" : found.medianError < 1 ? "Good" : "Rough") + String(format: ", %.1f px off", found.medianError))
                 row("Lens correction", found.largestCorrection > 0 ? String(format: "Up to %.1f%% of width", found.largestCorrection * 100) : "Not needed")
                 row("Color matching", !session.matchesColors ? "Off" : found.largestColorChange > 0.02 ? "Up to \(Int((found.largestColorChange * 100).rounded()))%" : "Not needed")

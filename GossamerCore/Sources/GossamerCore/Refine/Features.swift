@@ -38,6 +38,8 @@ final class FeatureFinder {
     private static let levels = 3, baseBlur: Float = 1.6
     /// Photos to work on together. Each takes about 70 MB at 1600 pixels.
     private static let atOnce = 4
+    /// Parts along the longest side that give equally many features.
+    private static let parts = 16
     /// Most points to consider per photo, before the largest are chosen.
     private static let candidates = 1 << 17
 
@@ -51,7 +53,8 @@ final class FeatureFinder {
         (extrema, orientations, descriptors) = (try pipeline("extrema"), try pipeline("orientations"), try pipeline("descriptors"))
     }
 
-    /// At most `limit` features per photo, the largest first, for they are the most reliable.
+    /// At most `limit` features per photo. Large ones are the most reliable, but the largest of a photo may all sit in one
+    /// busy texture. So every part of the photo first gives its largest one, then its second largest, and so on.
     func find(_ images: [PixelImage], limit: Int = 8192) throws -> [Features] {
         try stride(from: 0, to: images.count, by: Self.atOnce).flatMap { start in
             try autoreleasepool { try findTogether(Array(images[start..<min(start + Self.atOnce, images.count)]), limit) }
@@ -90,7 +93,17 @@ final class FeatureFinder {
         var chosen = images.indices.map { i -> [Keypoint] in
             let all = found[i].array(of: Keypoint.self, count: min(Int(counts.contents().load(fromByteOffset: i * 4, as: UInt32.self)), Self.candidates))
             // The GPU finds them in any order, so break ties by position to always get the same result.
-            return Array(all.sorted { ($0.size, $0.y, $0.x) > ($1.size, $1.y, $1.x) }.prefix(limit))
+            let sorted = all.sorted { ($0.size, $0.y, $0.x) > ($1.size, $1.y, $1.x) }
+            guard sorted.count > limit else { return sorted }
+            let side = Float(max(images[i].width, images[i].height) * zooms[i]) / Float(Self.parts)
+            var counts = [Int](repeating: 0, count: Self.parts * Self.parts)
+            let turns = sorted.indices.map { k -> (turn: Int, k: Int) in
+                let at = SIMD2(sorted[k].x, sorted[k].y) * Float(1 << sorted[k].octave) / side
+                let part = min(Int(at.y), Self.parts - 1) * Self.parts + min(Int(at.x), Self.parts - 1)
+                defer { counts[part] += 1 }
+                return (counts[part], k)
+            }
+            return turns.sorted { $0 < $1 }.prefix(limit).map { sorted[$0.k] }
         }
         let angles = try chosen.indices.map { try buffer("angles", $0, chosen[$0].count * 8) }
         try describe("orient features", orientations, chosen, octaves, pyramids, into: angles)

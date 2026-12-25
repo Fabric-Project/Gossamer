@@ -7,6 +7,10 @@ public struct SplatSettings: Sendable {
     /// Longest side in pixels of the photos to train on, nil for full size. Larger is sharper, slower and takes more memory.
     /// Finding cameras does not depend on it.
     public var longestSide: Int? = 1600
+    /// How many details are compared to find the cameras.
+    public var matches = MatchCount.fast
+    /// How often photos that could not be tied to the rest are placed again.
+    public var retries = 1
     /// Evens out exposure and white balance between photos.
     public var matchesColors = true
     public var training = TrainingOptions()
@@ -40,8 +44,10 @@ public final class SplatJob {
         gpu = try GPU(device: device)
         self.settings = settings
         self.photos = PhotoSet(photos, processor: try ImageProcessor(gpu: gpu))
-        finder = try CameraFinder(device: device, model: model)
-        estimate = Estimate(photos: photos, longestSide: settings.longestSide)
+        var finding = CameraFinder.Settings()
+        (finding.matches, finding.retries) = (settings.matches, settings.retries)
+        finder = try CameraFinder(device: device, model: model, settings: finding)
+        estimate = Estimate(photos: photos, longestSide: settings.longestSide, matches: settings.matches)
     }
 
     private var estimate: Estimate
@@ -89,7 +95,7 @@ public final class SplatJob {
     }
 
     /// Seconds the whole job will take, before it starts.
-    public static func estimate(photos: [PhotoInfo], settings: SplatSettings) -> Double { Estimate(photos: photos, longestSide: settings.longestSide).total }
+    public static func estimate(photos: [PhotoInfo], settings: SplatSettings) -> Double { Estimate(photos: photos, longestSide: settings.longestSide, matches: settings.matches).total }
 }
 
 /// Guesses how long each step takes from measurements on an M1 Max, then corrects itself by how long steps really take.
@@ -99,7 +105,7 @@ struct Estimate {
     private var current: SplatStep?
     private var began = Date()
 
-    init(photos: [PhotoInfo], longestSide: Int?) {
+    init(photos: [PhotoInfo], longestSide: Int?, matches: MatchCount = .fast) {
         let n = Double(photos.count), core = min(n, 40)
         func megapixels(_ limit: Int?) -> Double {
             photos.map { p in
@@ -107,7 +113,9 @@ struct Estimate {
                 return Double(p.width * p.height) * scale * scale / 1e6
             }.reduce(0, +) / max(n, 1)
         }
-        planned = [2 + 0.035 * n + 0.22 * core, 2 + (0.06 + 0.07 * megapixels(1600)) * n, 24 + 9 * megapixels(longestSide)]
+        // Comparing more details takes longer, but small photos don't have more.
+        let more = min(max((megapixels(1600) - 0.5) / 1.4, 0), 1) * (matches == .fast ? 0 : matches == .balanced ? 0.12 : 0.3)
+        planned = [2 + 0.035 * n + 0.22 * core, 2 + (0.06 + 0.07 * megapixels(1600) + more) * n, 24 + 9 * megapixels(longestSide)]
     }
 
     var total: Double { planned.reduce(0, +) }

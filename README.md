@@ -11,7 +11,12 @@ about 70 seconds on an M1 Max.
 
 1. Drop a folder of photos, or a movie, or open several. JPEG, HEIC and everything else macOS reads works, in any mix of sizes
    and lenses.
-2. Pick a training size: Fast (1000 pixels), Balanced (1600) or Full.
+2. Choose the settings, or leave them:
+   - Image Size: train on photos of up to 1000 pixels (Fast), 1600 (Balanced) or their full size.
+   - Pose Match Count: compare up to 8,192 (Fast), 12,288 (Balanced) or 16,384 (High) details per photo to find the cameras.
+     Fast placed as many photos as Balanced, or more, on all scenes tried.
+   - Pose Retry: how often to try again with photos that could not be tied to the rest. It takes no time if there are none.
+   - Match Color: even out exposure and white balance.
 3. Make Splat. It finds the cameras, places the photos and trains, with the time left. The splat can be turned while it trains.
 4. Export a .ply.
 
@@ -24,7 +29,10 @@ nothing. In a folder with photos, movies are ignored, because every Live Photo c
 The window shows the scene above and the photos below. Cameras appear in the scene while they are being found. Click a photo or
 a camera to look through it; photos that were left out, or may harm the splat, say why.
 
-Exposure and white balance are evened out between photos, judging by the details they share. "Match colors" turns that off.
+Exposure and white balance are evened out between photos, judging by the details they share. "Match Color" turns that off.
+
+The result shows how close the splat comes to the photos it learned from, in dB. That is higher than for the held-out photos
+below, and only compares splats of the same photos.
 
 Known issue: photos can settle into slightly bent camera paths that still fit well. Of eight versions of one test movie, one, at
 8 Mbit/s, still ends up with cameras 17% of the scene's radius off.
@@ -63,15 +71,15 @@ swift run -c release gossamer-train ../../Data/tandt_db/tandt/truck
 swift run -c release gossamer ../../Data/tandt_db/tandt/truck/images --model ../../Data/kata-model/vggt-1b-half.safetensors --hold-out 8 --colmap ../../Data/tandt_db/tandt/truck --output truck.ply
 ```
 
-One run each on an M1 Max, at the default size, with every 8th photo held out. Rotation errors are against COLMAP's cameras:
+One run each on an M1 Max, with Pose Match Count at Fast, with every 8th photo held out. Rotation errors are against COLMAP's cameras:
 
 | Scene | Photos placed | Largest rotation error | Cameras | Training | PSNR | SSIM |
 |---|---|---|---|---|---|---|
-| Truck | 251 of 251 | 0.05° | 42 s | 28 s | 25.30 | 0.886 |
-| Stump | 125 of 125 | 0.05° | 35 s | 39 s | 27.66 | 0.815 |
-| Bonsai | 292 of 292 | 0.18° | 96 s | 37 s | 31.36 | 0.948 |
+| Truck | 251 of 251 | 0.04° | 46 s | 27 s | 25.33 | 0.887 |
+| Stump | 125 of 125 | 0.04° | 38 s | 41 s | 27.71 | 0.818 |
+| Bonsai | 292 of 292 | 0.19° | 90 s | 35 s | 31.52 | 0.949 |
 
-Training used up to 6.2 GB of GPU memory (Stump). While VGGT runs, the whole process takes up to 5.8 GB (Truck).
+Training used up to 6.4 GB of GPU memory (Stump). While VGGT runs, the whole process takes up to 5.8 GB (Truck).
 
 How it works:
 
@@ -80,7 +88,9 @@ How it works:
    MPSGraph. Its image encoder also gives every photo an embedding.
 3. Each photo is compared with the 24 whose embeddings are most similar: the same details are found in both (SIFT) and
    matched on the GPU. An exact solve of the first 40 cameras then places the other photos, strongest matches first.
-4. A last solve finds the cameras, points, and each lens's focal lengths and distortion (bundle adjustment).
+   The details are spread over the whole photo, or a busy texture would take them all.
+4. A last solve finds the cameras, points, and each lens's focal lengths and distortion (bundle adjustment). Photos that are
+   not firmly tied to the largest set are taken back, and placed again from what is left.
 5. The photos are straightened where a lens bends by more than half a pixel, and training starts.
 
 Held-out photos take part in finding the cameras, as they do with COLMAP, but not in training.
@@ -91,6 +101,8 @@ several times faster, and the solve corrects them. At 252 pixels it no longer do
 Opposite sides of a thing can look alike: Truck's two sides did. So a photo goes where the most distinct details agree, it
 may not contradict VGGT's rough cameras, and every photo is checked again once all are placed. Where photos are sparse,
 details seen in only two of them hold the scene together, so the solver uses those there.
+
+Measured before details were spread over the photo:
 
 | Photos of Truck | Placed | Largest rotation error |
 |---|---|---|

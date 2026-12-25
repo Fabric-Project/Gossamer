@@ -12,7 +12,7 @@ final class FeatureMatcher {
     }
 
     private struct Record { var index: UInt32; var best, second: Float }
-    private static let pairsAtOnce = 32, largestAngle: Float = 0.7, ratio: Float = 0.8
+    private static let pairsAtOnce = 32, largestAngle: Float = 0.8, ratio: Float = 0.85
 
     private let gpu: GPU
     private let bestInRow, sizeList, bestInColumn: MTLComputePipelineState

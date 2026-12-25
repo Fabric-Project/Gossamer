@@ -168,6 +168,32 @@ public final class Trainer {
         try gpu.commit(wait: true)
     }
 
+    /// How close the splat comes to the photos it learned from, in dB (PSNR), as the mean over at most `limit` of them. `check`
+    /// may throw to stop. Photos it never saw would score lower.
+    public func photoMatch(limit: Int = 40, check: () throws -> Void = {}) throws -> Double {
+        let count = min(limit, targets.count)
+        return try (0..<count).reduce(0) { sum, i in
+            try check()
+            let target = targets[i * targets.count / count][0]
+            return try sum + autoreleasepool { try psnr(target.pixels, target.camera) }
+        } / Double(count)
+    }
+
+    /// The same as `ImageQuality.psnr` for what `camera` sees, but quicker.
+    func psnr(_ photo: MTLBuffer, _ camera: Camera) throws -> Double {
+        let (_, image) = try rasterizer.render(state.model, camera: camera, degree: 3, settings: options.renderSettings), width = camera.width
+        nonisolated(unsafe) let seen = image.contents().assumingMemoryBound(to: SIMD4<Float>.self), truth = photo.contents().assumingMemoryBound(to: SIMD4<UInt8>.self)
+        let squares = try concurrentMap(camera.height) { y -> Double in
+            var sum = SIMD4<Float>.zero
+            for i in y * width..<(y + 1) * width {
+                let d = (simd_clamp(seen[i], .zero, .one) * 255).rounded(.toNearestOrEven) - SIMD4<Float>(truth[i])
+                sum += d * d
+            }
+            return Double(sum.x + sum.y + sum.z)
+        }.reduce(0, +) / Double(3 * width * camera.height)
+        return 10 * log10(255 * 255 / max(squares, 1e-3))
+    }
+
     public func render(_ camera: Camera) throws -> Photo {
         let (_, image) = try rasterizer.render(state.model, camera: camera, degree: 3, settings: options.renderSettings)
         let pixels = image.contents().assumingMemoryBound(to: SIMD4<Float>.self)

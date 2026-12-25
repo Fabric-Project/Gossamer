@@ -11,9 +11,12 @@ struct Track: Sendable {
 /// Moves all cameras and points at once until the points project onto their observations.
 ///
 /// Levenberg-Marquardt with a Cauchy loss. Points are eliminated first (Schur complement), which leaves a dense system in
-/// the cameras. Photos of one lens share its focal lengths and distortion; the center of the image is its principal point.
+/// the cameras. Photos of one lens share its focal lengths and distortion. With `shifts`, it also finds the principal point of
+/// each photo, near where the others of that lens have theirs. Phones stabilize and align their crops, so it moves from photo to
+/// photo, and close up it may be far from the center of the image. Turning the camera looks almost the same, but not quite.
 struct BundleAdjuster {
-    private struct Pose { var r: simd_double3x3; var t: SIMD3<Double> }
+    /// `center` is the principal point, relative to the center of the image.
+    private struct Pose { var r: simd_double3x3; var t: SIMD3<Double>; var center: SIMD2<Double> }
     /// Focal lengths, k1 and k2.
     private typealias LensValues = SIMD4<Double>
     private struct State { var poses: [Pose]; var lenses: [LensValues]; var points: [SIMD3<Double>] }
@@ -21,6 +24,8 @@ struct BundleAdjuster {
     private let template: [Camera]
     private let lensOf: [Int]
     private let bends: [Bool]
+    private let shifts: Bool
+    private let usualCenters: [SIMD2<Double>] // Per lens
     private let photos: [Int32]
     private let pixels: [SIMD2<Double>] // Relative to the image center
     private let starts: [Int]
@@ -28,7 +33,8 @@ struct BundleAdjuster {
 
     /// `lenses` numbers each camera's lens. Lenses in `bends` have their distortion solved for, others keep it. Observations
     /// are where details appear in the photos, distortion included.
-    init(cameras: [Camera], lenses: [Int]? = nil, distortions: [Distortion]? = nil, bends: [Bool]? = nil, points: [SIMD3<Float>], tracks: [Track]) {
+    init(cameras: [Camera], lenses: [Int]? = nil, distortions: [Distortion]? = nil, bends: [Bool]? = nil, shifts: Bool = false, points: [SIMD3<Float>], tracks: [Track]) {
+        self.shifts = shifts
         precondition(points.count == tracks.count)
         template = cameras
         let lensOf = lenses ?? [Int](repeating: 0, count: cameras.count)
@@ -36,7 +42,7 @@ struct BundleAdjuster {
         let count = distortions?.count ?? (lensOf.max() ?? 0) + 1
         self.bends = bends ?? [Bool](repeating: false, count: count)
         photos = tracks.flatMap { $0.observations.map { Int32($0.photo) } }
-        pixels = tracks.flatMap { $0.observations.map { SIMD2<Double>($0.position - cameras[$0.photo].center) } }
+        pixels = tracks.flatMap { $0.observations.map { SIMD2<Double>($0.position - Self.middle(cameras[$0.photo])) } }
         var sum = 0, starts = [0]
         for track in tracks { sum += track.observations.count; starts.append(sum) }
         self.starts = starts
@@ -45,16 +51,25 @@ struct BundleAdjuster {
             let focal = own.isEmpty ? SIMD2(1, 1) : own.reduce(.zero, +) / Double(own.count), d = distortions?[l] ?? Distortion()
             return LensValues(focal.x, focal.y, Double(d.k1), Double(d.k2))
         }
-        state = State(poses: cameras.map { Pose(r: $0.matrix, t: SIMD3($0.translation)) }, lenses: values, points: points.map { SIMD3($0) })
+        let poses = cameras.map { camera in
+            Pose(r: camera.matrix, t: SIMD3(camera.translation), center: SIMD2(camera.center - Self.middle(camera)))
+        }
+        usualCenters = (0..<count).map { l in
+            let own = zip(poses, lensOf).filter { $0.1 == l }.map(\.0.center)
+            return own.reduce(.zero, +) / Double(max(own.count, 1))
+        }
+        state = State(poses: poses, lenses: values, points: points.map { SIMD3($0) })
     }
 
     var cameras: [Camera] {
         template.indices.map { i in
             let camera = template[i], pose = state.poses[i], rows = pose.r.transpose
             return Camera(rotation: (SIMD3(rows[0]), SIMD3(rows[1]), SIMD3(rows[2])), translation: SIMD3(pose.t), focal: SIMD2(state.lenses[lensOf[i]].lowHalf),
-                          center: camera.center, width: camera.width, height: camera.height)
+                          center: Self.middle(camera) + SIMD2(pose.center), width: camera.width, height: camera.height)
         }
     }
+
+    private static func middle(_ camera: Camera) -> SIMD2<Float> { SIMD2(Float(camera.width), Float(camera.height)) / 2 }
 
     var distortions: [Distortion] { state.lenses.map { Distortion(k1: Float($0.z), k2: Float($0.w)) } }
 
@@ -68,7 +83,7 @@ struct BundleAdjuster {
     /// Stops early once an iteration improves the result by less than the share `until`. `progress` gets the share of the
     /// iterations done, and may throw to stop.
     mutating func solve(scale: Double, iterations: Int = 30, until: Double = 1e-6, progress: (Double) throws -> Void) rethrows {
-        let n = state.poses.count * 6 + state.lenses.count * 4, partials = (0..<Self.chunks).map { _ in Partial(n) }
+        let n = state.poses.count * size + state.lenses.count * 4, partials = (0..<Self.chunks).map { _ in Partial(n) }
         var damping = 1e-4, cost = self.cost(state, scale)
         for i in 0..<iterations {
             try progress(Double(i) / Double(iterations))
@@ -90,6 +105,8 @@ struct BundleAdjuster {
     }
 
     private static let chunks = 10
+    /// Unknowns per photo.
+    private var size: Int { shifts ? 8 : 6 }
 
     /// Splits the points.
     private func parallel<T: Sendable>(_ body: @Sendable (Range<Int>) -> T) -> [T] { split(state.points.count) { body($1) } }
@@ -99,7 +116,7 @@ struct BundleAdjuster {
     }
 
     private func cost(_ s: State, _ scale: Double) -> Double {
-        parallel { range in
+        let fits: [Double] = parallel { (range: Range<Int>) -> Double in
             var sum = 0.0
             for i in range {
                 for o in starts[i]..<starts[i + 1] {
@@ -109,15 +126,20 @@ struct BundleAdjuster {
                     if p.z > 1e-6 {
                         let u = SIMD2(p.x, p.y) / p.z, r2 = simd_length_squared(u)
                         if 1 + r2 * (3 * lens.z + 5 * lens.w * r2) > 0.1 {
-                            squared = simd_length_squared(lens.lowHalf * u * (1 + r2 * (lens.z + r2 * lens.w)) - pixels[o])
+                            squared = simd_length_squared(lens.lowHalf * u * (1 + r2 * (lens.z + r2 * lens.w)) + pose.center - pixels[o])
                         }
                     }
                     sum += log1p(squared / (scale * scale))
                 }
             }
             return sum
-        }.reduce(0, +) + s.lenses.reduce(0) { $0 + ($1.z * $1.z + $1.w * $1.w) / (Self.usualBend * Self.usualBend) }
+        }
+        let shift = zip(s.poses, lensOf).reduce(0.0) { $0 + simd_length_squared($1.0.center - usualCenters[$1.1]) } / (usualShift * usualShift)
+        return fits.reduce(0, +) + shift + s.lenses.reduce(0.0) { $0 + ($1.z * $1.z + $1.w * $1.w) / (Self.usualBend * Self.usualBend) }
     }
+
+    /// Keeps principal points close to those of the lens's other photos where a photo says little about it.
+    private var usualShift: Double { 0.01 * Double(max(template[0].width, template[0].height)) }
 
     /// Keeps distortion small where few photos say anything about it.
     private static let usualBend = 0.2
@@ -137,20 +159,20 @@ struct BundleAdjuster {
     private typealias Half = (SIMD3<Double>, SIMD3<Double>) // Rows for x and y
 
     private func step(_ scale: Double, _ damping: Double, _ partials: [Partial]) -> State? {
-        let first = state.poses.count * 6, n = first + state.lenses.count * 4
+        let size = size, first = state.poses.count * size, n = first + state.lenses.count * 4
         // Per observation: derivatives of x and y, already weighted, by turn, shift and point.
-        struct Row { var turn, shift, point: Half; var lens: (LensValues, LensValues); var error: SIMD2<Double> }
+        struct Row { var turn, shift, point, center: Half; var lens: (LensValues, LensValues); var error: SIMD2<Double> }
         @Sendable func row(_ o: Int, _ x: SIMD3<Double>) -> Row? {
             let photo = Int(photos[o]), pose = state.poses[photo], p = pose.r * x + pose.t, l = lensOf[photo], lens = state.lenses[l]
             guard p.z > 1e-6 else { return nil }
             let u = SIMD2(p.x, p.y) / p.z, r2 = simd_length_squared(u), bend = 1 + r2 * (lens.z + r2 * lens.w), f = lens.lowHalf
             guard 1 + r2 * (3 * lens.z + 5 * lens.w * r2) > 0.1 else { return nil }
-            let error = f * u * bend - pixels[o], w = (1 / (1 + simd_length_squared(error) / (scale * scale))).squareRoot()
+            let error = f * u * bend + pose.center - pixels[o], w = (1 / (1 + simd_length_squared(error) / (scale * scale))).squareRoot()
             // How the bent ray follows the straight one
             let g = 2 * (lens.z + 2 * lens.w * r2), xx = f.x * (bend + g * u.x * u.x), yy = f.y * (bend + g * u.y * u.y), xy = g * u.x * u.y
             let dx = SIMD3(xx, f.x * xy, -xx * u.x - f.x * xy * u.y) * (w / p.z), dy = SIMD3(f.y * xy, yy, -f.y * xy * u.x - yy * u.y) * (w / p.z)
             let back = pose.r.transpose, k = bends[l] ? w * r2 : 0
-            return Row(turn: (simd_cross(p, dx), simd_cross(p, dy)), shift: (dx, dy), point: (back * dx, back * dy),
+            return Row(turn: (simd_cross(p, dx), simd_cross(p, dy)), shift: (dx, dy), point: (back * dx, back * dy), center: (SIMD3(w, 0, 0), SIMD3(0, w, 0)),
                        lens: (LensValues(u.x * bend * w, 0, f.x * u.x * k, f.x * u.x * k * r2), LensValues(0, u.y * bend * w, f.y * u.y * k, f.y * u.y * k * r2)), error: error * w)
         }
         @Sendable func outer(_ a: Half, _ b: Half) -> simd_double3x3 { // a transposed times b, column by column
@@ -169,18 +191,18 @@ struct BundleAdjuster {
             partial.clear()
             partial.s.withUnsafeMutableBufferPointer { s in
                 partial.b.withUnsafeMutableBufferPointer { b in
-                    func add(_ m: simd_double3x3, _ i: Int, _ j: Int) {
-                        for r in 0..<3 { for c in 0..<3 { s[(i + r) * n + j + c] += m[c][r] } }
+                    func add(_ m: simd_double3x3, _ i: Int, _ j: Int, _ height: Int = 3, _ width: Int = 3) {
+                        for r in 0..<height { for c in 0..<width { s[(i + r) * n + j + c] += m[c][r] } }
                     }
-                    func add(_ v: SIMD3<Double>, _ i: Int) { for k in 0..<3 { b[i + k] += v[k] } }
-                    var rows: [Row] = [], places: [Int] = [], glass: [Int] = [], e: [(simd_double3x3, simd_double3x3)] = []
+                    func add(_ v: SIMD3<Double>, _ i: Int, _ height: Int = 3) { for k in 0..<height { b[i + k] += v[k] } }
+                    var rows: [Row] = [], places: [Int] = [], glass: [Int] = [], e: [(simd_double3x3, simd_double3x3, simd_double3x3)] = []
                     // Lenses times the point, one column per lens value. Most points are seen through one lens.
                     var seen: [(at: Int, rows: simd_double4x3)] = [], reduced = seen
                     for i in range {
                         rows.removeAll(keepingCapacity: true); places.removeAll(keepingCapacity: true); glass.removeAll(keepingCapacity: true); e.removeAll(keepingCapacity: true)
                         seen.removeAll(keepingCapacity: true); reduced.removeAll(keepingCapacity: true)
                         for o in starts[i]..<starts[i + 1] {
-                            if let r = row(o, state.points[i]) { rows.append(r); places.append(Int(photos[o]) * 6); glass.append(lensOf[Int(photos[o])]) }
+                            if let r = row(o, state.points[i]) { rows.append(r); places.append(Int(photos[o]) * size); glass.append(lensOf[Int(photos[o])]) }
                         }
                         guard rows.count >= 2, let (inverse, g) = pointBlock(rows) else { continue }
                         for ((r, at), l) in zip(zip(rows, places), glass) {
@@ -192,6 +214,13 @@ struct BundleAdjuster {
                             add(turnShift, at, at + 3)
                             add(turnShift.transpose, at + 3, at)
                             add(outer(r.shift, r.shift), at + 3, at + 3)
+                            if shifts {
+                                add(outer(r.center, r.turn), at + 6, at, 2)
+                                add(outer(r.center, r.shift), at + 6, at + 3, 2)
+                                add(outer(r.center, r.center), at + 6, at + 6, 2, 2)
+                                add(-(r.center.0 * r.error.x + r.center.1 * r.error.y), at + 6, 2)
+                                for m in 0..<4 { for k in 0..<2 { s[(at + 6 + k) * n + lens + m] += r.center.0[k] * r.lens.0[m] + r.center.1[k] * r.lens.1[m] } }
+                            }
                             for m in 0..<4 {
                                 let (lx, ly) = (r.lens.0[m], r.lens.1[m])
                                 for k in 0..<3 {
@@ -204,7 +233,7 @@ struct BundleAdjuster {
                             }
                             add(-(r.turn.0 * r.error.x + r.turn.1 * r.error.y), at)
                             add(-(r.shift.0 * r.error.x + r.shift.1 * r.error.y), at + 3)
-                            e.append((outer(r.turn, r.point), outer(r.shift, r.point)))
+                            e.append((outer(r.turn, r.point), outer(r.shift, r.point), outer(r.center, r.point)))
                         }
                         let solved = inverse * g
                         for lens in seen { reduced.append((lens.at, inverse * lens.rows)) }
@@ -214,15 +243,22 @@ struct BundleAdjuster {
                                 let (t0, t1) = (c.0.transpose, c.1.transpose)
                                 add(-(w.0 * t0), at, to); add(-(w.0 * t1), at, to + 3)
                                 add(-(w.1 * t0), at + 3, to); add(-(w.1 * t1), at + 3, to + 3)
+                                if shifts {
+                                    let center = a.2 * inverse, t2 = c.2.transpose
+                                    add(-(center * t0), at + 6, to, 2); add(-(center * t1), at + 6, to + 3, 2); add(-(center * t2), at + 6, to + 6, 2, 2)
+                                    add(-(w.0 * t2), at, to + 6, 3, 2); add(-(w.1 * t2), at + 3, to + 6, 3, 2)
+                                }
                             }
                             for lens in reduced {
                                 for m in 0..<4 {
                                     let top = a.0 * lens.rows[m], bottom = a.1 * lens.rows[m]
                                     for k in 0..<3 { s[(at + k) * n + lens.at + m] -= top[k]; s[(at + 3 + k) * n + lens.at + m] -= bottom[k] }
+                                    if shifts { let center = a.2 * lens.rows[m]; for k in 0..<2 { s[(at + 6 + k) * n + lens.at + m] -= center[k] } }
                                 }
                             }
                             add(a.0 * solved, at)
                             add(a.1 * solved, at + 3)
+                            if shifts { add(a.2 * solved, at + 6, 2) }
                         }
                         for x in seen {
                             for m in 0..<4 {
@@ -257,6 +293,14 @@ struct BundleAdjuster {
                 if bends[l] { b[i] -= weight * state.lenses[l][m] }
             }
         }
+        if shifts {
+            let weight = scale * scale / (usualShift * usualShift)
+            for p in state.poses.indices { for k in 0..<2 {
+                let i = p * size + 6 + k
+                s[i * n + i] += weight
+                b[i] -= weight * (state.poses[p].center[k] - usualCenters[lensOf[p]][k])
+            } }
+        }
         // Position, rotation and size of the whole scene are free; damping holds them.
         for i in 0..<n { s[i * n + i] += damping * s[i * n + i] + 1e-9 }
         guard solveSymmetric(&s, &b, n) else { return nil }
@@ -268,8 +312,9 @@ struct BundleAdjuster {
             guard next.lenses[l].x > 0, next.lenses[l].y > 0 else { return nil }
         }
         for i in next.poses.indices {
-            let r = turn(SIMD3(b[i * 6], b[i * 6 + 1], b[i * 6 + 2]))
-            next.poses[i] = Pose(r: r * state.poses[i].r, t: r * state.poses[i].t + SIMD3(b[i * 6 + 3], b[i * 6 + 4], b[i * 6 + 5]))
+            let j = i * size, r = turn(SIMD3(b[j], b[j + 1], b[j + 2]))
+            next.poses[i] = Pose(r: r * state.poses[i].r, t: r * state.poses[i].t + SIMD3(b[j + 3], b[j + 4], b[j + 5]), center: state.poses[i].center)
+            if shifts { next.poses[i].center += SIMD2(b[j + 6], b[j + 7]) }
         }
         next.points = parallel { range in
             var rows: [Row] = [], places: [Int] = []
@@ -280,11 +325,12 @@ struct BundleAdjuster {
                 guard rows.count >= 2, let (inverse, g) = pointBlock(rows) else { return x }
                 var right = -g
                 for (r, photo) in zip(rows, places) {
-                    let at = photo * 6, lens = first + lensOf[photo] * 4
+                    let at = photo * size, lens = first + lensOf[photo] * 4
                     let change = LensValues(solution[lens], solution[lens + 1], solution[lens + 2], solution[lens + 3])
                     let w = SIMD3(solution[at], solution[at + 1], solution[at + 2]), v = SIMD3(solution[at + 3], solution[at + 4], solution[at + 5])
-                    let dx = simd_dot(r.turn.0, w) + simd_dot(r.shift.0, v) + (r.lens.0 * change).sum()
-                    let dy = simd_dot(r.turn.1, w) + simd_dot(r.shift.1, v) + (r.lens.1 * change).sum()
+                    let c = shifts ? SIMD3(solution[at + 6], solution[at + 7], 0) : .zero
+                    let dx = simd_dot(r.turn.0, w) + simd_dot(r.shift.0, v) + (r.lens.0 * change).sum() + simd_dot(r.center.0, c)
+                    let dy = simd_dot(r.turn.1, w) + simd_dot(r.shift.1, v) + (r.lens.1 * change).sum() + simd_dot(r.center.1, c)
                     right -= r.point.0 * dx + r.point.1 * dy
                 }
                 return x + inverse * right

@@ -92,8 +92,9 @@ public final class CameraRefiner {
         // What is known about each lens: focal lengths, distortion, and whether any camera confirmed them.
         var templates = shots.map(\.guess), distortions = [Distortion](repeating: Distortion(), count: lensCount)
         var isKnown = [Bool](repeating: false, count: lensCount), canBend = [Bool](repeating: bends, count: lensCount)
-        /// Gives photos of unknown lenses a focal length that is off from the guess as much as the known ones are.
-        func setFocals(_ cameras: [Camera?]) {
+        /// Photos not placed yet get what the others of their lens have in common. Those of unknown lenses get a focal length
+        /// that is off from the guess as much as the known ones are.
+        func setTemplates(_ cameras: [Camera?]) {
             var ratios: [SIMD2<Float>] = []
             for l in 0..<lensCount {
                 let own = shots.indices.filter { lensOf[$0] == l }, focals = own.compactMap { cameras[$0]?.focal }
@@ -101,12 +102,13 @@ public final class CameraRefiner {
                 guard let first = own.first, !focals.isEmpty else { continue }
                 let focal = focals.reduce(.zero, +) / Float(focals.count)
                 ratios.append(focal / shots[first].guess.focal)
-                for i in own { templates[i].focal = focal }
+                let center = own.compactMap { cameras[$0]?.center }.reduce(.zero, +) / Float(focals.count)
+                for i in own { (templates[i].focal, templates[i].center) = (focal, cameras[i]?.center ?? center) }
             }
             let ratio = ratios.reduce(.zero, +) / Float(max(ratios.count, 1))
             for i in shots.indices where !isKnown[lensOf[i]] { templates[i].focal = shots[i].guess.focal * ratio }
         }
-        setFocals(start)
+        setTemplates(start)
 
         var features: [Features] = []
         let finder = try FeatureFinder(gpu: gpu)
@@ -152,7 +154,7 @@ public final class CameraRefiner {
             return Self.tracks(allFeatures, ideal, used.map { pairs[$0] }, used.map { matches[$0]! })
         }
         var points: [ColmapScene.Point] = [] // As last solved, to look at
-        func solve(_ tracks: inout [Track], _ rounds: [Round], iterations: Int = 30, until: Double = 1e-4, share: ClosedRange<Double>) throws {
+        func solve(_ tracks: inout [Track], _ rounds: [Round], iterations: Int = 30, until: Double = 1e-4, shifts: Bool = false, share: ClosedRange<Double>) throws {
             for (k, round) in rounds.enumerated() {
                 let placed = cameras.indices.filter { cameras[$0] != nil }, now = cameras
                 let found = try Self.triangulate(tracks, now, limit: round.limit).compactMap { $0 }
@@ -161,12 +163,12 @@ public final class CameraRefiner {
                 var numbers = [Int](repeating: 0, count: cameras.count)
                 for (k, i) in placed.enumerated() { numbers[i] = k }
                 let renumbered = solved.map { Track(observations: $0.0.observations.map { var o = $0; o.position = features[o.photo].positions[o.feature]; o.photo = numbers[o.photo]; return o }) }
-                var solver = BundleAdjuster(cameras: placed.map { cameras[$0]! }, lenses: placed.map { lensOf[$0] }, distortions: distortions, bends: canBend, points: solved.map(\.1), tracks: renumbered)
+                var solver = BundleAdjuster(cameras: placed.map { cameras[$0]! }, lenses: placed.map { lensOf[$0] }, distortions: distortions, bends: canBend, shifts: shifts, points: solved.map(\.1), tracks: renumbered)
                 let length = (share.upperBound - share.lowerBound) / Double(rounds.count)
                 try solver.solve(scale: round.scale, iterations: iterations, until: until) { try progress(share.lowerBound + length * (Double(k) + $0)) }
                 for (i, camera) in zip(placed, solver.cameras) { cameras[i] = camera }
                 for l in Set(placed.map { lensOf[$0] }) { distortions[l] = solver.distortions[l] }
-                setFocals(cameras)
+                setTemplates(cameras)
                 try straighten()
                 follow(&tracks)
                 points = zip(solved, solver.points).map { track, position in
@@ -292,7 +294,7 @@ public final class CameraRefiner {
                 log.append("placed \(count) of \(open.count) photos, with at least \(fewest) points each")
                 unsolved += count
                 if isNew { // Photos of a new lens must agree on one focal length first
-                    setFocals(cameras)
+                    setTemplates(cameras)
                     for i in cameras.indices where cameras[i] != nil { cameras[i]!.focal = templates[i].focal }
                 }
                 watch?(cameras, points)
@@ -321,10 +323,10 @@ public final class CameraRefiner {
             // the stretches together is lost. So start over with all matches and a wide limit.
             for i in matches.indices { matches[i] = nil }
             tracks = try connect()
-            try solve(&tracks, [(40, 8), (12, 3)], iterations: 15, share: 0.8...0.88)
+            try solve(&tracks, [(40, 8), (12, 3)], iterations: 15, shifts: true, share: 0.8...0.88)
             // Each round starts where the last one ended, so only the last needs to settle.
-            try solve(&tracks, Array(Self.exact.dropLast()), share: 0.88...0.95)
-            try solve(&tracks, Array(Self.exact.suffix(1)), until: 1e-5, share: 0.95...1)
+            try solve(&tracks, Array(Self.exact.dropLast()), shifts: true, share: 0.88...0.95)
+            try solve(&tracks, Array(Self.exact.suffix(1)), until: 1e-5, shifts: true, share: 0.95...1)
             let turns = cameras.indices.filter { start[$0] != nil && cameras[$0] != nil }.map { Self.turnedAway($0, cameras[$0]!, start, cameras) }
             if let worst = turns.max() { log.append(String(format: "turned from the starting cameras by %.1f median, %.1f max degrees", PoseComparison.median(turns), worst)) }
             let dropped = try release(tracks, limit: 2, keepsGroups: false)

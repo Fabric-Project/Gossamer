@@ -82,6 +82,10 @@ import simd
         #expect(!solveSymmetric(&bad, &c, 2))
     }
 
+    @Test func descriptorBytesBecomeHalves() {
+        #expect(FeatureMatcher.halves == (0..<256).map { (Float16($0) / 512).bitPattern })
+    }
+
     /// Observations computed from COLMAP's cameras and points have an exact answer, which the solver must find again.
     @Test func bundleAdjustmentRecoversNudgedCameras() throws {
         let scene = try ColmapScene(folder: Self.folder, images: "images", holdOut: false)
@@ -143,6 +147,43 @@ import simd
         #expect(zip(rigid.distortions, truth).allSatisfy { abs($0.k1 - $1.k1) < 1e-6 && abs($0.k2 - $1.k2) < 1e-6 })
     }
 
+    /// Phones crop off center, a little differently each time.
+    @Test func bundleAdjustmentFindsTheCenterOfEachPhoto() throws {
+        let scene = try ColmapScene(folder: Self.folder, images: "images", holdOut: false)
+        var random = SeededRandom(state: 9), tracks: [Track] = [], start: [SIMD3<Float>] = []
+        let cameras = stride(from: 0, to: 60, by: 4).map { i -> Camera in
+            var c = scene.train[i].camera
+            c.center = SIMD2(Float(c.width), Float(c.height)) / 2 + SIMD2(40, -70) + SIMD2(.random(in: -8...8, using: &random), .random(in: -8...8, using: &random))
+            return c
+        }
+        for p in scene.points.shuffled(using: &random).prefix(3000).map(\.position) {
+            var track = Track(observations: [])
+            for (i, c) in cameras.enumerated() {
+                if let at = c.project(p), at.x > 0, at.y > 0, at.x < Float(c.width), at.y < Float(c.height) { track.observations.append(.init(photo: i, position: at)) }
+            }
+            if track.observations.count >= 3 { tracks.append(track); start.append(p + 0.01 * SIMD3.random(in: -1...1, using: &random)) }
+        }
+        let centered = cameras.map { camera -> Camera in
+            var c = nudged(camera, degrees: 0.3, distance: 0.02, &random)
+            c.center = SIMD2(Float(c.width), Float(c.height)) / 2
+            return c
+        }
+        func largestShift(_ solver: BundleAdjuster) -> Float { zip(solver.cameras, cameras).map { simd_distance($0.center, $1.center) }.max()! }
+        var solver = BundleAdjuster(cameras: centered, shifts: true, points: start, tracks: tracks)
+        solver.solve(scale: 4, iterations: 60)
+        // Each solve looks for the centers near where the last one found them, like the rounds of the refinement do.
+        for _ in 0..<3 {
+            solver = BundleAdjuster(cameras: solver.cameras, shifts: true, points: solver.points, tracks: tracks)
+            solver.solve(scale: 4, iterations: 60)
+        }
+        let result = PoseComparison(estimated: solver.cameras, reference: cameras)
+        #expect(largestShift(solver) < 1 && result.rotationErrors.max()! < 0.05, "\(largestShift(solver)) \(result)")
+        // Without `shifts` they stay where they are.
+        var fixed = BundleAdjuster(cameras: cameras, points: start, tracks: tracks)
+        fixed.solve(scale: 4, iterations: 5)
+        #expect(largestShift(fixed) == 0)
+    }
+
     /// Real photos, bent as a strong lens would, with only half of the cameras known roughly.
     @Test func refinementFindsTheDistortion() throws {
         let scene = try ColmapScene(folder: Self.folder, images: "images", holdOut: false)
@@ -160,7 +201,7 @@ import simd
             try body(images.enumerated().map { ($0.offset, $0.element) })
         }
         try #require(result.leftOut.isEmpty)
-        let comparison = PoseComparison(estimated: result.views.map(\.camera), reference: reference.map(\.camera))
+        let comparison = PoseComparison(estimated: result.views.map { aimed($0.camera) }, reference: reference.map(\.camera))
         #expect(comparison.rotationErrors.max()! < 0.4 && comparison.positionErrors.max()! < 0.02 && abs(comparison.focalRatio / zoom - 1) < 0.01,
                 "\(comparison) \(refiner.log)")
         // k1 and k2 trade off against each other, so compare where they put the pixels.
@@ -240,8 +281,9 @@ import simd
             return .init(url: view.url, camera: c)
         }
         let result = try CameraRefiner(device: MTLCreateSystemDefaultDevice()!).refine(start, points: scene.points)
-        let comparison = PoseComparison(estimated: result.views.map(\.camera), reference: reference.map(\.camera))
-        #expect(comparison.rotationErrors.max()! < 0.2 && comparison.positionErrors.max()! < 0.02, "\(comparison)")
+        let comparison = PoseComparison(estimated: result.views.map { aimed($0.camera) }, reference: reference.map(\.camera))
+        // So few photos say less about their principal points than COLMAP assumes.
+        #expect(comparison.rotationErrors.max()! < 0.25 && comparison.positionErrors.max()! < 0.02, "\(comparison)")
         #expect(result.points.count > 1000)
     }
 }
@@ -295,7 +337,7 @@ import simd
         try #require(all.leftOut.isEmpty && some.leftOut.isEmpty)
         let comparison = PoseComparison(estimated: some.views.map(\.camera), reference: all.views.map(\.camera))
         #expect(comparison.rotationErrors.max()! < 0.05 && comparison.positionErrors.max()! < 0.005, "\(comparison)")
-        let colmap = PoseComparison(estimated: some.views.map(\.camera), reference: reference.map(\.camera))
+        let colmap = PoseComparison(estimated: some.views.map { aimed($0.camera) }, reference: reference.map(\.camera))
         #expect(colmap.rotationErrors.max()! < 0.5, "\(colmap)")
     }
 
@@ -311,7 +353,7 @@ import simd
         #expect(once.photos == Array(0..<14))
         let again = try refiner.refine(reference.map(\.url), cameras: cameras, pairs: pairs, retries: 1)
         try #require(again.leftOut.isEmpty)
-        let comparison = PoseComparison(estimated: again.views.map(\.camera), reference: reference.map(\.camera))
+        let comparison = PoseComparison(estimated: again.views.map { aimed($0.camera) }, reference: reference.map(\.camera))
         #expect(comparison.rotationErrors.max()! < 0.5, "\(comparison)")
     }
 
@@ -323,7 +365,16 @@ import simd
         cameras[5]!.rotation = (turn * rows.0, turn * rows.1, turn * rows.2)
         let result = try CameraRefiner(device: MTLCreateSystemDefaultDevice()!).refine(reference.map(\.url), cameras: cameras, pairs: pairs)
         try #require(result.leftOut.isEmpty)
-        let comparison = PoseComparison(estimated: result.views.map(\.camera), reference: reference.map(\.camera))
+        let comparison = PoseComparison(estimated: result.views.map { aimed($0.camera) }, reference: reference.map(\.camera))
         #expect(comparison.rotationErrors.max()! < 0.3 && comparison.positionErrors.max()! < 0.02, "\(comparison)")
     }
+}
+
+/// The camera turned to look along the ray through the middle of its image, with its principal point there. COLMAP keeps
+/// principal points in the middle, and makes up for it by turning the camera, so this is what compares with its cameras.
+func aimed(_ camera: Camera) -> Camera {
+    let middle = SIMD2(Float(camera.width), Float(camera.height)) / 2, off = (middle - camera.center) / camera.focal
+    let turn = simd_float3x3(simd_quatf(from: simd_normalize(SIMD3(off, 1)), to: SIMD3(0, 0, 1)))
+    let r = turn * simd_float3x3(rows: [camera.rotation.0, camera.rotation.1, camera.rotation.2]), rows = r.transpose
+    return Camera(rotation: (rows[0], rows[1], rows[2]), translation: turn * camera.translation, focal: camera.focal, center: middle, width: camera.width, height: camera.height)
 }

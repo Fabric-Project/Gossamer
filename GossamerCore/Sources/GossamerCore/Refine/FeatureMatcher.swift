@@ -34,10 +34,18 @@ final class FeatureMatcher {
             throw GossamerError.gpu("not enough memory for the features")
         }
         for (feature, offset) in zip(features, offsets) where feature.count > 0 {
-            let target = (buffer.contents() + offset * Self.rowBytes).assumingMemoryBound(to: Float16.self)
-            for (i, value) in feature.descriptors.enumerated() { target[i] = Float16(value) / 512 }
+            let target = (buffer.contents() + offset * Self.rowBytes).assumingMemoryBound(to: UInt16.self)
+            for (i, value) in feature.descriptors.enumerated() { target[i] = Self.halves[Int(value)] }
         }
         descriptors = buffer
+    }
+
+    /// Each byte divided by 512, as the bits of a 16-bit float. Swift has no `Float16` on Intel Macs, which Xcode compiles
+    /// packages for as well when it builds for any Mac.
+    static let halves: [UInt16] = (0..<256).map { byte in
+        guard byte > 0 else { return 0 }
+        let power = byte.bitWidth - 1 - byte.leadingZeroBitCount
+        return UInt16((power - 9 + 15) << 10 | (byte << (10 - power)) & 0x3ff)
     }
 
     func match(_ pairs: [(Int, Int)], progress: (Double) throws -> Void = { _ in }) throws -> [[Match]] {

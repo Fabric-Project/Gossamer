@@ -96,13 +96,16 @@ public final class CameraRefiner {
         setFocals(start)
 
         var features: [Features] = []
+        let finder = try FeatureFinder(gpu: gpu)
         try load { batch in
             try progress(0.2 * Double(features.count) / Double(shots.count))
-            features += try concurrentMap(batch.count) { Features(batch[$0].image.photo) }
+            features += try finder.find(batch.map(\.image))
         }
         precondition(features.count == shots.count)
+        gpu.forget()
         lap("features")
         let raw = try FeatureMatcher(gpu: gpu, features: features).match(pairs) { try progress(0.2 + 0.4 * $0) }
+        gpu.forget()
         lap("matching")
 
         /// Where the features would be without distortion. Everything but the solver works with these.
@@ -136,10 +139,10 @@ public final class CameraRefiner {
             return Self.tracks(allFeatures, ideal, used.map { pairs[$0] }, used.map { matches[$0]! })
         }
         var points: [ColmapScene.Point] = [] // As last solved, to look at
-        func solve(_ tracks: inout [Track], _ rounds: [Round], iterations: Int = 30, share: ClosedRange<Double>) throws {
+        func solve(_ tracks: inout [Track], _ rounds: [Round], iterations: Int = 30, until: Double = 1e-4, share: ClosedRange<Double>) throws {
             for (k, round) in rounds.enumerated() {
-                let placed = cameras.indices.filter { cameras[$0] != nil }, now = cameras, current = tracks
-                let found = try concurrentMap(tracks.count) { Self.triangulate(current[$0], now, limit: round.limit) }.compactMap { $0 }
+                let placed = cameras.indices.filter { cameras[$0] != nil }, now = cameras
+                let found = try Self.triangulate(tracks, now, limit: round.limit).compactMap { $0 }
                 let solved = Self.useful(found)
                 guard solved.count >= 50 else { throw GossamerError.scene("Gossamer couldn't work out where these photos were taken. Take more of them, with a small step between one and the next, so that each shows most of what the one before does") }
                 var numbers = [Int](repeating: 0, count: cameras.count)
@@ -147,7 +150,7 @@ public final class CameraRefiner {
                 let renumbered = solved.map { Track(observations: $0.0.observations.map { var o = $0; o.position = features[o.photo].positions[o.feature]; o.photo = numbers[o.photo]; return o }) }
                 var solver = BundleAdjuster(cameras: placed.map { cameras[$0]! }, lenses: placed.map { lensOf[$0] }, distortions: distortions, bends: canBend, points: solved.map(\.1), tracks: renumbered)
                 let length = (share.upperBound - share.lowerBound) / Double(rounds.count)
-                try solver.solve(scale: round.scale, iterations: iterations) { try progress(share.lowerBound + length * (Double(k) + $0)) }
+                try solver.solve(scale: round.scale, iterations: iterations, until: until) { try progress(share.lowerBound + length * (Double(k) + $0)) }
                 for (i, camera) in zip(placed, solver.cameras) { cameras[i] = camera }
                 for l in Set(placed.map { lensOf[$0] }) { distortions[l] = solver.distortions[l] }
                 setFocals(cameras)
@@ -167,7 +170,7 @@ public final class CameraRefiner {
         /// `keepsGroups`, other sets that hold together by themselves stay too, for photos yet to be placed may tie them in.
         func release(_ tracks: [Track], limit: Float, keepsGroups: Bool) throws -> Int {
             let now = cameras
-            let solved = try concurrentMap(tracks.count) { Self.triangulate(tracks[$0], now, limit: limit)?.0.observations.map(\.photo) }.compactMap { $0 }
+            let solved = try Self.triangulate(tracks, now, limit: limit).compactMap { $0?.0.observations.map(\.photo) }
             let groups = Self.rigidGroups(cameras.count, solved), firm = (keepsGroups ? groups : Array(groups.prefix(1))).reduce(into: Set<Int>()) { $0.formUnion($1) }
             let loose = cameras.indices.filter { cameras[$0] != nil && !firm.contains($0) }
             for i in loose { cameras[i] = nil }
@@ -223,7 +226,7 @@ public final class CameraRefiner {
         /// Where the points of `tracks` put each photo, and how many of its details agree. Nil if unknown, or clearly right already.
         func locate(_ photos: [Int], _ tracks: [Track]) throws -> [(camera: Camera, details: Int, moved: Bool)?] {
             let now = cameras, lenses = templates, isSure = isKnown, places = ideal
-            let solved = try concurrentMap(tracks.count) { Self.triangulate(tracks[$0], now, limit: 4) }
+            let solved = try Self.triangulate(tracks, now, limit: 4)
             var known = features.map { [SIMD3<Float>?](repeating: nil, count: $0.count) }
             for case let (track, position)? in solved { for o in track.observations { known[o.photo][o.feature] = position } }
             let points = known
@@ -301,7 +304,9 @@ public final class CameraRefiner {
         for i in matches.indices { matches[i] = nil }
         tracks = try connect()
         try solve(&tracks, [(40, 8), (12, 3)], iterations: 15, share: 0.8...0.88)
-        try solve(&tracks, Self.exact, share: 0.88...1)
+        // Each round starts where the last one ended, so only the last needs to settle.
+        try solve(&tracks, Array(Self.exact.dropLast()), share: 0.88...0.95)
+        try solve(&tracks, Array(Self.exact.suffix(1)), until: 1e-5, share: 0.95...1)
         let turns = cameras.indices.filter { start[$0] != nil && cameras[$0] != nil }.map { Self.turnedAway($0, cameras[$0]!, start, cameras) }
         if let worst = turns.max() { log.append(String(format: "turned from the starting cameras by %.1f median, %.1f max degrees", PoseComparison.median(turns), worst)) }
         let dropped = try release(tracks, limit: 2, keepsGroups: false)
@@ -310,8 +315,8 @@ public final class CameraRefiner {
             tracks = try connect()
         }
 
-        let final = cameras, last = tracks
-        let found = try concurrentMap(tracks.count) { Self.triangulate(last[$0], final, limit: 2) }.compactMap { $0 }
+        let final = cameras
+        let found = try Self.triangulate(tracks, final, limit: 2).compactMap { $0 }
         let placed = urls.indices.filter { final[$0] != nil }
         let gains = ColorMatch.gains(cameras.count, found.map(\.0))
         var support = [Int](repeating: 0, count: cameras.count)
@@ -420,13 +425,14 @@ public final class CameraRefiner {
     /// Points in three or more photos tell the solver most. Points in two are left out to save time, except between photos
     /// that share few of the others: where photos are sparse, those may be all that ties two parts of the scene together.
     private static func useful(_ points: [(Track, SIMD3<Float>)]) -> [(Track, SIMD3<Float>)] {
-        var shared: [SIMD2<Int>: Int] = [:]
+        let n = (points.lazy.flatMap(\.0.observations).map(\.photo).max() ?? 0) + 1
+        var shared = [Int32](repeating: 0, count: n * n) // Per pair of photos, lower number first
         for (track, _) in points where track.observations.count >= 3 {
-            for a in track.observations { for b in track.observations where a.photo < b.photo { shared[SIMD2(a.photo, b.photo), default: 0] += 1 } }
+            for a in track.observations { for b in track.observations where a.photo < b.photo { shared[a.photo * n + b.photo] += 1 } }
         }
         return points.filter { track, _ in
             let o = track.observations
-            return o.count >= 3 || shared[SIMD2(min(o[0].photo, o[1].photo), max(o[0].photo, o[1].photo)), default: 0] < 50
+            return o.count >= 3 || shared[min(o[0].photo, o[1].photo) * n + max(o[0].photo, o[1].photo)] < 50
         }
     }
 
@@ -461,51 +467,113 @@ public final class CameraRefiner {
 
     /// Joins matches into tracks, most similar first, and never puts two features of one photo in a track.
     private static func tracks(_ features: [Features], _ positions: [[SIMD2<Float>]], _ pairs: [(Int, Int)], _ matches: [[FeatureMatcher.Match]]) -> [Track] {
-        var offsets = [0]
-        for f in features { offsets.append(offsets.last! + f.count) }
-        var links: [(angle: Float, a: Int, b: Int)] = []
-        for (pair, list) in zip(pairs, matches) { for m in list { links.append((m.angle, offsets[pair.0] + m.a, offsets[pair.1] + m.b)) } }
+        // Features are numbered through all photos.
+        var offsets = [0], photo: [Int32] = []
+        for (i, f) in features.enumerated() {
+            offsets.append(offsets.last! + f.count)
+            photo.append(contentsOf: repeatElement(Int32(i), count: f.count))
+        }
+        var links: [(angle: Float, a: Int32, b: Int32)] = []
+        links.reserveCapacity(matches.reduce(0) { $0 + $1.count })
+        for (pair, list) in zip(pairs, matches) { for m in list { links.append((m.angle, Int32(offsets[pair.0] + m.a), Int32(offsets[pair.1] + m.b))) } }
         links.sort { $0.angle < $1.angle }
-        var group = Array(0..<offsets.last!), members: [Int: [(photo: Int, feature: Int)]] = [:]
-        func root(_ i: Int) -> Int {
+        // A track is a chain that starts at its root. Chains are joined in place, for there are millions of links.
+        let n = offsets.last!
+        var parent = Array(0..<Int32(n)), last = parent, next = [Int32](repeating: -1, count: n), length = [Int32](repeating: 1, count: n)
+        func root(_ i: Int32) -> Int32 {
             var i = i
-            while group[i] != i { group[i] = group[group[i]]; i = group[i] }
+            while parent[Int(i)] != i { parent[Int(i)] = parent[Int(parent[Int(i)])]; i = parent[Int(i)] }
             return i
         }
-        func photo(_ i: Int) -> Int { // The last photo that starts at or before i
-            var low = 0, high = features.count - 1
-            while low < high { let middle = (low + high + 1) / 2; if offsets[middle] <= i { low = middle } else { high = middle - 1 } }
-            return low
+        func sharePhoto(_ a: Int32, _ b: Int32) -> Bool {
+            var i = a
+            while i >= 0 {
+                var j = b
+                while j >= 0 { if photo[Int(i)] == photo[Int(j)] { return true }; j = next[Int(j)] }
+                i = next[Int(i)]
+            }
+            return false
         }
         for link in links {
             var a = root(link.a), b = root(link.b)
-            guard a != b else { continue }
-            var ma = members[a] ?? [(photo(a), a)], mb = members[b] ?? [(photo(b), b)]
-            if ma.contains(where: { x in mb.contains { $0.photo == x.photo } }) { continue }
-            if ma.count < mb.count { swap(&a, &b); swap(&ma, &mb) }
-            group[b] = a
-            members[b] = nil
-            members[a] = ma + mb
+            guard a != b, !sharePhoto(a, b) else { continue }
+            if length[Int(a)] < length[Int(b)] { swap(&a, &b) }
+            parent[Int(b)] = a
+            next[Int(last[Int(a)])] = b
+            last[Int(a)] = last[Int(b)]
+            length[Int(a)] += length[Int(b)]
         }
-        return members.sorted { $0.key < $1.key }.map { _, list in
-            Track(observations: list.map { .init(photo: $0.photo, position: positions[$0.photo][$0.feature - offsets[$0.photo]],
-                                                 color: features[$0.photo].colors[$0.feature - offsets[$0.photo]],
-                                                 feature: $0.feature - offsets[$0.photo]) })
+        return (0..<n).lazy.filter { parent[$0] == $0 && next[$0] >= 0 }.map { start in
+            var track = Track(observations: []), i = Int32(start)
+            track.observations.reserveCapacity(Int(length[start]))
+            while i >= 0 {
+                let p = Int(photo[Int(i)]), feature = Int(i) - offsets[p]
+                track.observations.append(.init(photo: p, position: positions[p][feature], color: features[p].colors[feature], feature: feature))
+                i = next[Int(i)]
+            }
+            return track
         }
     }
 
     private static func error(_ c: Camera, _ p: SIMD3<Float>, _ at: SIMD2<Float>) -> Float { c.project(p).map { simd_distance($0, at) } ?? .infinity }
 
-    /// The point most observations agree on, with only those observations. Nil if the rays are nearly parallel.
-    private static func triangulate(_ track: Track, _ cameras: [Camera?], limit: Float) -> (Track, SIMD3<Float>)? {
-        let all = track.observations
-        let rays = all.map { o -> SIMD3<Float> in
-            let c = cameras[o.photo]!, d = SIMD3((o.position - c.center) / c.focal, 1)
-            return simd_normalize(c.rotation.0 * d.x + c.rotation.1 * d.y + c.rotation.2 * d.z)
+    /// Per track, the point most observations agree on, with only those observations. Nil if the rays are nearly parallel.
+    private static func triangulate(_ tracks: [Track], _ cameras: [Camera?], limit: Float) throws -> [(Track, SIMD3<Float>)?] {
+        let chunks = min(64, tracks.count)
+        return try concurrentMap(chunks) { chunk in
+            var worker = Triangulator()
+            return (tracks.count * chunk / chunks..<tracks.count * (chunk + 1) / chunks).map { worker.triangulate(tracks[$0], cameras, limit: limit) }
+        }.flatMap { $0 }
+    }
+
+    /// Reuses its memory from one track to the next. There are so many that asking for it anew would take most of the time.
+    private struct Triangulator {
+        private var rays: [SIMD3<Float>] = [], origins: [SIMD3<Float>] = [], weights: [Double] = []
+        private var some: [Int] = [], agree: [Int] = [], best: [Int] = [], pairs: [(Float, Int, Int)] = []
+
+        mutating func triangulate(_ track: Track, _ cameras: [Camera?], limit: Float) -> (Track, SIMD3<Float>)? {
+            let all = track.observations
+            rays.removeAll(keepingCapacity: true); origins.removeAll(keepingCapacity: true)
+            for o in all {
+                let c = cameras[o.photo]!, d = SIMD3((o.position - c.center) / c.focal, 1)
+                rays.append(simd_normalize(c.rotation.0 * d.x + c.rotation.1 * d.y + c.rotation.2 * d.z))
+                origins.append(c.position)
+            }
+            /// Fills `agree` with the observations near where `p` projects.
+            func check(_ p: SIMD3<Float>, _ agree: inout [Int]) {
+                agree.removeAll(keepingCapacity: true)
+                for (i, o) in all.enumerated() where error(cameras[o.photo]!, p, o.position) < limit { agree.append(i) }
+            }
+
+            best.removeAll(keepingCapacity: true); some.removeAll(keepingCapacity: true)
+            some.append(contentsOf: all.indices)
+            if let p = fit(some) { check(p, &best) }
+            if best.count < all.count { // Something is off, so try pairs of rays, widest angles first
+                pairs.removeAll(keepingCapacity: true)
+                for i in all.indices { for j in all.indices where j > i { pairs.append((simd_dot(rays[i], rays[j]), i, j)) } }
+                pairs.sort { $0.0 < $1.0 }
+                for k in 0..<min(pairs.count, 20) {
+                    let (_, i, j) = pairs[k * pairs.count / min(pairs.count, 20)]
+                    some.removeAll(keepingCapacity: true); some.append(i); some.append(j)
+                    if let p = fit(some) {
+                        check(p, &agree)
+                        if agree.count > best.count { swap(&agree, &best) }
+                    }
+                }
+            }
+            guard best.count >= 2, let point = fit(best) else { return nil }
+            check(point, &agree)
+            guard agree.count >= 2 else { return nil }
+            let smallest = cos(smallestAngle)
+            guard agree.contains(where: { i in agree.contains { simd_dot(simd_normalize(point - origins[i]), simd_normalize(point - origins[$0])) < smallest } }) else { return nil }
+            return (agree.count == all.count ? track : Track(observations: agree.map { all[$0] }), point)
         }
-        let origins = all.map { cameras[$0.photo]!.position }
-        func fit(_ used: [Int]) -> SIMD3<Float>? { // Closest point to the rays; distant cameras count less
-            var weights = [Double](repeating: 1, count: used.count), x: SIMD3<Double>?
+
+        /// Closest point to the rays. Distant cameras count less.
+        private mutating func fit(_ used: [Int]) -> SIMD3<Float>? {
+            var x = SIMD3<Double>.zero
+            weights.removeAll(keepingCapacity: true)
+            for _ in used { weights.append(1) }
             for _ in 0..<2 {
                 var m = simd_double3x3(0), v = SIMD3<Double>.zero
                 for (w, i) in zip(weights, used) {
@@ -515,32 +583,10 @@ public final class CameraRefiner {
                     v += w * (across * o)
                 }
                 guard abs(m.determinant) > 1e-12 * pow(m[0][0] + m[1][1] + m[2][2], 3) else { return nil }
-                let point = m.inverse * v
-                weights = used.map { 1 / max(simd_distance_squared(point, SIMD3<Double>(origins[$0])), 1e-12) }
-                x = point
+                x = m.inverse * v
+                for (k, i) in used.enumerated() { weights[k] = 1 / max(simd_distance_squared(x, SIMD3<Double>(origins[i])), 1e-12) }
             }
-            return x.map { SIMD3<Float>($0) }
+            return SIMD3<Float>(x)
         }
-        func agreeing(_ p: SIMD3<Float>) -> [Int] { all.indices.filter { error(cameras[all[$0].photo]!, p, all[$0].position) < limit } }
-
-        var best = fit(Array(all.indices)).map(agreeing) ?? []
-        if best.count < all.count { // Something is off, so try pairs of rays, widest angles first
-            var pairs: [(Float, Int, Int)] = []
-            for i in all.indices { for j in all.indices where j > i { pairs.append((simd_dot(rays[i], rays[j]), i, j)) } }
-            pairs.sort { $0.0 < $1.0 }
-            for k in 0..<min(pairs.count, 20) {
-                let (_, i, j) = pairs[k * pairs.count / min(pairs.count, 20)]
-                if let p = fit([i, j]) {
-                    let agree = agreeing(p)
-                    if agree.count > best.count { best = agree }
-                }
-            }
-        }
-        guard best.count >= 2, let point = fit(best) else { return nil }
-        let final = agreeing(point)
-        guard final.count >= 2 else { return nil }
-        let smallest = cos(smallestAngle)
-        guard final.contains(where: { i in final.contains { simd_dot(simd_normalize(point - origins[i]), simd_normalize(point - origins[$0])) < smallest } }) else { return nil }
-        return (Track(observations: final.map { all[$0] }), point)
     }
 }

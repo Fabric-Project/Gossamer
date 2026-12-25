@@ -107,7 +107,7 @@ struct Estimate {
                 return Double(p.width * p.height) * scale * scale / 1e6
             }.reduce(0, +) / max(n, 1)
         }
-        planned = [2 + 0.035 * n + 0.22 * core, 4 + (0.12 + 0.17 * megapixels(1600)) * n, 24 + 9 * megapixels(longestSide)]
+        planned = [2 + 0.035 * n + 0.22 * core, 2 + (0.06 + 0.07 * megapixels(1600)) * n, 24 + 9 * megapixels(longestSide)]
     }
 
     var total: Double { planned.reduce(0, +) }

@@ -5,7 +5,7 @@ A native macOS Gaussian splat trainer in Swift and Metal, implementing the algor
 [InstantGS source](https://github.com/jonggul2/InstantGS); the Metal kernels are new.
 
 **Status:** Gossamer.app turns a folder of photos into a splat, with nothing else to install. A folder of 251 photos takes
-about 100 seconds on an M1 Max.
+about 70 seconds on an M1 Max.
 
 ## The app
 
@@ -67,11 +67,11 @@ One run each on an M1 Max, at the default size, with every 8th photo held out. R
 
 | Scene | Photos placed | Largest rotation error | Cameras | Training | PSNR | SSIM |
 |---|---|---|---|---|---|---|
-| Truck | 251 of 251 | 0.05° | 66 s | 27 s | 25.31 | 0.887 |
-| Stump | 125 of 125 | 0.05° | 53 s | 43 s | 27.45 | 0.815 |
-| Bonsai | 292 of 292 | 0.18° | 157 s | 36 s | 31.62 | 0.949 |
+| Truck | 251 of 251 | 0.05° | 42 s | 28 s | 25.30 | 0.886 |
+| Stump | 125 of 125 | 0.05° | 35 s | 39 s | 27.66 | 0.815 |
+| Bonsai | 292 of 292 | 0.18° | 96 s | 37 s | 31.36 | 0.948 |
 
-Training used up to 22 GB of GPU memory (Stump).
+Training used up to 6.2 GB of GPU memory (Stump). While VGGT runs, the whole process takes up to 5.8 GB (Truck).
 
 How it works:
 

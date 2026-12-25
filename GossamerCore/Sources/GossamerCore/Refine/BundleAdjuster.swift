@@ -61,18 +61,20 @@ struct BundleAdjuster {
     var points: [SIMD3<Float>] { state.points.map { SIMD3($0) } }
 
     /// `scale` is the error in pixels beyond which an observation starts to lose influence.
-    mutating func solve(scale: Double, iterations: Int = 30) {
-        solve(scale: scale, iterations: iterations) { _ in }
+    mutating func solve(scale: Double, iterations: Int = 30, until: Double = 1e-6) {
+        solve(scale: scale, iterations: iterations, until: until) { _ in }
     }
 
-    /// `progress` gets the share of the iterations done, and may throw to stop.
-    mutating func solve(scale: Double, iterations: Int = 30, progress: (Double) throws -> Void) rethrows {
+    /// Stops early once an iteration improves the result by less than the share `until`. `progress` gets the share of the
+    /// iterations done, and may throw to stop.
+    mutating func solve(scale: Double, iterations: Int = 30, until: Double = 1e-6, progress: (Double) throws -> Void) rethrows {
+        let n = state.poses.count * 6 + state.lenses.count * 4, partials = (0..<Self.chunks).map { _ in Partial(n) }
         var damping = 1e-4, cost = self.cost(state, scale)
         for i in 0..<iterations {
             try progress(Double(i) / Double(iterations))
             var accepted = false, change = 0.0
             for _ in 0..<8 {
-                if let next = step(scale, damping) {
+                if let next = step(scale, damping, partials) {
                     let new = self.cost(next, scale)
                     if new < cost {
                         change = (cost - new) / cost
@@ -83,15 +85,17 @@ struct BundleAdjuster {
                 }
                 damping *= 6
             }
-            if !accepted || change < 1e-6 { break }
+            if !accepted || change < until { break }
         }
     }
 
     private static let chunks = 10
 
-    private func parallel<T: Sendable>(_ body: @Sendable (Range<Int>) -> T) -> [T] {
-        let n = state.points.count
-        return try! concurrentMap(Self.chunks) { body(n * $0 / Self.chunks..<n * ($0 + 1) / Self.chunks) }
+    /// Splits the points.
+    private func parallel<T: Sendable>(_ body: @Sendable (Range<Int>) -> T) -> [T] { split(state.points.count) { body($1) } }
+
+    private func split<T: Sendable>(_ n: Int, _ body: @Sendable (Int, Range<Int>) -> T) -> [T] {
+        try! concurrentMap(Self.chunks) { body($0, n * $0 / Self.chunks..<n * ($0 + 1) / Self.chunks) }
     }
 
     private func cost(_ s: State, _ scale: Double) -> Double {
@@ -118,15 +122,21 @@ struct BundleAdjuster {
     /// Keeps distortion small where few photos say anything about it.
     private static let usualBend = 0.2
 
-    /// Sums over a share of the points. Rows and columns are 6 per camera (turn, shift), then 4 per lens.
+    /// Sums over a share of the points. Rows and columns are 6 per camera (turn, shift), then 4 per lens. Reused by all
+    /// iterations, because getting this much fresh memory each time takes as long as filling it.
     private final class Partial: @unchecked Sendable {
         var s, b: [Double]
         init(_ n: Int) { (s, b) = ([Double](repeating: 0, count: n * n), [Double](repeating: 0, count: n)) }
+
+        func clear() {
+            s.withUnsafeMutableBufferPointer { $0.update(repeating: 0) }
+            b.withUnsafeMutableBufferPointer { $0.update(repeating: 0) }
+        }
     }
 
     private typealias Half = (SIMD3<Double>, SIMD3<Double>) // Rows for x and y
 
-    private func step(_ scale: Double, _ damping: Double) -> State? {
+    private func step(_ scale: Double, _ damping: Double, _ partials: [Partial]) -> State? {
         let first = state.poses.count * 6, n = first + state.lenses.count * 4
         // Per observation: derivatives of x and y, already weighted, by turn, shift and point.
         struct Row { var turn, shift, point: Half; var lens: (LensValues, LensValues); var error: SIMD2<Double> }
@@ -154,8 +164,9 @@ struct BundleAdjuster {
             return inverse[0][0].isFinite ? (inverse, g) : nil
         }
 
-        let partials = parallel { range -> Partial in
-            let partial = Partial(n)
+        _ = split(state.points.count) { chunk, range in
+            let partial = partials[chunk]
+            partial.clear()
             partial.s.withUnsafeMutableBufferPointer { s in
                 partial.b.withUnsafeMutableBufferPointer { b in
                     func add(_ m: simd_double3x3, _ i: Int, _ j: Int) {
@@ -163,17 +174,18 @@ struct BundleAdjuster {
                     }
                     func add(_ v: SIMD3<Double>, _ i: Int) { for k in 0..<3 { b[i + k] += v[k] } }
                     var rows: [Row] = [], places: [Int] = [], glass: [Int] = [], e: [(simd_double3x3, simd_double3x3)] = []
+                    // Lenses times the point, one column per lens value. Most points are seen through one lens.
+                    var seen: [(at: Int, rows: simd_double4x3)] = [], reduced = seen
                     for i in range {
                         rows.removeAll(keepingCapacity: true); places.removeAll(keepingCapacity: true); glass.removeAll(keepingCapacity: true); e.removeAll(keepingCapacity: true)
+                        seen.removeAll(keepingCapacity: true); reduced.removeAll(keepingCapacity: true)
                         for o in starts[i]..<starts[i + 1] {
                             if let r = row(o, state.points[i]) { rows.append(r); places.append(Int(photos[o]) * 6); glass.append(lensOf[Int(photos[o])]) }
                         }
                         guard rows.count >= 2, let (inverse, g) = pointBlock(rows) else { continue }
-                        // Lenses times the point, one row per lens value. Most points are seen through one lens.
-                        var seen: [(at: Int, rows: [SIMD3<Double>])] = []
                         for ((r, at), l) in zip(zip(rows, places), glass) {
                             let lens = first + l * 4
-                            if !seen.contains(where: { $0.at == lens }) { seen.append((lens, [SIMD3<Double>](repeating: .zero, count: 4))) }
+                            if !seen.contains(where: { $0.at == lens }) { seen.append((lens, simd_double4x3(0))) }
                             let own = seen.firstIndex { $0.at == lens }!
                             let turnShift = outer(r.turn, r.shift)
                             add(outer(r.turn, r.turn), at, at)
@@ -194,10 +206,11 @@ struct BundleAdjuster {
                             add(-(r.shift.0 * r.error.x + r.shift.1 * r.error.y), at + 3)
                             e.append((outer(r.turn, r.point), outer(r.shift, r.point)))
                         }
-                        let solved = inverse * g, reduced = seen.map { (at: $0.at, rows: $0.rows.map { inverse * $0 }) }
+                        let solved = inverse * g
+                        for lens in seen { reduced.append((lens.at, inverse * lens.rows)) }
                         for (a, at) in zip(e, places) {
                             let w = (a.0 * inverse, a.1 * inverse)
-                            for (c, to) in zip(e, places) {
+                            for (c, to) in zip(e, places) where to <= at { // The solver reads only the lower half
                                 let (t0, t1) = (c.0.transpose, c.1.transpose)
                                 add(-(w.0 * t0), at, to); add(-(w.0 * t1), at, to + 3)
                                 add(-(w.1 * t0), at + 3, to); add(-(w.1 * t1), at + 3, to + 3)
@@ -220,13 +233,22 @@ struct BundleAdjuster {
                     }
                 }
             }
-            return partial
         }
-        var s = partials[0].s, b = partials[0].b
-        for other in partials.dropFirst() {
-            vDSP_vaddD(s, 1, other.s, 1, &s, 1, vDSP_Length(s.count))
-            vDSP_vaddD(b, 1, other.b, 1, &b, 1, vDSP_Length(n))
+        // The first one becomes the total, which is taken out of it and put back so that nothing is copied.
+        let total = partials[0]
+        var s = total.s, b = total.b
+        (total.s, total.b) = ([], [])
+        defer { (total.s, total.b) = (s, b) }
+        s.withUnsafeMutableBufferPointer { s in
+            nonisolated(unsafe) let sum = s.baseAddress!
+            _ = split(n) { _, rows in
+                let start = rows.lowerBound * n
+                for other in partials.dropFirst() {
+                    other.s.withUnsafeBufferPointer { vDSP_vaddD(sum + start, 1, $0.baseAddress! + start, 1, sum + start, 1, vDSP_Length(rows.count * n)) }
+                }
+            }
         }
+        for other in partials.dropFirst() { for i in 0..<n { b[i] += other.b[i] } }
         for l in first..<n { for i in 0..<first { s[l * n + i] = s[i * n + l] } }
         for l in state.lenses.indices {
             for m in 2..<4 {
@@ -250,11 +272,15 @@ struct BundleAdjuster {
             next.poses[i] = Pose(r: r * state.poses[i].r, t: r * state.poses[i].t + SIMD3(b[i * 6 + 3], b[i * 6 + 4], b[i * 6 + 5]))
         }
         next.points = parallel { range in
-            range.map { i -> SIMD3<Double> in
-                let x = state.points[i], used = (starts[i]..<starts[i + 1]).compactMap { o in row(o, x).map { ($0, Int(photos[o]) * 6, first + lensOf[Int(photos[o])] * 4) } }
-                guard used.count >= 2, let (inverse, g) = pointBlock(used.map(\.0)) else { return x }
+            var rows: [Row] = [], places: [Int] = []
+            return range.map { i -> SIMD3<Double> in
+                let x = state.points[i]
+                rows.removeAll(keepingCapacity: true); places.removeAll(keepingCapacity: true)
+                for o in starts[i]..<starts[i + 1] { if let r = row(o, x) { rows.append(r); places.append(Int(photos[o])) } }
+                guard rows.count >= 2, let (inverse, g) = pointBlock(rows) else { return x }
                 var right = -g
-                for (r, at, lens) in used {
+                for (r, photo) in zip(rows, places) {
+                    let at = photo * 6, lens = first + lensOf[photo] * 4
                     let change = LensValues(solution[lens], solution[lens + 1], solution[lens + 2], solution[lens + 3])
                     let w = SIMD3(solution[at], solution[at + 1], solution[at + 2]), v = SIMD3(solution[at + 3], solution[at + 4], solution[at + 5])
                     let dx = simd_dot(r.turn.0, w) + simd_dot(r.shift.0, v) + (r.lens.0 * change).sum()
@@ -268,7 +294,7 @@ struct BundleAdjuster {
     }
 }
 
-/// Solves a x = b for a symmetric positive definite n x n matrix, leaving x in `b`. False if it is not positive definite.
+/// Solves a x = b for a symmetric positive definite n x n matrix, of which it reads the lower half, leaving x in `b`. False if it is not positive definite.
 func solveSymmetric(_ a: inout [Double], _ b: inout [Double], _ n: Int) -> Bool {
     let block = 64
     var panel: [Double] = [], product: [Double] = []
@@ -289,11 +315,15 @@ func solveSymmetric(_ a: inout [Double], _ b: inout [Double], _ n: Int) -> Bool 
             }
             guard rest > 0 else { continue }
             // Below the block: L21 = A21 L11^-T, then A22 -= L21 L21^T.
-            for i in end..<n {
-                for j in start..<end {
-                    var v = a[i * n + j]
-                    for k in start..<j { v -= a[i * n + k] * a[j * n + k] }
-                    a[i * n + j] = v / a[j * n + j]
+            nonisolated(unsafe) let all = a.baseAddress!
+            let bands = max(1, min(rest / 32, 16))
+            DispatchQueue.concurrentPerform(iterations: bands) { band in
+                for i in end + rest * band / bands..<end + rest * (band + 1) / bands {
+                    for j in start..<end {
+                        var v = all[i * n + j]
+                        for k in start..<j { v -= all[i * n + k] * all[j * n + k] }
+                        all[i * n + j] = v / all[j * n + j]
+                    }
                 }
             }
             panel = []

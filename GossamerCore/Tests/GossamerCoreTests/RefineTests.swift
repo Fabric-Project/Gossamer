@@ -24,13 +24,29 @@ import simd
         // A quarter turn is exact, so the same features must come back: (x, y) moves to (h - y, x).
         var pixels = [UInt8](repeating: 255, count: w * h * 4)
         for y in 0..<h { for x in 0..<w { for c in 0..<4 { pixels[(x * h + h - 1 - y) * 4 + c] = photo.rgba[(y * w + x) * 4 + c] } } }
-        let a = Features(photo), b = Features(Photo(width: h, height: w, rgba: pixels))
+        let gpu = try GPU(device: MTLCreateSystemDefaultDevice()!), processor = try ImageProcessor(gpu: gpu)
+        let found = try FeatureFinder(gpu: gpu).find([processor.upload(photo), processor.upload(Photo(width: h, height: w, rgba: pixels))])
+        let (a, b) = (found[0], found[1])
         #expect(a.count > 300)
-        let matches = try FeatureMatcher(gpu: GPU(device: MTLCreateSystemDefaultDevice()!), features: [a, b]).match([(0, 1)])[0]
+        let matches = try FeatureMatcher(gpu: gpu, features: [a, b]).match([(0, 1)])[0]
         try #require(!matches.isEmpty)
         let errors = matches.map { simd_distance(SIMD2(Float(h) - a.positions[$0.a].y, a.positions[$0.a].x), b.positions[$0.b]) }.sorted()
         #expect(matches.count > a.count / 2, "\(matches.count) of \(a.count)")
         #expect(errors[errors.count / 2] < 0.1 && errors[errors.count * 9 / 10] < 0.5, "\(errors[errors.count / 2]) \(errors[errors.count * 9 / 10])")
+    }
+
+    /// Truck's sky has areas of exactly one color, where gradients have no direction. One malformed descriptor there would
+    /// look like the best match of everything.
+    @Test func descriptorsHaveUnitLength() throws {
+        let gpu = try GPU(device: MTLCreateSystemDefaultDevice()!), processor = try ImageProcessor(gpu: gpu)
+        let photos = try ["000002", "000008"].map { try processor.upload(Photo(contentsOf: Self.folder.appending(path: "images/\($0).jpg"))) }
+        for found in try FeatureFinder(gpu: gpu).find(photos) {
+            #expect(found.count > 1000)
+            let lengths = (0..<found.count).map { i -> Float in
+                found.descriptors[i * 128..<(i + 1) * 128].reduce(0) { $0 + Float($1) * Float($1) }.squareRoot() / 512
+            }
+            #expect(lengths.min()! > 0.95 && lengths.max()! < 1.01, "\(lengths.min()!) \(lengths.max()!)")
+        }
     }
 
     @Test func choleskySolves() {

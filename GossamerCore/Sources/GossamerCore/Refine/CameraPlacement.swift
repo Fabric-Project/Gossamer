@@ -38,7 +38,14 @@ enum CameraPlacement {
         var (_, r, t) = best
         for scale in [limit / 2, limit / 4, 1, 1] {
             for _ in 0..<5 {
-                var ata = [Double](repeating: 0, count: 36), atb = [Double](repeating: 0, count: 6)
+                var ata = [Double](repeating: 0, count: 36), atb = [Double](repeating: 0, count: 6), j = atb
+                func add(_ turn: SIMD3<Double>, _ d: SIMD3<Double>, _ value: Double, _ weight: Double) {
+                    for a in 0..<3 { (j[a], j[a + 3]) = (turn[a], d[a]) }
+                    for a in 0..<6 {
+                        atb[a] -= weight * j[a] * value
+                        for b in 0..<6 { ata[a * 6 + b] += weight * j[a] * j[b] }
+                    }
+                }
                 for i in 0..<n {
                     let p = r * world[i] + t
                     guard p.z > 1e-9 else { continue }
@@ -46,13 +53,8 @@ enum CameraPlacement {
                     guard squared < 9 * limit * limit else { continue }
                     let weight = 1 / (1 + squared / (scale * scale))
                     let dx = SIMD3(focal.x, 0, -focal.x * u.x) / p.z, dy = SIMD3(0, focal.y, -focal.y * u.y) / p.z
-                    for (d, value) in [(dx, e.x), (dy, e.y)] {
-                        let turn = simd_cross(p, d), j = [turn.x, turn.y, turn.z, d.x, d.y, d.z]
-                        for a in 0..<6 {
-                            atb[a] -= weight * j[a] * value
-                            for b in 0..<6 { ata[a * 6 + b] += weight * j[a] * j[b] }
-                        }
-                    }
+                    add(simd_cross(p, dx), dx, e.x, weight)
+                    add(simd_cross(p, dy), dy, e.y, weight)
                 }
                 for a in 0..<6 { ata[a * 7] *= 1 + 1e-9 }
                 guard solveSymmetric(&ata, &atb, 6) else { return nil }

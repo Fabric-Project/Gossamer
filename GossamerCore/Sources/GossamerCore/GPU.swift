@@ -58,6 +58,9 @@ final class GPU {
         return new
     }
 
+    /// Gives back all reusable buffers. The GPU must be done with them.
+    func forget() { scratch = [:] }
+
     func upload<T>(_ values: [T], as name: String) throws -> MTLBuffer {
         let length = values.count * MemoryLayout<T>.stride
         let target = try buffer(name, length: length)

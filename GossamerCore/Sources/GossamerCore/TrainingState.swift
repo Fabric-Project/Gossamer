@@ -26,7 +26,6 @@ final class TrainingState {
     var momentsZeroedStep = 0
 
     private let device: MTLDevice
-    private var spares: [Int: MTLBuffer] = [:]
 
     init(device: MTLDevice, geometry: [Float], rest: [Float]?, step: Int) throws {
         self.device = device
@@ -60,11 +59,12 @@ final class TrainingState {
         let positions = survivors.map { i in SIMD3(old[Int(i) * 14], old[Int(i) * 14 + 1], old[Int(i) * 14 + 2]) } + children.map(\.splat.position)
         let order = mortonOrder(positions).map(Int32.init)
 
-        func gather(_ buffer: inout MTLBuffer, _ id: Int, stride: Int, child: @Sendable (UnsafeMutableRawPointer, Child, UnsafeRawPointer) -> Void) throws {
+        // One array after another, each to new memory of just the right size, so that only one is there twice.
+        func gather(_ buffer: inout MTLBuffer, stride: Int, child: @Sendable (UnsafeMutableRawPointer, Child, UnsafeRawPointer) -> Void) throws {
             let length = max(order.count * stride, 4)
-            var target = spares[id]
-            if target == nil || target!.length < length { target = device.makeBuffer(length: length + length / 3, options: .storageModeShared) }
-            guard let target else { throw GossamerError.gpu("cannot allocate \(order.count) splats") }
+            guard let target = autoreleasepool(invoking: { device.makeBuffer(length: length, options: .storageModeShared) }) else {
+                throw GossamerError.gpu("cannot allocate \(order.count) splats")
+            }
             nonisolated(unsafe) let (from, to) = (UnsafeRawPointer(buffer.contents()), target.contents())
             concurrentChunks(order.count) { range in
                 for i in range {
@@ -76,23 +76,22 @@ final class TrainingState {
                     }
                 }
             }
-            spares[id] = buffer
             buffer = target
         }
-        try gather(&model.geometry, 0, stride: 56) { output, child, _ in child.splat.write(to: output.assumingMemoryBound(to: Float.self)) }
-        try gather(&model.rest, 1, stride: SplatModel.restCount * 4) { $0.copyMemory(from: $2 + Int($1.parent) * SplatModel.restCount * 4, byteCount: SplatModel.restCount * 4) }
-        func gatherHistory(_ buffer: inout MTLBuffer, _ id: Int, stride: Int) throws {
-            try gather(&buffer, id, stride: stride) { output, _, _ in memset(output, 0, stride) }
+        try gather(&model.geometry, stride: 56) { output, child, _ in child.splat.write(to: output.assumingMemoryBound(to: Float.self)) }
+        try gather(&model.rest, stride: SplatModel.restCount * 4) { $0.copyMemory(from: $2 + Int($1.parent) * SplatModel.restCount * 4, byteCount: SplatModel.restCount * 4) }
+        func gatherHistory(_ buffer: inout MTLBuffer, stride: Int) throws {
+            try gather(&buffer, stride: stride) { output, _, _ in memset(output, 0, stride) }
         }
-        try gatherHistory(&moments, 2, stride: Self.momentCount * 4)
-        try gatherHistory(&squares, 3, stride: Self.squareCount * 4)
-        try gatherHistory(&restMoments, 4, stride: SplatModel.restCount * 4)
-        try gatherHistory(&restSquares, 5, stride: Self.restSquareCount * 4)
-        try gather(&statistics, 6, stride: MemoryLayout<DensityStatistics>.stride) { output, _, _ in
+        try gatherHistory(&moments, stride: Self.momentCount * 4)
+        try gatherHistory(&squares, stride: Self.squareCount * 4)
+        try gatherHistory(&restMoments, stride: SplatModel.restCount * 4)
+        try gatherHistory(&restSquares, stride: Self.restSquareCount * 4)
+        try gather(&statistics, stride: MemoryLayout<DensityStatistics>.stride) { output, _, _ in
             output.storeBytes(of: DensityStatistics(momentStart: Int32(step)), as: DensityStatistics.self)
         }
-        try gatherHistory(&detail, 7, stride: MemoryLayout<DetailStatistics>.stride)
-        try gatherHistory(&probes, 8, stride: MemoryLayout<DetailProbe>.stride * Detail.cellCount)
+        try gatherHistory(&detail, stride: MemoryLayout<DetailStatistics>.stride)
+        try gatherHistory(&probes, stride: MemoryLayout<DetailProbe>.stride * Detail.cellCount)
         model.count = order.count
     }
 

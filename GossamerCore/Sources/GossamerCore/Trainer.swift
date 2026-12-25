@@ -90,7 +90,7 @@ public final class Trainer {
         defer { gpu.isDeferred = false }
         let start = Date()
         for i in 1..<schedule.iterations {
-            try step(i)
+            try autoreleasepool { try step(i) } // Or replaced buffers stay until training ends
             try progress(TrainingProgress(iteration: i, iterations: schedule.iterations, splatCount: splatCount, seconds: Date().timeIntervalSince(start)))
         }
         try gpu.commit(wait: true)

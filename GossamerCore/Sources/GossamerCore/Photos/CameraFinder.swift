@@ -75,7 +75,9 @@ public final class CameraFinder {
         public init() {}
     }
 
-    private let vggt: VGGT
+    private let load: () throws -> VGGT
+    /// Only while it is needed, for it takes gigabytes.
+    private var vggt: VGGT?
     private let refiner: CameraRefiner
     private let settings: Settings
     /// Seconds per part of the last call, and what was found along the way.
@@ -85,7 +87,8 @@ public final class CameraFinder {
 
     /// Starts reading the model in the background.
     public init(device: MTLDevice, model: URL, settings: Settings = Settings(), width: Int = 336) throws {
-        vggt = try VGGT(device: device, weights: model, width: width)
+        load = { try VGGT(device: device, weights: model, width: width) }
+        vggt = try load()
         refiner = try CameraRefiner(device: device)
         self.settings = settings
     }
@@ -103,7 +106,9 @@ public final class CameraFinder {
         // The network sees all photos in the most common shape. Others lose their outer parts.
         let shapes = Dictionary(grouping: infos) { SIMD2($0.width, $0.height) }
         let common = shapes.max { ($0.value.count, $0.key.x) < ($1.value.count, $1.key.x) }!.key
-        let input = vggt.inputSize(width: common.x, height: common.y), shape = min(Double(common.y) / Double(common.x), 1)
+        var network = Optional(try vggt ?? load())
+        vggt = nil
+        let input = network!.inputSize(width: common.x, height: common.y), shape = min(Double(common.y) / Double(common.x), 1)
         let crops = infos.map { VGGT.crop(width: $0.width, height: $0.height, to: input, shape: shape) }
         var images: [PixelImage] = []
         try photos.process(all, { (.crop(origin: crops[$0].origin, size: crops[$0].size), input.width, input.height) }) { batch in
@@ -112,8 +117,10 @@ public final class CameraFinder {
         }
         lap("read photos")
         let core = min(settings.core, n), chosen = (0..<core).map { $0 * n / core }
-        let (predictions, embeddings) = try vggt.predict(images, chosen: chosen) { try guessing(0.1 + 0.9 * $0) }
-        timings += vggt.timings
+        let (predictions, embeddings) = try network!.predict(images, chosen: chosen) { try guessing(0.1 + 0.9 * $0) }
+        timings += network!.timings
+        network = nil
+        images = []
         clock = Date()
 
         // From the network's image to the whole photo, then to the size where details are matched.

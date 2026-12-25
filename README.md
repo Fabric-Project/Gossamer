@@ -105,7 +105,7 @@ Gossamer builds on the work of these researchers.
 - **[COLMAP](https://doi.org/10.1109/CVPR.2016.445)**: Structure-from-Motion Revisited (Schönberger and Frahm, 2016): the reference
   cameras.
 
-Ideas we may try next are in [RESEARCH.md](RESEARCH.md).
+Ideas we may try next are in [docs/RESEARCH.md](docs/RESEARCH.md).
 
 ## License
 

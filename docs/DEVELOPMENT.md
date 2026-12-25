@@ -5,9 +5,11 @@ repository's root. Those with benchmark scenes expect them in `../Data`.
 
 ## Layout
 
-- `GossamerCore/`: Swift package with the trainer, VGGT-μ, camera refinement, `gossamer`, `gossamer-train`, tests and benchmark
+- `GossamerCore/`: Swift package with the trainer, VGGT-μ, camera refinement, `gossamer`, `gossamer-train`, `gossamer-bench`
+  and tests
 - `Gossamer/`, `Gossamer.xcodeproj`: Gossamer.app
 - `Model/`: VGGT-μ's weights, in Git LFS
+- `docs/`: this file, and [Research](RESEARCH.md): what we tried, and what to try next
 
 ## Build the app
 
@@ -87,8 +89,8 @@ cd GossamerCore && swift run -c release gossamer-train ../../Data/tandt_db/tandt
    matched on the GPU. An exact solve of the first 100 cameras then places the other photos, strongest matches first.
    The details are spread over the whole photo, or a busy texture would take them all.
 4. A last solve finds the cameras, points, each lens's focal lengths and distortion, and where each photo is centered, because phones
-   shift their crop (bundle adjustment). Photos that are
-   not firmly tied to the largest set are taken back, and placed again from what is left.
+   shift their crop (bundle adjustment). Photos that are not firmly tied to the largest set are taken back, and placed again from
+   what is left.
 5. The photos are straightened where a lens bends by more than half a pixel, and training starts.
 
 VGGT-μ sees photos 256 pixels long, and its cameras are 0.5 to 1.3° off (median). The solve corrects them.
@@ -101,7 +103,7 @@ Of a movie, Gossamer takes frames evenly spaced along the camera's way rather th
 photos, movies are ignored, because every Live Photo comes with one.
 
 **Known issue:** photos can settle into slightly bent camera paths that still fit well. Of eight versions of one test movie, one, at
-8 Mbit/s, still ends up with cameras 17% of the scene's radius off.
+8 Mbit/s, still ends up with cameras 17% of the scene's radius off. That was measured before photo centers were solved for.
 
 ## Settings
 
@@ -117,7 +119,8 @@ photos, and only compares splats of the same photos.
 ## The model
 
 The app contains VGGT-μ's weights as 16-bit floats (241 MB), read with Metal IO. They are in `Model/`, in Git LFS; the encoder's
-are under Meta's DINOv3 License. If the build says that they are not downloaded, with [Git LFS](https://git-lfs.com) installed:
+are under Meta's [DINOv3 License](../Model/DINOv3-LICENSE.md), the rest under MIT. If the build says that they are not
+downloaded, with [Git LFS](https://git-lfs.com) installed:
 
 ```bash
 git lfs install && git lfs pull

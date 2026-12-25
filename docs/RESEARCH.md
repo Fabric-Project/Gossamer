@@ -1,43 +1,34 @@
 # Research docket
 
-Papers and code to look at later. Nothing here is planned work yet. Numbers are the authors' own, on NVIDIA GPUs, unless it
-says that we measured them.
+Papers and code to look at later, and what came of those we tried. Numbers are the authors' own, on NVIDIA GPUs, unless it says that
+we measured them. How Gossamer works today is in [Development](DEVELOPMENT.md). Last checked on 2026-12-25, after 0.1.
 
 ## Goal
 
-1. **Integrate VGGT-μ.** Done and merged.
+1. **VGGT-μ for the cameras.** Done, [in 0.1](#vggt-μ).
 2. **SprintGS in the trainer.** Tried, nothing kept, see [below](#sprintgs-and-the-longest-list). Timing it led to a bigger gain of our own.
-3. **LoMa or ZIPP in place of SIFT.** Matching and features take 7 to 49 s. Compare time, photos kept and held-out PSNR.
+3. **LoMa or ZIPP in place of SIFT.** Next. Finding and matching details takes 13 to 49 s. Compare time, photos kept and held-out PSNR.
+   LoMa first: ZIPP needs depth, which VGGT-μ does not predict, and its weights are noncommercial.
 4. **Anything else below** that could still add speed or quality. Say which rows to drop, and why.
 
 ## Finding cameras
 
 | | What it does | What it could do for Gossamer | Catch | Status |
 |---|---|---|---|---|
-| [VGGT-μ](https://github.com/davnords/VGGT-Mu) ([paper](https://arxiv.org/abs/2611.36151), code MIT, its DINOv3 encoder under Meta's DINOv3 License) | Predicts only cameras, for hundreds of photos in one pass, from images 256 pixels wide. 120M parameters instead of VGGT-1B's 1,257M. Also says how sure it is of each pair. | Replace VGGT-1B and the step that places photos one after another, which is where the CRT photos got lost and camera paths can bend. 500 photos: 1.4 s and 5.3 GB, against 130 s and 48.5 GB for VGGT-1B. Smaller app. | Rougher than VGGT-1B at 3° on one of three benchmarks, better on the other two. No depth. Still needs matching and bundle adjustment after it. The speed is on a GH200. | Weights in `Data/vggt-mu` (484 MB, 242 at 16 bits), ported on branch `vggt-mu`, see below |
-| [Keystone](https://arxiv.org/abs/2611.39121) | Rough cameras from any network, then rounds of matching, triangulation and bundle adjustment. Finds that good refinement matters more than good starting cameras. | Close to what we do, so it supports the plan above. VGGT-μ's own version uses LoMa and gets a pose AUC at 1° of about 83 on ETH3D in 5 s per scene. It only links matches that agree with the cameras in 3D, and tightens the limit from 16 to 4 pixels. | Nothing to port, only choices to compare with ours. | Abstract read |
-| [LoMa](https://github.com/davnords/LoMa) ([paper](https://arxiv.org/abs/2604.04931), code MIT and Apache-2.0) | Learned details and matcher, trained on far more data than LightGlue. | Replace SIFT where photos overlap little or a texture repeats: +18.6 points over ALIKED+LightGlue on the authors' hard pairs. Weights trained only on commercially licensed data exist. | A network per pair of photos, and we compare thousands of pairs. Its speed on a Mac is unknown. | README and parts of the paper read |
+| [VGGT-μ](https://github.com/davnords/VGGT-Mu) ([paper](https://arxiv.org/abs/2611.36151), code MIT, its DINOv3 encoder under Meta's DINOv3 License) | Predicts only cameras, for hundreds of photos in one pass, from images 256 pixels wide. 120M parameters instead of VGGT-1B's 1,257M. Also says how sure it is of each pair. | Finds the rough cameras. It replaced VGGT-1B. | No depth. It was trained to imitate VGGT-Ω, whose license bars commercial use of its outputs, so ask before selling anything with it. | **In 0.1**, see [below](#vggt-μ) |
+| [Keystone](https://arxiv.org/abs/2611.39121) | Rough cameras from any network, then rounds of matching, triangulation and bundle adjustment. Finds that good refinement matters more than good starting cameras. | Close to what we do. VGGT-μ's own version uses LoMa and gets a pose AUC at 1° of about 83 on ETH3D in 5 s per scene. It only links matches that agree with the cameras in 3D, and tightens the limit from 16 to 4 pixels. | Nothing to port, only choices to compare with ours. | Abstract read |
+| [LoMa](https://github.com/davnords/LoMa) ([paper](https://arxiv.org/abs/2604.04931), code MIT and Apache-2.0) | Learned details and matcher, trained on far more data than LightGlue. | Replace SIFT where photos overlap little or a texture repeats: +18.6 points over ALIKED+LightGlue on the authors' hard pairs. [Weights trained only on commercially licensed data](https://github.com/davnords/storage/releases/tag/loma) exist. | A network per pair of photos, and we compare thousands of pairs. Its speed on a Mac is unknown. | **Next to try.** README and parts of the paper read |
 | [UltraMatch](https://arxiv.org/abs/2609.36980) | Matches without details to find first, and without comparing everything with everything. | 1.67 times as fast as SuperPoint+LightGlue in 0.44 GB, if LoMa is too slow. | Accuracy is "competitive", not better. License not checked. | Abstract read |
 | [GLUEMAP](https://github.com/colmap/gluemap) ([paper](https://arxiv.org/abs/2605.26103), CVPR 2026) | Many small network reconstructions, averaged into one, then bundle adjustment with SIFT and the network's own tracks. | Its extra tracks hold photos that SIFT can't. | Several stages, some of which VGGT-μ makes unnecessary. | Abstract read |
-| [MVDG](https://arxiv.org/abs/2610.01098) | Tells look-alike sides of a thing apart from VGGT's features, for all photos at once. | Truck's two sides looked alike to us too. | Needs VGGT-1B, and only matters if VGGT-μ still confuses them. | Abstract read |
-| [GPA-VGGT](https://arxiv.org/abs/2610.37000) | Makes VGGT-1B faster without retraining, and keeps 99% of its accuracy at 3°. | Plan B if VGGT-μ disappoints. | Saves most with hundreds of photos. We run 40. | Abstract read |
-| [ZIPP](https://github.com/xth430/zipp) ([paper](https://arxiv.org/abs/2612.33552), code MIT) | Refines a network's cameras to pixel precision. A small CNN runs once per photo, sampled points are aligned around where they should appear, then bundle adjustment. Also starts from VGGT-1B, which we use. | Replace finding and matching details. ETH3D, pose AUC at 1°: 23.3 to 87.1 from VGGT-Ω. | Needs a rough camera for every photo. We run VGGT on 40 and place the rest by matching. Weights' license not checked. | README read |
-| [DMap](https://github.com/cvg/dmap) ([paper](https://arxiv.org/abs/2612.35478), code Apache-2.0, weights noncommercial) | Matches every pixel to 8 to 16 other photos, then solves for cameras and depth together. | Better cameras where there is little texture, and dense points to start training from. | Its matchers are trained on VGGT-Ω, Pi4 or LoopMap, not VGGT-1B. Several networks to port. | README and paper summary read |
-| [VGGT-Ω](https://github.com/facebookresearch/vggt-omega) | Successor of VGGT-1B. | Better starting cameras. Both of the above work with it. | Weights need an access request. | Known |
+| [MVDG](https://arxiv.org/abs/2610.01098) | Tells look-alike sides of a thing apart from VGGT's features, for all photos at once. | Truck's two sides looked alike to us too. | Needs features of VGGT-1B, which we no longer have. Our own checks now place all of Truck. | Abstract read |
+| [ZIPP](https://github.com/xth430/zipp) ([paper](https://arxiv.org/abs/2612.33552), code MIT, weights CC BY-NC 4.0) | Refines a network's cameras to pixel precision. A small CNN runs once per photo, sampled points are aligned around where they should appear, then bundle adjustment. | Replace finding and matching details. ETH3D, pose AUC at 1°: 23.3 to 87.1 from VGGT-Ω. | Starts from a camera and depth for every photo, or from a COLMAP model with points. VGGT-μ gives only cameras. Noncommercial weights, though training takes the authors 74 minutes on one GPU. | README and file formats read |
+| [DMap](https://github.com/cvg/dmap) ([paper](https://arxiv.org/abs/2612.35478), code Apache-2.0, weights noncommercial) | Matches every pixel to 8 to 16 other photos, then solves for cameras and depth together. | Better cameras where there is little texture, and dense points to start training from. | Its matchers are trained on VGGT-Ω, Pi4 or LoopMap, not VGGT-μ. Several networks to port. | README and paper summary read |
+| [VGGT-Ω](https://github.com/facebookresearch/vggt-omega) (noncommercial research license) | Successor of VGGT-1B, with depth. | What ZIPP and DMap start from. | VGGT-μ's authors report better cameras than its, for far less work. Its license rules out commercial use, and its weights need an access request. | License read |
 
-### Porting VGGT-μ
+### VGGT-μ
 
-- **As it is:** transformer block, exact GELU, normalization, weights as graph inputs, attention between photos in slices, photo
-  preparation, and the 9 numbers that describe a camera.
-- **To change:** patches of 16 pixels, layer sizes, position rotation (centered and scaled by the longer side, also in the
-  encoder, which has no position table), keys without bias, and 16 register tokens.
-- **New:** gates that depend on the loop step (12 rounds through the same two blocks), a head for every pair of photos, and
-  averaging those pairs into cameras on the CPU. The part for known cameras adds zero without any, so it can wait.
-- **Converting:** the weights are a PyTorch file and need turning into safetensors once.
-- **Work, by counting operations:** 67 photos 7 trillion against 71 for VGGT-1B as we run it, 251 photos 65 against 123. All
-  photos get a camera instead of 40, but attention grows with the square, so far beyond 300 photos it stops being cheaper.
-
-**Result** (2026-12-25, branch `vggt-mu`, every 8th photo held out):
+Measured on 2026-12-25, when it replaced VGGT-1B, with every 8th photo held out. For today's numbers, see
+[Benchmarks](DEVELOPMENT.md#benchmarks).
 
 | | Finding cameras, VGGT-1B | With VGGT-μ | PSNR before | PSNR with VGGT-μ |
 |---|---|---|---|---|
@@ -48,6 +39,22 @@ says that we measured them.
 - It guesses at most 100 cameras. All 292 of Bonsai took 28 s longer and gave the same result. PSNR was measured with all of them.
 - The first two blocks of its encoder need 32-bit attention; scores reach 5 million there.
 - Its confidence per pair must not decide which photos are matched: on Stump that lost 109 of 125. Its encoder's descriptions do well.
+
+### The center of each photo
+
+Our own finding, on 2026-12-25. Gossamer assumed that every photo is centered on the lens, as COLMAP does by default. iPhones shift
+their crop from photo to photo, and close up, where they use the ultra-wide lens, by up to 10% of the width. Photos from it were
+placed 1.35 pixels off. Now the last solve finds each photo's center, held near the average for its lens.
+
+| Held-out PSNR | Centers assumed | Centers found |
+|---|---|---|
+| 139 photos of a CRT, from two lenses | 22.1 dB, 129 placed | 24.3 dB, 136 placed |
+| Truck | 25.36 dB | 25.81 dB |
+| Stump | 27.69 dB | 27.82 dB |
+
+- Finding each photo's zoom as well brought nothing on the CRT, and neither did forcing pixels to be square.
+- Holding the centers more tightly cost quality on the CRT: 24.3 dB at 1% of the photo's longer side, 23.1 at 0.4%, 22.1 at 0.2%.
+- **Still open:** the CRT's 54 close-ups alone place only 34.
 
 ## Training
 
@@ -86,7 +93,7 @@ memory would not have helped, since the pixels being blended already stay in reg
 | | What it does | What it could do for Gossamer | Catch | Status |
 |---|---|---|---|---|
 | [InstantHDR](https://arxiv.org/abs/2603.11298) | Learns how each exposure maps to light. | Better than our one gain per color where exposures differ a lot. | A network trained on rendered scenes. | Abstract read |
-| [LightFuse](https://arxiv.org/abs/2608.29269) | Joins scans taken under different light. | Mixing two shoots of one thing, which costs us quality now. | Splits material from light with ray tracing: a research project of its own. | Abstract read |
+| [LightFuse](https://arxiv.org/abs/2608.29269) | Joins scans taken under different light. | Mixing two shoots of one thing. Less pressing now: much of what we lost there came from the [centers](#the-center-of-each-photo), not the light. | Splits material from light with ray tracing: a research project of its own. | Abstract read |
 | [CoherentGS](https://arxiv.org/abs/2512.10369) | Repairs few and blurry photos with generative networks. | Shaky movies. | Invents detail, and needs two large networks. | Abstract read |
 | [S2D](https://arxiv.org/abs/2603.10893) | One-step diffusion that cleans up renders from few photos. | Sets of 20 to 30 photos. | Invents detail. | Abstract read |
 

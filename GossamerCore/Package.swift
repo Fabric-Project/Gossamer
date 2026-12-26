@@ -11,6 +11,7 @@ let package = Package(
         .executableTarget(name: "gossamer-bench", dependencies: ["GossamerCore"]),
         .executableTarget(name: "gossamer-train", dependencies: ["GossamerCore"]),
         .executableTarget(name: "gossamer", dependencies: ["GossamerCore"]),
+        .executableTarget(name: "gossamer-clip", dependencies: ["GossamerCore"]),
         .testTarget(name: "GossamerCoreTests", dependencies: ["GossamerCore"]),
     ]
 )

@@ -4,7 +4,10 @@ struct StepUniforms {
     float beta1, beta2, epsilon;
     float correction1, correction2; // 1 / (1 - beta1^step) and 1 / sqrt(1 - beta2^step)
     float positionRate, scaleRate, rotationRate, opacityRate, dcRate, restRate;
+    float velocityRate, timeRate, durationRate;
+    float shortestLogDuration, longestLogDuration;
     float scalePenalty, entropyPenalty;
+    float fade;
     uint views, collectsStatistics;
 };
 
@@ -38,18 +41,24 @@ kernel void adamStep(constant StepUniforms& s [[buffer(0)]], constant Uniforms* 
                      device Rest* restMoments [[buffer(6)]], device RestSquare* restSquares [[buffer(7)]],
                      device DensityStatistics* statistics [[buffer(8)]], device const Projected* projected [[buffer(9)]],
                      device const Sums* sums [[buffer(10)]], device const uint* visibleCounts [[buffer(11)]],
+                     device Motion* motion [[buffer(12)]], device Motion* motionMoments [[buffer(13)]],
+                     device Motion* motionSquares [[buffer(14)]],
                      uint i [[thread_position_in_grid]]) {
     const uint n = views[0].splatCount, coefficients = restCount(views[0].degree);
     Splat splat = splats[i];
+    const Motion path = motion[i];
     SplatGradient total = {};
+    MotionGradient totalMotion = {};
     float3 restGradient[kRestCoefficients];
     for (uint c = 0; c < coefficients; ++c) restGradient[c] = 0;
     float share = 0; // Sum over the views that see this splat of 1 / (splats seen)
     bool hasGradient = false;
+    uint seen = 0;
     for (uint k = 0; k < s.views; ++k) {
         Projected flat = projected[k * n + i];
         if (flat.opacity == 0) continue;
         share += 1.0f / visibleCounts[k];
+        ++seen;
         Sums sum = sums[k * n + i];
         if (s.collectsStatistics) {
             float2 half_ = float2(views[k].size) / 2;
@@ -60,7 +69,12 @@ kernel void adamStep(constant StepUniforms& s [[buffer(0)]], constant Uniforms* 
         statistics[i].everVisible = 1;
         if (sum.e == 0 && all(float2(sum.ed) == 0) && all(float3(sum.edd) == 0) && all(float3(sum.color) == 0)) continue;
         hasGradient = true;
-        SplatGradient g = splatGradient(views[k], splat, rest[i], flat, sum);
+        Moved moved = moveSplat(views[k], splat, path);
+        SplatGradient g = splatGradient(views[k], moved.splat, rest[i], flat, sum);
+        MotionGradient d = motionGradient(g, splat, path, moved);
+        totalMotion.velocity += d.velocity;
+        totalMotion.time += d.time;
+        totalMotion.logDuration += d.logDuration;
         total.position += g.position;
         total.logScale += g.logScale;
         total.rotation += g.rotation;
@@ -82,8 +96,25 @@ kernel void adamStep(constant StepUniforms& s [[buffer(0)]], constant Uniforms* 
         moments[i].opacity = m;
         squares[i].opacity = v;
     }
+    if (s.fade < 1) { // Also where splats in front hide this one, so only splats that the photos keep asking for stay
+        float p = pow(s.fade, float(seen)) / (1 + exp(-splats[i].opacityLogit));
+        splats[i].opacityLogit = log(max(p, 1e-6f) / (1 - p));
+    }
     if (!hasGradient) return;
 
+    if (path.logDuration <= kStill) {
+        Motion m = motionMoments[i], v = motionSquares[i];
+        float3 m3 = m.velocity, v3 = v.velocity, g = totalMotion.velocity;
+        motion[i].velocity = float3(path.velocity) - s.velocityRate * change(s, g, m3, v3, g * g);
+        motion[i].time = path.time - s.timeRate * change(s, totalMotion.time, m.time, v.time, totalMotion.time * totalMotion.time);
+        float d = totalMotion.logDuration;
+        motion[i].logDuration = clamp(path.logDuration - s.durationRate * change(s, d, m.logDuration, v.logDuration, d * d),
+                                      s.shortestLogDuration, s.longestLogDuration);
+        m.velocity = m3;
+        v.velocity = v3;
+        motionMoments[i] = m;
+        motionSquares[i] = v;
+    }
     {
         float3 m = moments[i].position, v = squares[i].position, g = total.position;
         splats[i].position = float3(splat.position) - s.positionRate * change(s, g, m, v, g * g);

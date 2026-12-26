@@ -120,9 +120,9 @@ kernel void projectSplats(constant Uniforms& u [[buffer(0)]], device const Splat
                           device Projected* projected [[buffer(2)]], device uint* tileCounts [[buffer(3)]],
                           device uint* depthKeys [[buffer(4)]], device uint* order [[buffer(5)]],
                           device const Rest* rest [[buffer(6)]], device atomic_uint& visible [[buffer(7)]],
-                          uint i [[thread_position_in_grid]]) {
+                          device const Motion* motion [[buffer(8)]], uint i [[thread_position_in_grid]]) {
     order[i] = i;
-    bool isVisible = projectSplat(u, splats[i], rest[i], projected[i], tileCounts[i], depthKeys[i]);
+    bool isVisible = projectSplat(u, moveSplat(u, splats[i], motion[i]).splat, rest[i], projected[i], tileCounts[i], depthKeys[i]);
     uint count = simd_sum(uint(isVisible));
     if (simd_is_first()) atomic_fetch_add_explicit(&visible, count, memory_order_relaxed);
 }
@@ -354,17 +354,22 @@ kernel void backwardTiles(constant Uniforms& u [[buffer(0)]], device const Proje
 
 // MARK: Splat gradients
 
-/// Writes the full gradient: 14 geometry floats, then the 45 harmonics coefficients. Training goes straight from
+/// Writes the full gradient: 14 geometry floats, the 45 harmonics coefficients, then 5 motion floats. Training goes straight from
 /// `Sums` to the parameter update instead; this is for checking the math.
 kernel void writeGradients(constant Uniforms& u [[buffer(0)]], device const Splat* splats [[buffer(1)]],
                            device const Rest* rest [[buffer(2)]], device const Projected* projected [[buffer(3)]],
-                           device const Sums* sums [[buffer(4)]], device float* gradients [[buffer(5)]],
+                           device const Sums* sums [[buffer(4)]], device float* gradients [[buffer(5)]], device const Motion* motion [[buffer(6)]],
                            uint i [[thread_position_in_grid]]) {
-    const uint stride = kSplatFloats + 3 * kRestCoefficients;
+    const uint stride = kSplatFloats + 3 * kRestCoefficients + kMotionFloats;
     device float* out = gradients + i * stride;
     for (uint k = 0; k < stride; ++k) out[k] = 0;
     if (projected[i].opacity == 0) return;
-    SplatGradient g = splatGradient(u, splats[i], rest[i], projected[i], sums[i]);
+    Moved moved = moveSplat(u, splats[i], motion[i]);
+    SplatGradient g = splatGradient(u, moved.splat, rest[i], projected[i], sums[i]);
+    MotionGradient d = motionGradient(g, splats[i], motion[i], moved);
+    for (uint k = 0; k < 3; ++k) out[59 + k] = d.velocity[k];
+    out[62] = d.time;
+    out[63] = d.logDuration;
     float basis[kRestCoefficients];
     shBasis(g.direction, basis);
     for (uint k = 0; k < 3; ++k) {

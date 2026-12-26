@@ -81,9 +81,10 @@ import Testing
         let splats = Self.scene(), rest = Self.rest(count: splats.count)
         let target = Self.reference.render(Self.doubles(Self.scene(seed: 99)))
         let expected = Self.reference.numericalGradient(Self.doubles(splats, rest: rest), target: target)
-        let actual = try rasterizer.gradients(splats, rest: rest, camera: Self.camera, settings: Self.exact) { image in
+        let all = try rasterizer.gradients(splats, rest: rest, camera: Self.camera, settings: Self.exact) { image in
             zip(image, target).map { SIMD4($0.x - Float($1.x), $0.y - Float($1.y), $0.z - Float($1.z), 0) }
         }
+        let actual = withoutMotion(all)
         try #require(actual.count == expected.count)
         let groups = ["position": 0..<3, "logScale": 3..<6, "rotation": 6..<10, "opacity": 10..<11, "dc": 11..<14,
                       "degree 1": 14..<23, "degree 2": 23..<38, "degree 3": 38..<59]

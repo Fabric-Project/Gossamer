@@ -5,7 +5,7 @@ repository's root. Those with benchmark scenes expect them in `../Data`.
 
 ## Layout
 
-- `GossamerCore/`: Swift package with the trainer, VGGT-μ, camera refinement, `gossamer`, `gossamer-train`, `gossamer-bench`
+- `GossamerCore/`: Swift package with the trainer, VGGT-μ, camera refinement, `gossamer`, `gossamer-train`, `gossamer-bench`, `gossamer-clip`
   and tests
 - `Gossamer/`, `Gossamer.xcodeproj`: Gossamer.app
 - `Model/`: VGGT-μ's weights, in Git LFS

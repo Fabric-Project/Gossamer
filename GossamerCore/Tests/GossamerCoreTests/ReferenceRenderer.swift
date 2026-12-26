@@ -132,3 +132,8 @@ struct SeededGenerator: RandomNumberGenerator {
         return z ^ (z >> 31)
     }
 }
+
+/// Leaves out the 5 motion values at the end of each splat's gradient.
+func withoutMotion(_ gradients: [Float]) -> [Float] {
+    gradients.enumerated().filter { $0.offset % 64 < 59 }.map(\.element)
+}

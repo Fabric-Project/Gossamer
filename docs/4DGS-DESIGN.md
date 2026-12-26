@@ -34,7 +34,8 @@ One movie still makes a still splat, as today. Several movies make a 4D splat on
 
 Scores are for the arc of 4 (cameras 37, 17, 05, 02) of apt-dance-01, 2 s, between its cameras, over 3 runs: performers / full frame.
 
-1. **Moving splats and `.trigsbin`.** Trained from the prototype's cameras and points: within 0.3 dB of its 24.0 / 19.5. Truck, Stump and
+1. **Moving splats and `.trigsbin`. Done:** 23.9 / 19.5 over 5 runs, the prototype 24.0 / 19.6. Still photos: Truck 25.43 dB in 19–20 s, Stump 27.11 in
+   23 s, Bonsai 30.66 in 20 s, all as before. `gossamer-clip` trains on the prototype's clip until step 3. The goal was: trained from the prototype's cameras and points: within 0.3 dB of its 24.0 / 19.5. Truck, Stump and
    Bonsai score and take as long as before.
 2. **Cameras from movies.** At most 2.5 px off for the worst pair, with lens and sync found by Gossamer itself.
 3. **Starting points.** All together at least 23.7 / 19.2, from 4 movie files and nothing else.

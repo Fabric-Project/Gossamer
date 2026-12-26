@@ -8,6 +8,11 @@ public struct TrainingOptions: Sendable {
     /// See `RenderSettings.coverage`.
     public var coverage: Float = 0.7
     public var seed: UInt64 = 0
+    /// Trains this many times as long as InstantGS.
+    public var stretch = 1
+    /// Multiplies a splat's opacity each time a view sees it, so that only splats the photos keep asking for stay. Helps where cameras
+    /// are few; 4C4D uses about 0.997.
+    public var fade: Float = 1
     public init() {}
 
     public var renderSettings: RenderSettings {
@@ -43,7 +48,7 @@ public final class Trainer {
     private let loss: Loss
     private let optimizer: Optimizer
     private let detail: Detail
-    private let schedule = Schedule()
+    private let schedule: Schedule
     private let radius: Float
     /// Every photo at 1/1, 1/2 and 1/4 size.
     private let targets: [[Target]]
@@ -59,8 +64,13 @@ public final class Trainer {
         try self.init(gpu: gpu, photos: loaded, points: scene.points, options: options)
     }
 
-    init(gpu: GPU, photos: [TrainingPhoto], points: [ColmapScene.Point], options: TrainingOptions) throws {
+    convenience init(gpu: GPU, photos: [TrainingPhoto], points: [ColmapScene.Point], options: TrainingOptions) throws {
+        try self.init(gpu: gpu, photos: photos, splats: initialSplats(points), motion: nil, options: options)
+    }
+
+    init(gpu: GPU, photos: [TrainingPhoto], splats: [Splat], motion: [Motion]?, options: TrainingOptions) throws {
         self.options = options
+        schedule = Schedule(stretch: options.stretch)
         self.gpu = gpu
         processor = try ImageProcessor(gpu: gpu)
         rasterizer = try Rasterizer(gpu: gpu)
@@ -73,7 +83,7 @@ public final class Trainer {
         targets = photos.indices.map { i in
             levels.map { Target(camera: photos[i].camera.resized(width: $0[i].width, height: $0[i].height), pixels: $0[i].pixels) }
         }
-        state = try TrainingState(device: gpu.device, geometry: initialSplats(points).flatMap(\.floats), rest: nil, step: 0)
+        state = try TrainingState(device: gpu.device, geometry: splats.flatMap(\.floats), rest: nil, motion: motion, step: 0)
     }
 
     public var splatCount: Int { state.model.count }
@@ -118,8 +128,10 @@ public final class Trainer {
                                             seed: UInt32.random(in: 0...UInt32.max, using: &random))
             }
         }
+        var penalties = schedule.penalties(i)
+        if i > 50 * options.stretch { penalties.fade = options.fade }
         try optimizer.encodeStep(state, passes: passes, rasterizer: rasterizer, step: i, rates: schedule.rates(i, radius: radius),
-                                 penalties: schedule.penalties(i), collectsStatistics: collects)
+                                 penalties: penalties, collectsStatistics: collects)
         if let averages { try optimizer.encodeAverages(state.model, into: averages, decay: schedule.averagingDecay) }
         try gpu.commit(wait: false)
 

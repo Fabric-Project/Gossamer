@@ -152,10 +152,11 @@ kernel void updateDetail(constant Uniforms& u [[buffer(0)]], constant Statistics
                          device const Splat* splats [[buffer(2)]], device const Projected* projected [[buffer(3)]],
                          device const Sums* sums [[buffer(4)]], device const float* map [[buffer(5)]],
                          device const float4* imageGradient [[buffer(6)]], device DetailStatistics* statistics [[buffer(7)]],
-                         device DetailProbes* probes [[buffer(8)]], uint i [[thread_position_in_grid]]) {
+                         device DetailProbes* probes [[buffer(8)]], device const Motion* motion [[buffer(9)]], uint i [[thread_position_in_grid]]) {
     const float kHigh = 0.75f, kLow = 0.1f;
     Projected flat = projected[s.offset + i];
     Splat splat = splats[i];
+    splat.position = moveSplat(u, splat, motion[i]).splat.position;
     if (flat.opacity == 0 || !(1 / (1 + exp(-splat.opacityLogit)) > 0.4f)) return;
     Sums sum = sums[s.offset + i];
     float2 gradient = conicMatrix(flat) * float2(sum.ed) * float2(u.size) / 2;

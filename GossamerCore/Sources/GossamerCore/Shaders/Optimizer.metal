@@ -7,8 +7,8 @@ struct StepUniforms {
     float velocityRate, timeRate, durationRate;
     float shortestLogDuration, longestLogDuration;
     float scalePenalty, entropyPenalty;
-    float fade;
-    uint views, collectsStatistics;
+    float fade, longestLogScale;
+    uint views, collectsStatistics; // Only of the views that show colors, which come first
 };
 
 /// First moments follow the layout of the parameters. Second moments share one value per color.
@@ -57,10 +57,13 @@ kernel void adamStep(constant StepUniforms& s [[buffer(0)]], constant Uniforms* 
     for (uint k = 0; k < s.views; ++k) {
         Projected flat = projected[k * n + i];
         if (flat.opacity == 0) continue;
-        share += 1.0f / visibleCounts[k];
-        ++seen;
+        const bool isColor = views[k].nearness == 0;
+        if (isColor) {
+            share += 1.0f / visibleCounts[k];
+            ++seen;
+        }
         Sums sum = sums[k * n + i];
-        if (s.collectsStatistics) {
+        if (s.collectsStatistics && isColor) {
             float2 half_ = float2(views[k].size) / 2;
             statistics[i].gradientSum += length(conicMatrix(flat) * float2(sum.ed) * half_);
             statistics[i].absoluteGradientSum += length(float2(sum.absolute) * half_);
@@ -84,7 +87,7 @@ kernel void adamStep(constant StepUniforms& s [[buffer(0)]], constant Uniforms* 
         shBasis(g.direction, basis);
         for (uint c = 0; c < coefficients; ++c) restGradient[c] += basis[c] * g.color;
     }
-    if (share == 0) return;
+    if (share == 0 && !hasGradient) return;
 
     if (hasGradient || s.entropyPenalty > 0) {
         float m = moments[i].opacity, v = squares[i].opacity;
@@ -125,7 +128,7 @@ kernel void adamStep(constant StepUniforms& s [[buffer(0)]], constant Uniforms* 
         float3 m = moments[i].logScale, v = squares[i].logScale, g = total.logScale;
         float3 next = change(s, g, m, v, g * g);
         if (s.scalePenalty > 0) next += penalty(s, s.scalePenalty * exp(float3(splat.logScale)), v);
-        splats[i].logScale = float3(splat.logScale) - s.scaleRate * next;
+        splats[i].logScale = min(float3(splat.logScale) - s.scaleRate * next, s.longestLogScale);
         moments[i].logScale = m;
         squares[i].logScale = v;
     }

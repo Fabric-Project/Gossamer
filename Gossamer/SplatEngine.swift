@@ -120,7 +120,7 @@ final class SplatEngine: @unchecked Sendable {
     private func make(_ movies: MovieSet, _ settings: MovieSettings, _ report: @escaping @Sendable (Event) -> Void) throws {
         let teller = Teller(self, report), trainer: Trainer
         do {
-            let job = try MovieJob(device: Self.device(), movies: movies, cameraModel: Self.model("vggt-mu-half"), depthModel: Self.model("flashdepth-s-half"), settings: settings)
+            let job = try MovieJob(device: Self.device(), movies: movies, cameraModel: Self.model("vggt-mu-half"), settings: settings)
             let found = try job.findCameras { try teller.tell(Progress($0)) }
             try checkStopped()
             viewport.show(PreviewScene(found))

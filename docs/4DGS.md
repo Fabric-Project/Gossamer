@@ -192,7 +192,8 @@ cameras found themselves. Every 8th pixel then becomes a starting point. Arc of 
 
 - **About 3 dB on the full frame,** half of the way to an arc of 6 (22.9), and about 0.5 dB on the performers.
 - **Wrong depth is good enough to start from.** Against room points the 4 cameras never found, the typical error is 3 to 9% by camera, and two
-  cameras typically put the same spot 12% apart, partly because one sees past what blocks the other. We have not tried depth as a loss.
+  cameras typically put the same spot 12% apart, partly because one sees past what blocks the other.
+  [Depth from all cameras together](#depth-from-all-cameras-together) replaced it since.
 - **Agreement is not worth requiring.** It drops most of the empty areas, and the two versions are too close to call.
 - **Behind the performers the full frame gets slightly worse,** by 0.3 to 0.7 dB.
 - The empty room needs no shot of its own: it is the median of 40 frames across the 32 s performance. That needs fixed cameras, and performers who
@@ -309,7 +310,6 @@ These were tried before, with the difference from the empty room:
 - **5 s are as good as 2 s** where we can compare them, so memory is what limits the length.
 - 2 s took about 105 s on an M1 Max, and take about 130 s now: 41 for the cameras, 10 for the frames, 77 for training.
 - Beyond the arc it falls apart, as before: 15.6 to 21.1 dB for performers at cameras 14, 20 and 28.
-- FlashDepth in Swift matches MPS-FlashDepth: on a photo of Truck they differ by at most 0.05, where values go from 0 to 39.
 
 ### Another recording
 
@@ -330,6 +330,56 @@ columns can only be compared strictly for the full frame.
 - **With only the 4 movies, cameras are up to 4.4° off, and Gossamer doesn't warn.** Its warning counts matches, and there were enough of them.
 - 6 movies take 102 s to find the cameras, because each is compared with each other one.
 
+### Depth from all cameras together
+
+FlashDepth sees one picture at a time, so its depth does not agree between cameras. Depth Anything 3 Base sees all of them, and takes the
+cameras that Gossamer found as input. It runs on MPSGraph, in the package MPS-DepthAnything3, and matches the authors' PyTorch version at 113
+to 125 dB. Median distance between where two cameras put the same spot of the empty room, for the same rooms and cameras:
+
+| | Dance | spidermen-01 |
+|---|---|---|
+| FlashDepth-S | 3.4% | 18% |
+| Depth Anything 3 Base, 504 pixels | | 3.3% |
+| **756 pixels (now used)** | **1.1%** | **2.3%** |
+| 924 pixels | | 2.1% |
+| One camera at a time | 1.7% | 12% |
+
+All cameras share a single scale, fitted to the matched points. A scale for each camera destroys the agreement.
+
+What it does for training, 3 runs each, at the held-out cameras 18 / 33 of the dance and 12 / 10 of spidermen-01, in dB:
+
+| | Dance: performers | Full frame | spidermen-01: performers | Full frame |
+|---|---|---|---|---|
+| Starting points from FlashDepth | 27.3 / 23.0 | 21.4 / 21.3 | 18.2 / 19.0 | 17.5 / 18.0 |
+| From Depth Anything 3 | 27.5 / 23.3 | 24.0 / 21.3 | 18.2 / 19.0 | 17.6 / 18.5 |
+| **And a loss from its depth (now used)** | **28.4 / 24.2** | **24.4 / 20.9** | **18.4 / 19.0** | **18.0 / 18.5** |
+
+- **The dance gains 1.1 dB on performers and 1.2 dB on the full frame.** The first comes from the loss, the second from the starting points, and
+  almost only at camera 18.
+- **spidermen-01 gains 0.1 and 0.5 dB.** Depth was not what limits it.
+- Two seconds of the dance take 131 s from movies to splat, 66 of them training. spidermen-01 takes 213 s with its 6 movies, 83 of them training.
+- The app grows by 660 MB, 133 of which are the Small network that Gossamer doesn't use.
+
+The loss asks each splat for the right depth at the 21 moments of 2 s that also have silhouettes. Each step also renders one depth map. One run each, average of
+the two held-out cameras, in dB:
+
+| Loss | Dance: performers | Full frame | spidermen-01: performers | Full frame |
+|---|---|---|---|---|
+| None | 25.3 | 22.5 | 18.6 | 18.2 |
+| Splats must cover everything, weight 0.5, any size | 26.7 | 22.9 | 17.8 | 14.5 |
+| Same, but limited in size, as all others here | 26.4 | 22.3 | 18.4 | 17.6 |
+| Room may stay empty where it is dark, 0.5 | 25.8 | 22.8 | 18.4 | 18.1 |
+| Same, but people must be covered, 0.1 | 26.0 | 22.5 | 18.6 | 18.2 |
+| 0.2 | 26.3 | 22.4 | 18.6 | 18.1 |
+| 0.5 | 26.4 | 22.8 | 18.5 | 18.1 |
+| **0.5, without depth that another camera contradicts (now used)** | 26.4 | 22.4 | 18.7 | 18.1 |
+
+- **Asking for depth everywhere fails in a dark room.** Black needs no splats, so the loss filled it with dark sheets. They covered 28% of
+  what a held-out camera saw.
+- Splats may not grow longer than the cameras' distance from their center. One had become 240 units wide.
+- Weights and variants were chosen on these held-out cameras, so expect somewhat less elsewhere. Differences of 0.5 dB in the full frame are noise.
+- Points for performers from depth instead of silhouettes gained nothing on the dance and lost 1.2 dB on camera 10.
+
 ## What to try, in order
 
 | | Idea | From | Why |
@@ -338,29 +388,30 @@ columns can only be compared strictly for the full frame.
 | Done | Silhouettes that don't rely on an empty room | our numbers | [2.5 dB on the full frame, 0.9 on performers](#telling-people-from-the-room) |
 | 1 | Find out what limits spidermen-01 | [our worst result](#another-recording) | Silhouettes and, with 6 movies, cameras are ruled out as the main reason |
 | Done | Background starting points from depth | all but 4C4D | [About 3 dB on the full frame with 4 cameras](#starting-points-from-depth) |
-| 2 | Depth from all cameras together, with [Depth Anything 3](#better-depth) instead of FlashDepth | our numbers | Our depth is 3 to 9% off, and two cameras put the same spot 12% apart. 3 and 4 need better |
-| 3 | A loss from depth | all but 4C4D | The largest gain in the 6-camera paper |
-| 4 | New splats where checked depth finds a hole | D²-4DGS | The largest single part of its gain |
-| 5 | Make splats move: starting velocities from tracked points, and lifetimes that can't shrink | our numbers | For slow motion and frames in between. Not what breaks few cameras |
+| Done | Depth from all cameras together, and a loss from it | all but 4C4D | [Results](#depth-from-all-cameras-together) |
+| 2 | New splats where checked depth finds a hole | D²-4DGS | The largest single part of its gain |
+| 3 | Make splats move: starting velocities from tracked points, and lifetimes that can't shrink | our numbers | For slow motion and frames in between. Not what breaks few cameras |
+| 4 | Drop splats whose lifetime contains no frame | [Flash4DGS](#two-more-to-know-about) | Cheap. They can only show between frames |
+| 5 | Color that depends on the view, only for splats where several cameras agree that it helps | [Flash4DGS](#two-more-to-know-about) | Less to go wrong with 4 cameras than for all splats, and smaller files |
 | 6 | Invented views | the 6-camera paper | Last: a large network, and it hardly helps performers |
+
+Apart from quality: **review what runs on the CPU.** Finding cameras, silhouettes and starting points are the places to profile first.
+
+### Two more to know about
+
+Skimmed on 2026-12-26: the READMEs, and part of each paper. Nothing run. Numbers are the authors', on an RTX 4090.
+
+| | What it is | Use for Gossamer |
+|---|---|---|
+| [Flash4DGS](https://github.com/BinCVER/Flash4DGS) ([paper](https://arxiv.org/abs/2612.30011), ICLR 2027, code released) | Trained per scene, from many known cameras. Splats start with one color each. Every 80 steps it tests on 8 views which of them would gain from color that varies with view and time, and keeps that only if other views improve as well. Neural3DV: 32.34 dB in 6.4 minutes and 71 MB, against 31.48 dB, 5.9 minutes and 342 MB when all splats get it | The test is the part to borrow. It uses no depth, and we found no results with few cameras, so whether it holds with 4 is open. Its rasterizer needs CUDA |
+| [GTR](https://github.com/Intellindust-AI-Lab/GTR) ([paper](https://arxiv.org/abs/2609.26590), ICLR 2027, code under MIT, no license found for the weights) | A fast backbone for one picture at a time: boxes, masks, poses, depth. 1.2 to 2.1 ms for finding objects | Low. It knows nothing of several cameras or of video, so it can't replace Depth Anything 3. It could one day replace RTMDet and EfficientTAM with one network, but its main layer would need a Metal version |
 
 ### Better depth
 
-FlashDepth sees one picture at a time, so its depths don't agree between cameras. Numbers and licenses are the authors'. Read on 2026-12-26:
-both READMEs, and MDA's abstract and method. Nothing run yet.
-
-| | What it does | What it could do for Gossamer | Catch |
-|---|---|---|---|
-| [Depth Anything 3](https://github.com/ByteDance-Seed/Depth-Anything-3) ([paper](https://arxiv.org/abs/2511.10647)) | Depth that agrees across any number of pictures, and takes known cameras as input. Also predicts cameras. | Room and performers' depth from all cameras at once, using the cameras Gossamer found. | Small (0.08B parameters, 137 MB) and Base (0.12B, 542 MB) are Apache-2.0. Large (0.35B) and Giant (1.15B) are CC BY-NC 4.0. No masks of people, only of the sky |
-| [MDA](https://github.com/biansy000/MDA) ([paper](https://arxiv.org/abs/2606.02552), ICLR 2027) | Several possible depths per pixel, of which it picks one instead of the average. That removes most points floating between a person and the wall behind. | Cleaner edges around performers, and fewer stray starting points. | Only for DA3 Giant and VGGT-1B: 5.4 and 4.6 GB, perhaps 2.3 to 2.5 GB as 16-bit floats. Weights are marked Apache-2.0, but the DA3 one is fine-tuned from Giant, which is noncommercial |
-
-1. **DA3 Base first,** with Gossamer's cameras as input, on the empty rooms. Compare with FlashDepth on how far two cameras disagree (12% now), the
-   error against known room points (3 to 9%), and the full frame in dB. Try Large if Base isn't enough.
-2. **Then on performers,** at the moments that have starting points. That is where the space all cameras see somebody in is too coarse.
-3. **MDA if edges turn out to matter.** It only changes the last layers, so the backbone's port carries over. A small version would have to be
-   trained: the authors used 10,000 steps on 4 RTX Pro 6000.
-4. **Depth for telling people from the room.** Neither network says who is a person. But whatever stands in front of the empty room's depth isn't the
-   room, animals and props included. RTMDet and EfficientTAM stay until that is shown to be better.
+[MDA](https://github.com/biansy000/MDA) ([paper](https://arxiv.org/abs/2606.02552), ICLR 2027) predicts several possible depths per pixel and picks one instead of the
+average. That removes most points floating between a person and the wall behind. It exists only for DA3 Giant and VGGT-1B, 5.4 and 4.6 GB. Weights are
+marked Apache-2.0, but the DA3 one is fine-tuned from Giant, which is noncommercial. It only changes the last layers, so a small version could build on our port, but would
+have to be trained: the authors used 10,000 steps on 4 RTX Pro 6000. For later, if edges turn out to matter.
 
 ### Which networks we use
 

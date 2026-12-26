@@ -13,6 +13,8 @@ public struct TrainingOptions: Sendable {
     /// Multiplies a splat's opacity each time a view sees it, so that only splats the photos keep asking for stay. Helps where cameras
     /// are few; 4C4D uses about 0.997.
     public var fade: Float = 1
+    /// How much it counts if splats are nearer or farther than depth maps say, where there are any
+    public var depth: Float = 0
     public init() {}
 
     public var renderSettings: RenderSettings {
@@ -52,6 +54,8 @@ public final class Trainer {
     private let radius: Float
     /// Every photo at 1/1, 1/2 and 1/4 size.
     private let targets: [[Target]]
+    /// Nearness that some cameras should see, see `Loss.encodeDepthGradient`, and what it is multiplied by
+    private let depths: [(target: Target, nearness: Float)]
     private var random: SeededRandom
     private var stack: [Int] = []
     private var averages: MTLBuffer?
@@ -68,7 +72,7 @@ public final class Trainer {
         try self.init(gpu: gpu, photos: photos, splats: initialSplats(points), motion: nil, options: options)
     }
 
-    init(gpu: GPU, photos: [TrainingPhoto], splats: [Splat], motion: [Motion]?, options: TrainingOptions) throws {
+    init(gpu: GPU, photos: [TrainingPhoto], splats: [Splat], motion: [Motion]?, depths maps: [DepthMap] = [], options: TrainingOptions) throws {
         self.options = options
         schedule = Schedule(stretch: options.stretch)
         self.gpu = gpu
@@ -83,6 +87,11 @@ public final class Trainer {
         targets = photos.indices.map { i in
             levels.map { Target(camera: photos[i].camera.resized(width: $0[i].width, height: $0[i].height), pixels: $0[i].pixels) }
         }
+        depths = try options.depth > 0 ? maps.compactMap { map in
+            guard let (values, nearness) = map.target() else { return nil }
+            guard let buffer = gpu.device.makeBuffer(bytes: values, length: values.count * 4) else { throw GossamerError.gpu("no memory for depth") }
+            return (Target(camera: map.camera, pixels: buffer), nearness)
+        } : []
         state = try TrainingState(device: gpu.device, geometry: splats.flatMap(\.floats), rest: nil, motion: motion, step: 0)
     }
 
@@ -111,9 +120,15 @@ public final class Trainer {
         let level = schedule.downscale(i).trailingZeroBitCount
         let batch = nextBatch(schedule.batch(i)).map { targets[$0][level] }
         let settings = options.renderSettings
+        let depth = depths.randomElement(using: &random), slots = batch.count + (depth == nil ? 0 : 1)
         var passes = try batch.enumerated().map { slot, target in
             try rasterizer.encodeProjection(state.model, camera: target.camera, degree: schedule.degree(i), settings: settings,
-                                            slot: slot, slots: batch.count)
+                                            slot: slot, slots: slots)
+        }
+        if let depth {
+            var settings = settings
+            (settings.background, settings.nearness) = (.zero, depth.nearness)
+            passes.append(try rasterizer.encodeProjection(state.model, camera: depth.target.camera, degree: 0, settings: settings, slot: batch.count, slots: slots))
         }
         try gpu.commit(wait: true)
         let collects = schedule.collectsDensityStatistics(i)
@@ -121,12 +136,17 @@ public final class Trainer {
             let image = try rasterizer.encodeRender(&passes[slot])
             let gradient = try loss.encodeGradient(image: image, target: target.pixels, width: target.camera.width,
                                                    height: target.camera.height, weights: options.loss)
-            _ = try rasterizer.encodeBackward(passes[slot], image: image, imageGradient: gradient, slots: batch.count, statistics: collects)
+            _ = try rasterizer.encodeBackward(passes[slot], image: image, imageGradient: gradient, slots: slots, statistics: collects)
             if schedule.collectsDetailStatistics(i) {
                 let map = try detail.encodeMap(target.pixels, width: target.camera.width, height: target.camera.height)
                 try detail.encodeStatistics(state, pass: passes[slot], rasterizer: rasterizer, map: map, imageGradient: gradient,
                                             seed: UInt32.random(in: 0...UInt32.max, using: &random))
             }
+        }
+        if let target = depth?.target {
+            let image = try rasterizer.encodeRender(&passes[batch.count])
+            let gradient = try loss.encodeDepthGradient(image: image, target: target.pixels, pixels: target.camera.width * target.camera.height, weight: options.depth)
+            _ = try rasterizer.encodeBackward(passes[batch.count], image: image, imageGradient: gradient, slots: slots, statistics: false)
         }
         var penalties = schedule.penalties(i)
         if i > 50 * options.stretch { penalties.fade = options.fade }

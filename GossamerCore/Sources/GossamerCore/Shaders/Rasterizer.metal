@@ -109,7 +109,7 @@ static bool projectSplat(constant Uniforms& u, Splat s, device const Rest& rest,
         shBasis(normalize(float3(s.position) - u.eye.xyz), basis);
         for (uint k = 0; k < restCount(u.degree); ++k) color += basis[k] * float3(rest.c[k]);
     }
-    p.color = max(color, 0.0f);
+    p.color = u.nearness > 0 ? float3(u.nearness / v.t.z, 0, 0) : max(color, 0.0f);
     projected = p;
     tileCount = count;
     depthKey = as_type<uint>(v.t.z); // Positive floats order like their bits.

@@ -23,7 +23,7 @@ final class Optimizer {
         var positionRate, scaleRate, rotationRate, opacityRate, dcRate, restRate: Float
         var velocityRate, timeRate, durationRate, shortestLogDuration, longestLogDuration: Float
         var scalePenalty, entropyPenalty: Float
-        var fade: Float
+        var fade, longestLogScale: Float
         var views, collectsStatistics: UInt32
     }
 
@@ -45,7 +45,7 @@ final class Optimizer {
             correction2: Float(1 / (1 - pow(Self.beta2, Double(step))).squareRoot()),
             positionRate: rates.position, scaleRate: rates.scale, rotationRate: rates.rotation, opacityRate: rates.opacity,
             dcRate: rates.dc, restRate: rates.rest, velocityRate: rates.velocity, timeRate: rates.time, durationRate: rates.duration,
-            shortestLogDuration: log(state.durations.lowerBound), longestLogDuration: log(state.durations.upperBound), scalePenalty: penalties.scale, entropyPenalty: penalties.entropy, fade: penalties.fade,
+            shortestLogDuration: log(state.durations.lowerBound), longestLogDuration: log(state.durations.upperBound), scalePenalty: penalties.scale, entropyPenalty: penalties.entropy, fade: penalties.fade, longestLogScale: log(state.longestScale),
             views: UInt32(passes.count), collectsStatistics: collectsStatistics ? 1 : 0)
         var views = passes.map(\.uniforms)
         let visible = try gpu.buffer("visibleCounts", length: 16 * 4)

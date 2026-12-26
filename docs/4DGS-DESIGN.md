@@ -25,7 +25,7 @@ photos in memory, so a take of more than about 10 s needs to be trained in parts
 | `Schedule`, `TrainingOptions` | 1,000 iterations | Longer training and fading, both off for photos |
 | `Movie` | Picks frames along a moving camera's way | New `MovieSet`: lining up, frames at given times, the empty room |
 | `CameraRefiner` | Gives up on 4 cameras 40–60° apart, below 50 shared points | For a few fixed cameras: match only where the guess allows, then solve. Also finds the lens, which the prototype was given |
-| Starting points | Matched details only | New: silhouettes on Metal, and FlashDepth-S ported from `MPS-FlashDepth`. Its weights are 96 MB, about half as 16-bit floats, in Git LFS |
+| Starting points | Matched details only | New: silhouettes on Metal, and depth from all cameras together, by Depth Anything 3 Base from `MPS-DepthAnything3` (527 MB, in Git LFS there). It replaced FlashDepth-S on 2026-12-26 |
 | `SplatFile` | PLY | New `TrigsbinFile` |
 | `SplatJob`, `gossamer`, the app | Photos in, PLY out | A second job for movies of one moment, `gossamer moving`, then a time slider in the app |
 

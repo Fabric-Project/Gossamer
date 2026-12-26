@@ -13,7 +13,7 @@ public struct MovieSettings: Sendable {
     public var matchesColors = true
     public var training = TrainingOptions()
 
-    public init() { (training.stretch, training.fade) = (3, 0.997) }
+    public init() { (training.stretch, training.fade, training.depth) = (3, 0.997, 0.5) }
 }
 
 public enum MovieStep: Int, CaseIterable, Sendable { case findingCameras, preparing, training }
@@ -31,7 +31,7 @@ public final class MovieJob {
     public let movies: MovieSet, settings: MovieSettings
     /// The moving splat's own frames. Every camera's nearest frames are used.
     public let frameCount: Int, frameRate: Double
-    private let gpu: GPU, processor: ImageProcessor, finder: CameraFinder, people: People, depthModel: URL
+    private let gpu: GPU, processor: ImageProcessor, finder: CameraFinder, people: People
     private var rooms: [MovieSet.Room] = [], estimate: Estimate
     /// Seconds per part so far, and what was found along the way.
     public private(set) var timings: [(part: String, seconds: Double)] = [], log: [String] = []
@@ -39,12 +39,12 @@ public final class MovieJob {
     /// Points on whoever moves are looked for this often, and there are at most this many each time and in all.
     private static let pointInterval = 0.1, pointsEach = 20_000, pointsInAll = 400_000
 
-    public init(device: MTLDevice, movies: MovieSet, cameraModel: URL, depthModel: URL, settings: MovieSettings = MovieSettings()) throws {
+    public init(device: MTLDevice, movies: MovieSet, cameraModel: URL, settings: MovieSettings = MovieSettings()) throws {
         gpu = try GPU(device: device)
         processor = try ImageProcessor(gpu: gpu)
         finder = try CameraFinder(device: device, model: cameraModel)
         people = try People(gpu: gpu)
-        (self.movies, self.settings, self.depthModel) = (movies, settings, depthModel)
+        (self.movies, self.settings) = (movies, settings)
         (frameCount, frameRate) = Self.frames(movies, settings)
         guard frameCount >= 2 else { throw GossamerError.scene("the movies end before the part that was chosen") }
         estimate = Self.estimate(movies, settings)
@@ -57,7 +57,7 @@ public final class MovieJob {
 
     private static func estimate(_ movies: MovieSet, _ settings: MovieSettings) -> Estimate {
         let photos = Double(frames(movies, settings).count * movies.movies.count), count = Double(movies.movies.count)
-        return Estimate(planned: [1.5 * count + 3.2 * count * (count - 1), 6 + 0.03 * photos, 72]) // Each camera is compared with each other one
+        return Estimate(planned: [1.5 * count + 3.2 * count * (count - 1), 8 + 0.06 * photos, 72]) // Each camera is compared with each other one
     }
 
     /// Seconds the whole job will take, before it starts.
@@ -86,7 +86,7 @@ public final class MovieJob {
         return found
     }
 
-    /// Step 2: the frames without their lens's distortion, and points to start from. Some frames of `holdOut` movies are returned
+    /// Step 2: the frames without their lens's distortion, their depth, and points to start from. Some frames of `holdOut` movies are returned
     /// instead: they take no part in training, nor in anything it starts from.
     public func makeTrainer(_ all: Reconstruction, holdOut: Set<Int> = [], _ report: (MovieProgress) throws -> Void = { _ in }) throws -> (trainer: Trainer, held: [HeldOutFrame]) {
         var found = all
@@ -120,6 +120,12 @@ public final class MovieJob {
         let findsPeople = rooms.count { $0.hasPeople } * 2 > rooms.count
         log.append("silhouettes of " + (findsPeople ? "people" : "whatever differs from the empty room")
             + ", room never seen: " + rooms.map { String(format: "%.1f%%", 100 * Double($0.hidden.count { $0 == 1 }) / Double($0.hidden.count)) }.joined(separator: " "))
+        let network = try RoomDepth(device: gpu.device), inputs = (0..<used).map { network.inputSize(width: ideal[$0].width, height: ideal[$0].height) }
+        /// Depth at the moments that also have silhouettes
+        var frameMaps: [[DepthMap]] = []
+        func depth(_ views: [(picture: PixelImage, camera: Camera)]) throws -> [DepthMap] {
+            zip(views, try network.predict(views)).map { DepthMap(camera: $0.camera, values: $1) }
+        }
         for (done, range) in ranges.enumerated() {
             try self.report(.preparing, 0.8 * Double(done) / Double(ranges.count), to: report)
             try autoreleasepool {
@@ -141,6 +147,16 @@ public final class MovieJob {
                 let small = try shots.indices.map { i in
                     try corrected(i, chosen.map { read[i][$0 - range.lowerBound].photo }, size(i, VisualHull.longestSide), filter: .triangle)
                 }
+                if settings.training.depth > 0 {
+                    let pictures = try (0..<used).map { i in try corrected(i, chosen.map { read[i][$0 - range.lowerBound].photo }, inputs[i]) }
+                    for (k, frame) in chosen.enumerated() {
+                        frameMaps.append(try depth((0..<used).map { i in
+                            var camera = ideal[i].resized(width: inputs[i].width, height: inputs[i].height)
+                            camera.time = Float(read[i][frame - range.lowerBound].time)
+                            return (pictures[i][k], camera)
+                        }))
+                    }
+                }
                 let pictures = chosen.indices.flatMap { k in small.map { $0[k] } }
                 let masks = findsPeople ? try people.masks(pictures.map { ($0.pixels, $0.width, $0.height) }) : []
                 let made = try concurrentMap(pictures.count) { k in
@@ -158,6 +174,33 @@ public final class MovieJob {
         }
         lap("read frames")
 
+        try self.report(.preparing, 0.85, to: report)
+        // The room
+        /// Where nobody ever saw the room, from 0 to 1 across and down
+        func isHidden(_ i: Int) -> (SIMD2<Float>) -> Bool {
+            let (own, bend, seen, w, h) = (shots[i].camera, shots[i].distortion, rooms[shots[i].photo], ideal[i].width, ideal[i].height)
+            return { at in
+                let place = bend.apply((at * SIMD2(Float(w), Float(h)) - ideal[i].center) / ideal[i].focal) * own.focal + own.center
+                guard place.x >= 0, place.y >= 0, place.x < Float(own.width), place.y < Float(own.height) else { return false }
+                return seen.hidden[Int(place.y) * own.width + Int(place.x)] == 1
+            }
+        }
+        let views = try (0..<used).map { i in
+            (picture: try corrected(i, [rooms[shots[i].photo].photo], inputs[i])[0], camera: ideal[i].resized(width: inputs[i].width, height: inputs[i].height))
+        }
+        var maps = try depth(views)
+        log.append(String(format: "depth of the room times %.3f to match the points", DepthMap.fit(&maps, to: found.points.map(\.position))))
+        let room = DepthMap.thinned(maps.indices.flatMap { i in maps[i].points(views[i].picture, isHidden: isHidden(i)) })
+        log.append("points in the room: \(found.points.count) matched, \(room.count) from depth")
+        var lost = [Float](repeating: 0, count: used)
+        for k in frameMaps.indices {
+            DepthMap.fit(&frameMaps[k], to: maps) { i, at in silhouettes[k][i][at] == 0 && !isHidden(i)(at) }
+            for i in 0..<used { frameMaps[k][i].markPeople { silhouettes[k][i][core: $0] == 1 } }
+            lost = zip(lost, DepthMap.dropContradictions(&frameMaps[k])).map { $0 + $1 / Float(frameMaps.count) }
+        }
+        log.append("depth that other cameras contradict: " + lost.map { String(format: "%.0f%%", $0 * 100) }.joined(separator: " "))
+        lap("depth")
+
         // Whoever moves
         let hull = VisualHull((0..<used).map { let s = size($0, VisualHull.longestSide); return ideal[$0].resized(width: s.width, height: s.height) }, around: found.points.map(\.position))
         let limit = min(Self.pointsEach, Self.pointsInAll / keys.count), outlines = silhouettes
@@ -169,30 +212,11 @@ public final class MovieJob {
         log.append("points on whoever moves: " + bodies.map { "\($0.count)" }.joined(separator: " "))
         lap("moving points")
 
-        // The room
-        try self.report(.preparing, 0.85, to: report)
-        let network = try FlashDepth(device: gpu.device, weights: depthModel), known = found.points.map(\.position)
-        var room: [ColmapScene.Point] = []
-        for i in 0..<used {
-            let input = FlashDepth.inputSize(width: ideal[i].width, height: ideal[i].height)
-            let picture = try corrected(i, [rooms[shots[i].photo].photo], input)[0]
-            let depth = DepthPoints(ideal[i].resized(width: input.width, height: input.height), nearness: try network.predict(picture), known: known)
-            if depth == nil { log.append("no depth for camera \(i + 1)") }
-            let (own, bend, seen, w, h) = (shots[i].camera, shots[i].distortion, rooms[shots[i].photo], ideal[i].width, ideal[i].height)
-            room += depth?.points(picture) { at in
-                let place = bend.apply((at * SIMD2(Float(w), Float(h)) - ideal[i].center) / ideal[i].focal) * own.focal + own.center
-                guard place.x >= 0, place.y >= 0, place.x < Float(own.width), place.y < Float(own.height) else { return false }
-                return seen.hidden[Int(place.y) * own.width + Int(place.x)] == 1
-            } ?? []
-        }
-        room = DepthPoints.thinned(room)
-        log.append("points in the room: \(found.points.count) matched, \(room.count) from depth")
         points += (found.points + room).map { .init(position: $0.position, color: $0.color, time: nil) }
-        lap("room points")
 
         self.rooms = []
         let scene = MovingScene(points: points, pointInterval: Float(Double(every) / frameRate), frameCount: frameCount, frameRate: frameRate)
-        let trainer = try Trainer(gpu: gpu, scene: scene, photos: photos, options: settings.training)
+        let trainer = try Trainer(gpu: gpu, scene: scene, photos: photos, depths: frameMaps.flatMap { $0 }, options: settings.training)
         lap("start training")
         return (trainer, held)
     }

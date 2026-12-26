@@ -53,6 +53,11 @@ struct VisualHull {
             mask = spread(5, true)
         }
 
+        /// The mask's value at a place from 0 to 1 across and down
+        subscript(at: SIMD2<Float>) -> UInt8 { mask[index(at)] }
+        subscript(core at: SIMD2<Float>) -> UInt8 { core[index(at)] }
+        private func index(_ at: SIMD2<Float>) -> Int { min(max(Int(at.y * Float(height)), 0), height - 1) * width + min(max(Int(at.x * Float(width)), 0), width - 1) }
+
         /// The mask's largest or smallest value within a square of `size` pixels.
         private func spread(_ size: Int, _ grows: Bool) -> [UInt8] {
             var mask = mask, result = [UInt8](repeating: 0, count: mask.count)

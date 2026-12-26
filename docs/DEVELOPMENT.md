@@ -8,7 +8,7 @@ repository's root. Those with benchmark scenes expect them in `../Data`.
 - `GossamerCore/`: Swift package with the trainer, VGGT-μ, camera refinement, `gossamer`, `gossamer-train`, `gossamer-bench` and
   tests
 - `Gossamer/`, `Gossamer.xcodeproj`: Gossamer.app
-- `Model/`: the weights of VGGT-μ and FlashDepth-S, in Git LFS
+- `Model/`: the weights of VGGT-μ, in Git LFS. Those of Depth Anything 3 are in MPS-DepthAnything3
 - `docs/`: this file, and [Research](RESEARCH.md): what we tried, and what to try next. For splats that move: [design](4DGS-DESIGN.md) and
   [research](4DGS.md)
 
@@ -111,7 +111,7 @@ photos, movies are ignored, because every Live Photo comes with one.
 `gossamer moving` runs what the app runs when 3 or more movies are dropped in:
 
 ```bash
-cd GossamerCore && swift run -c release gossamer moving one.mp4 two.mp4 three.mp4 four.mp4 --model ../Model/vggt-mu-half.safetensors --depth-model ../Model/flashdepth-s-half.safetensors --start 15 --length 2 --output moving.trigsbin
+cd GossamerCore && swift run -c release gossamer moving one.mp4 two.mp4 three.mp4 four.mp4 --model ../Model/vggt-mu-half.safetensors --start 15 --length 2 --output moving.trigsbin
 ```
 
 `--hold-out 5,6` leaves the 5th and 6th movie out of training and compares them with renders. They still help to find the cameras. How it
@@ -143,8 +143,6 @@ That file was made from the released `vggtmu.pt` (484 MB), with numpy:
 ```bash
 python3 -I GossamerCore/Scripts/convert-vggt-mu.py ../Data/vggt-mu/vggtmu.pt Model/vggt-mu-half.safetensors
 ```
-
-FlashDepth-S's file (51 MB) was made in the same way, from the weights in MPS-FlashDepth, with `convert-flashdepth.py`.
 
 `GossamerCore/Scripts/check-vggt-mu.py` compares the network with its authors' version, rewritten in numpy.
 

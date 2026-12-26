@@ -83,44 +83,86 @@ import simd
         #expect(hull.surface([views[0], views[1], views[2], VisualHull.Silhouette(room, room: room)], limit: 1000, seed: 1).isEmpty)
     }
 
-    /// Guessed depth has a scale and a shift of its own, and some points are hidden behind what the picture shows.
+    static func depth(_ x: Float, _ y: Float) -> Float { 3 + 2 * x / 480 + y / 270 }
+    /// Depth of a slanted wall, off by a factor
+    static func map(_ camera: Camera, times factor: Float = 1) -> DepthMap {
+        DepthMap(camera: camera, values: (0..<270 * 480).map { depth(Float($0 % 480) + 0.5, Float($0 / 480) + 0.5) * factor })
+    }
+
+    /// Depth maps are off by a common factor, and many points are hidden behind what the picture shows.
     @Test func depthIsFittedToKnownPoints() throws {
         var random = SeededRandom(state: 4)
         let camera = camera(20)
-        func depth(_ x: Float, _ y: Float) -> Float { 3 + 2 * x / 480 + y / 270 }
         func place(_ x: Float, _ y: Float, _ depth: Float) -> SIMD3<Float> {
             let q = SIMD3((SIMD2(x, y) - camera.center) / camera.focal, 1) * depth - camera.translation, r = camera.rotation
             return r.0 * q.x + r.1 * q.y + r.2 * q.z
         }
-        var nearness: [Float] = []
-        for y in 0..<270 { for x in 0..<480 { let z = depth(Float(x) + 0.5, Float(y) + 0.5); nearness.append((1 / z + 0.1) * 40) } }
         let known = (0..<200).map { i -> SIMD3<Float> in
             let x = Float.random(in: 5...475, using: &random), y = Float.random(in: 5...265, using: &random)
-            let off: Float = i % 5 == 0 ? 1.6 : Float.random(in: 0.99...1.01, using: &random)
-            return place(x, y, depth(x, y) * off)
+            let off = i % 5 < 3 ? Float.random(in: 1.1...2.5, using: &random) : Float.random(in: 0.99...1.01, using: &random)
+            return place(x, y, Self.depth(x, y) * off)
         }
-        let points = try #require(DepthPoints(camera, nearness: nearness, known: known)).points(picture { _, _ in SIMD4(repeating: 9) })
+        var maps = [Self.map(camera, times: 0.7)]
+        #expect(abs(DepthMap.fit(&maps, to: known) * 0.7 - 1) < 0.01)
+        let points = maps[0].points(picture { _, _ in SIMD4(repeating: 9) })
         #expect(points.count > 20000)
         let errors = points.map { p -> Float in
             let at = camera.project(p.position)!, z = simd_dot(camera.rotation.2, p.position) + camera.translation.z
-            return abs(z / depth(at.x, at.y) - 1)
+            return abs(z / Self.depth(at.x, at.y) - 1)
         }
-        #expect(errors.max()! < 0.03)
-        #expect(DepthPoints(camera, nearness: nearness, known: Array(known.prefix(10))) == nil)
+        #expect(errors.max()! < 0.02)
+        // Too few points say nothing.
+        maps = [Self.map(camera, times: 0.7)]
+        #expect(DepthMap.fit(&maps, to: Array(known.prefix(10))) == 1)
+
+        // Somebody stands in a third of the picture, nearer than the wall.
+        var frame = Self.map(camera, times: 1.3)
+        for k in frame.values.indices where k % 480 < 160 { frame.values[k] = 1 }
+        var frames = [frame]
+        DepthMap.fit(&frames, to: [Self.map(camera)]) { _, at in at.x > 0.34 }
+        #expect(abs(frames[0].depth(at: [300, 100]) / Self.depth(300, 100) - 1) < 0.02 && abs(frames[0].values[0] * 1.3 - 1) < 0.02)
+    }
+
+    /// Two cameras look at the same wall. One of them claims to see something in front of it, which the other would see too.
+    @Test func contradictionsAreDropped() {
+        let left = Camera(translation: [0.5, 0, 0], focal: [200, 200], center: [100, 50], width: 200, height: 100), right = Camera(translation: [-0.5, 0, 0], focal: [200, 200], center: [100, 50], width: 200, height: 100)
+        var maps = [left, right].map { DepthMap(camera: $0, values: [Float](repeating: 4, count: 20000)) }
+        #expect(DepthMap.dropContradictions(&maps) == [0, 0])
+        for y in 40..<60 { for x in 120..<140 { maps[0].values[y * 200 + x] = 2 } }
+        let lost = DepthMap.dropContradictions(&maps)
+        #expect(lost[0] >= 0.02 && lost[0] < 0.045 && lost[1] > 0.015 && lost[1] < 0.045, "\(lost)")
+        #expect(maps[0].values[50 * 200 + 130] == .infinity && maps[0].values[10 * 200 + 130] == 4)
+    }
+
+    /// Edges don't count, and neither does what is too far away to tell.
+    @Test func depthTargetsLeaveOutEdges() throws {
+        var map = Self.map(camera(20))
+        for k in map.values.indices { if k % 480 < 100 { map.values[k] = 1 } else if k % 480 >= 400 { map.values[k] = .infinity } }
+        let (values, nearness) = try #require(map.target()), row = values[100 * 480..<101 * 480].map { $0 }
+        #expect(row[50].y == 1 && abs(Float(row[50].x) - nearness) < 0.01)
+        #expect(abs(nearness / Float(row[300].x) / Self.depth(300.5, 100.5) - 1) < 0.01)
+        #expect(row[99].y == 0 && row[100].y == 0 && row[101].y == 1 && row[399].y == 0 && row[450].y == 0)
+        map.values = map.values.map { _ in .infinity }
+        #expect(map.target() == nil)
     }
 }
 
-@Suite(.enabled(if: Benchmark.isDownloaded && Benchmark.isThere(Benchmark.depthModel))) struct FlashDepthTests {
-    /// Compared with MPS-FlashDepth, which agrees with the authors' version.
-    @Test func matchesTheOriginal() throws {
-        let device = MTLCreateSystemDefaultDevice()!, set = try PhotoSet([PhotoInfo(Benchmark.root.appending(path: "tandt_db/tandt/truck/images/000001.jpg"))], device: device)
-        let info = set.infos[0], size = FlashDepth.inputSize(width: info.width, height: info.height)
-        #expect(size == (924, 518))
-        var found: [Float] = []
-        try set.process([0], { _ in (.crop(origin: .zero, size: [Float(info.width), Float(info.height)]), size.width, size.height) }) {
-            found = try FlashDepth(device: device, weights: Benchmark.depthModel).predict($0[0].image)
+@Suite(.enabled(if: Benchmark.isDownloaded)) struct RoomDepthTests {
+    /// Three photos of Truck from known cameras, compared with COLMAP's points. Some of those are hidden behind the truck.
+    @Test func depthMatchesKnownCameras() throws {
+        let device = MTLCreateSystemDefaultDevice()!, scene = try ColmapScene(folder: Benchmark.root.appending(path: "tandt_db/tandt/truck"), images: "images")
+        let network = try RoomDepth(device: device), shots = Array(scene.train.prefix(3)), set = try PhotoSet(shots.map { try PhotoInfo($0.url) }, device: device)
+        var views: [(picture: PixelImage, camera: Camera)] = []
+        try set.process([0, 1, 2], { i in
+            let info = set.infos[i], size = network.inputSize(width: info.width, height: info.height)
+            return (.crop(origin: .zero, size: [Float(info.width), Float(info.height)]), size.width, size.height)
+        }) { for one in $0 { views.append((one.image, shots[one.photo].camera.resized(width: one.image.width, height: one.image.height))) } }
+        var maps = zip(views, try network.predict(views)).map { DepthMap(camera: $0.camera, values: $1) }
+        let scale = DepthMap.fit(&maps, to: scene.points.map(\.position))
+        #expect(scale > 0.7 && scale < 1.4, "\(scale)")
+        for map in maps {
+            let ratios = map.ratios(scene.points.map(\.position)).map(\.ratio)
+            #expect(abs(try #require(DepthMap.commonRatio(ratios)) - 1) < 0.05)
         }
-        let expected: [[Float]] = [[0.91, 2.01, 0.15, 2.87, 3.79], [1.12, 23.41, 17.49, 4.81, 5.71], [10.48, 11.48, 22.71, 27.05, 13.14], [28.95, 29.5, 30.48, 31.19, 31.93]]
-        for (j, row) in expected.enumerated() { for (i, value) in row.enumerated() { #expect(abs(found[(37 + 148 * j) * 924 + 66 + 198 * i] - value) < 0.06) } }
     }
 }

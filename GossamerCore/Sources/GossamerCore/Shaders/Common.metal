@@ -20,6 +20,7 @@ struct Uniforms {
     uint splatCount, pairCount, degree;
     uint sliceLength;        // Longer tile lists are cut into slices of this many splats.
     float time;              // Seconds into the clip at which the photo was taken.
+    float nearness;          // Above 0, a splat's color is (nearness / depth, 0, 0) instead of its own.
 };
 
 struct Splat {
@@ -220,6 +221,12 @@ static inline SplatGradient splatGradient(constant Uniforms& u, Splat s, device 
     g.opacityLogit = sums.e / flat.opacity * opacity * (1 - opacity);
 
     g.color = select(float3(0), float3(sums.color), float3(flat.color) > 0);
+    if (u.nearness > 0) {
+        g.position -= g.color.x * u.nearness / (v.t.z * v.t.z) * u.row2.xyz;
+        g.color = 0;
+        g.direction = float3(0, 0, 1);
+        return g;
+    }
     float3 offset = float3(s.position) - u.eye.xyz;
     float inverseDistance = 1 / length(offset);
     g.direction = offset * inverseDistance;

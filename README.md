@@ -52,7 +52,8 @@ git lfs install && git clone https://github.com/Fabric-Project/Gossamer.git
 ```
 
 Gossamer also needs two of our packages, in a folder `Fabric` two levels above the clone, such as `Code/Fabric` for `Code/Gossamer/Gossamer`:
-[MPS-RTMPose](https://github.com/Fabric-Project/MPS-RTMPose) and [MPS-EfficientTAM](https://github.com/Fabric-Project/MPS-EfficientTAM).
+[MPS-RTMPose](https://github.com/Fabric-Project/MPS-RTMPose), [MPS-EfficientTAM](https://github.com/Fabric-Project/MPS-EfficientTAM) and
+MPS-DepthAnything3 (not on GitHub yet).
 
 Open `Gossamer.xcodeproj` and run it.
 
@@ -114,8 +115,8 @@ Gossamer builds on the work of these researchers.
 
 **Splats that move**
 
-- **[FlashDepth](https://github.com/Eyeline-Labs/FlashDepth)**: Real-time Streaming Video Depth Estimation at 2K Resolution. Depth of
-  the empty room, from the authors' small network.
+- **[Depth Anything 3](https://arxiv.org/abs/2511.10647)**: Recovering the Visual Space from Any Views. Depth that agrees between
+  cameras, from the authors' Base network.
 - **[FreeTimeGS](https://arxiv.org/abs/2506.05348)**: Splats with a moment, a lifetime and a velocity.
 - **[4C4D](https://arxiv.org/abs/2604.04063)**: Fading opacity, so that few cameras are enough.
 
@@ -131,4 +132,4 @@ Ideas we may try next are in [docs/RESEARCH.md](docs/RESEARCH.md).
 ## License
 
 Gossamer's code is under the [Apache License 2.0](LICENSE). Not all models it uses are: VGGT-μ's weights are under the MIT License, and
-its image encoder's under Meta's [DINOv3 License](Model/DINOv3-LICENSE.md). FlashDepth's weights are under the Apache License. [NOTICE](NOTICE) has the details.
+its image encoder's under Meta's [DINOv3 License](Model/DINOv3-LICENSE.md). Depth Anything 3's Base weights are under the Apache License. [NOTICE](NOTICE) has the details.

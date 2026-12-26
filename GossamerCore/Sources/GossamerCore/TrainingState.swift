@@ -24,6 +24,8 @@ final class TrainingState {
     private(set) var moments, squares, restMoments, restSquares, motionMoments, motionSquares, statistics, detail, probes: MTLBuffer
     /// Limits of a moving splat's duration in seconds.
     var durations: ClosedRange<Float> = 0.02...2
+    /// How far splats may reach along any of their axes (standard deviation)
+    var longestScale = Float.infinity
     /// Last step at which all moments were reset.
     var momentsZeroedStep = 0
 

@@ -11,6 +11,7 @@ struct ViewUniforms {
     var splatCount, pairCount, degree: UInt32
     var sliceLength: UInt32
     var time: Float
+    var nearness: Float
 
     init(_ camera: Camera, settings: RenderSettings, splatCount: Int, degree: Int) {
         (row0, row1, row2) = (SIMD4(camera.rotation.0, camera.translation.x), SIMD4(camera.rotation.1, camera.translation.y),
@@ -21,7 +22,7 @@ struct ViewUniforms {
         (background, eye) = (SIMD4(settings.background, 0), SIMD4(camera.position, 0))
         (minAlpha, stopTransmittance, coverage) = (settings.minAlpha, settings.stopTransmittance, settings.coverage)
         sliceLength = UInt32(settings.sliceLength)
-        time = camera.time
+        (time, nearness) = (camera.time, settings.nearness)
         (self.splatCount, pairCount, self.degree) = (UInt32(splatCount), 0, UInt32(degree))
     }
 

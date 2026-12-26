@@ -1,6 +1,22 @@
 // Mean over pixels and channels of  l1 * |x - y| + l2 * (x - y)^2 + dssim * (1 - SSIM(x, y)),  where SSIM uses a 3x3
 // window at every pixel and zeros outside the image. Only the gradient by x is needed.
 
+struct DepthLossUniforms { float weight, softness; };
+
+/// For a picture of nearness: how far it is off as a share of what it should be, hardly more for outliers. `target` holds the nearness that it
+/// should show, and what is there: 0 if that is unknown, 1 for the room, 2 for people.
+///
+/// People are solid, so background that shines through them is wrong. In the room it counts as right, and becomes part of the image for the
+/// backward pass: black surfaces need no splats, and asking for some fills the space around them with dark sheets.
+kernel void depthLossGradient(constant DepthLossUniforms& u [[buffer(0)]], device float4* image [[buffer(1)]], device const half2* target [[buffer(2)]],
+                              device float4* gradient [[buffer(3)]], uint i [[thread_position_in_grid]]) {
+    float2 aim = float2(target[i]);
+    if (aim.y == 0) { gradient[i] = 0; return; }
+    if (aim.y == 1) image[i].x += image[i].w * aim.x;
+    float off = image[i].x / aim.x - 1;
+    gradient[i] = float4(u.weight / aim.x * off / sqrt(off * off + u.softness * u.softness), 0, 0, 0);
+}
+
 struct LossUniforms {
     uint2 size;
     float l1, l2, dssim;

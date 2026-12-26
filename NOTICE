@@ -18,12 +18,10 @@ https://github.com/facebookresearch/dinov3
 The weights of the image encoder in Model/vggt-mu-half.safetensors are under Meta's DINOv3 License (see Model/DINOv3-LICENSE.md).
 
 
-FlashDepth
-https://github.com/Eyeline-Labs/FlashDepth
-By Eyeline Labs. Licensed under the Apache License, Version 2.0 (see LICENSE).
-
-Model/flashdepth-s-half.safetensors holds the weights of its small version, converted to 16-bit floats. Its image encoder is DINOv2's, by Meta
-(https://github.com/facebookresearch/dinov2), under the same license. Gossamer implements the network in Swift.
+Depth Anything 3
+https://github.com/ByteDance-Seed/Depth-Anything-3
+By ByteDance. Its Small and Base models are licensed under the Apache License, Version 2.0 (see LICENSE). Used through MPS-DepthAnything3,
+which holds the weights.
 
 
 RTMDet

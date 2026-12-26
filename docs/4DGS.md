@@ -33,8 +33,9 @@ by a factor below 1 that a network picks, and that of the others by 0.999. It st
 | The same factor everywhere, 0.9 | 24.31 |
 | Learned network | 24.68 |
 
-**A constant gets 1.7 of the 2.1 dB.** So try the constant, and skip the network. Gossamer already lowers all opacities by 0.9 at
-iterations 250, 450 and 650, so part of this gain may already be ours.
+**A constant gets 1.7 of the 2.1 dB,** so we skipped the network. The published code differs from the paper: its network picks factors
+between 0.996 and 0.998, not near 0.9, it leaves unseen splats alone, and it changes the stored opacity at every step. We follow the code.
+[It helps](#fading).
 
 Over all of Neural3DV with 4 cameras it reaches 22.29 dB, against 20.82 for the best other method. On Mobile-Stage, whose 4 cameras
 overlap a lot, it gains only 0.2 dB.
@@ -160,11 +161,29 @@ Cameras 18 and 33 alone give 28.0 and 27.5 with all 22 cameras (two seeds), and 
 - **4 cameras fail in both layouts.** Camera 33 has the same neighbours in both arcs, yet scores 17.4 with 4 and 24.6 with 6. We did not try
   4 cameras closer together.
 
+### Fading
+
+From iteration 150 of 3,000, a splat's opacity is multiplied by 0.997 each time a view sees it. Same clip, layouts and means as above;
+4 runs with and 5 without fading for the arc of 4, 3 and 3 for the arc of 6.
+
+| Layout | Fading | Performers, between the cameras | Full frame, between | Performers, behind | Performers, low | Splats |
+|---|---|---|---|---|---|---|
+| Arc of 4 | off | 21.6 (19.8–22.3) | 15.2 | 14.3 | 19.4 | 235,000 |
+| Arc of 4 | on | **24.1** (24.0–24.3) | **16.6** | 15.3 | 19.3 | 94,000 |
+| Arc of 6 | off | 26.3 (25.4–26.9) | 21.4 | 16.2 | 20.4 | not recorded |
+| Arc of 6 | on | 26.4 (26.3–26.5) | **22.9** | 16.5 | 19.2 | 110,000 |
+
+- **It helps where cameras are few:** 2.5 dB on the performers with 4, nothing with 6, and about 1.4 dB on the full frame with both.
+- **It costs 1.2 dB from low down with 6 cameras,** a side that no camera films.
+- **Runs agree much better,** within 0.4 dB instead of 2.5. The same seed does not give the same result twice.
+- One run each with 4 cameras: 0.999 gave 22.3, 0.997 gave 24.0 and 0.99 gave 23.5, with only 15,000 splats. We chose 0.997 on these views;
+  the three later runs agree, at 24.1. Not tried with 22 cameras.
+
 ## What to try, in order
 
 | | Idea | From | Why |
 |---|---|---|---|
-| 1 | Constant opacity fading | 4C4D | A few lines, no network, and aimed at the very problem we measured |
+| Done | Constant opacity fading | 4C4D | [2.5 dB with 4 cameras](#fading) |
 | 2 | Starting points and a loss from depth, on the background first | all but 4C4D | The largest gain in the 6-camera paper, and starting points cost us 1.7 to 3 dB |
 | 3 | New splats where checked depth finds a hole | D²-4DGS | The largest single part of its gain |
 | 4 | Make splats move: starting velocities from tracked points, and lifetimes that can't shrink | our numbers | For slow motion and frames in between. Not what breaks few cameras |

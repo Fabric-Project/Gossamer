@@ -179,12 +179,32 @@ From iteration 150 of 3,000, a splat's opacity is multiplied by 0.997 each time 
 - One run each with 4 cameras: 0.999 gave 22.3, 0.997 gave 24.0 and 0.99 gave 23.5, with only 15,000 splats. We chose 0.997 on these views;
   the three later runs agree, at 24.1. Not tried with 22 cameras.
 
+### Starting points from depth
+
+FlashDepth-S on each camera's picture of the empty room. Each depth map gets one scale and one shift, fitted to the room points that the 4
+cameras found themselves. Every 8th pixel then becomes a starting point. Arc of 4, fading on, 3 runs (4 without depth), in dB.
+
+| Room starts from | Points added | Full frame, between the cameras | Performers, between | Full frame, behind | Splats |
+|---|---|---|---|---|---|
+| Its own 814 points | 0 | 16.6 (16.2–17.2) | 24.1 (24.0–24.3) | 12.8 | 94,000 |
+| Also depth where two cameras agree within 5% | 30,000 | 19.3 (18.6–20.0) | **24.7** (24.7–24.7) | 12.4 | 121,000 |
+| Also all depth | 122,000 | **19.7** (19.5–19.8) | 24.5 (24.2–24.6) | 12.0 | 148,000 |
+
+- **About 3 dB on the full frame,** half of the way to an arc of 6 (22.9), and about 0.5 dB on the performers.
+- **Wrong depth is good enough to start from.** Against room points the 4 cameras never found, the typical error is 3 to 9% by camera, and two
+  cameras typically put the same spot 12% apart, partly because one sees past what blocks the other. We have not tried depth as a loss.
+- **Agreement is not worth requiring.** It drops most of the empty areas, and the two versions are too close to call.
+- **Behind the performers the full frame gets slightly worse,** by 0.3 to 0.7 dB.
+- It needs a picture of the empty room. With performers in frame, one camera's depth error rises from 9 to 17%.
+- ZipDepth is about as accurate, but its points cover less of the room. We only trained with FlashDepth.
+
 ## What to try, in order
 
 | | Idea | From | Why |
 |---|---|---|---|
 | Done | Constant opacity fading | 4C4D | [2.5 dB with 4 cameras](#fading) |
-| 2 | Starting points and a loss from depth, on the background first | all but 4C4D | The largest gain in the 6-camera paper, and starting points cost us 1.7 to 3 dB |
+| Done | Background starting points from depth | all but 4C4D | [About 3 dB on the full frame with 4 cameras](#starting-points-from-depth) |
+| 2 | A loss from depth | all but 4C4D | The largest gain in the 6-camera paper, but our depth is 3 to 9% off |
 | 3 | New splats where checked depth finds a hole | D²-4DGS | The largest single part of its gain |
 | 4 | Make splats move: starting velocities from tracked points, and lifetimes that can't shrink | our numbers | For slow motion and frames in between. Not what breaks few cameras |
 | 5 | Invented views | the 6-camera paper | Last: a large network, and it hardly helps performers |

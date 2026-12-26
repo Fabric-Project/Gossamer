@@ -154,10 +154,11 @@ enum Movie {
     }
 
     /// Whole frames, upright and in SDR. A few seconds of movie per call are quickest.
-    static func frames(_ url: URL, _ times: [CMTime], longestSide: Int? = nil) throws -> [CGImage] {
+    /// With a `tolerance`, takes frames that are quick to get.
+    static func frames(_ url: URL, _ times: [CMTime], longestSide: Int? = nil, tolerance: CMTime = .zero) throws -> [CGImage] {
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
         generator.appliesPreferredTrackTransform = true
-        (generator.requestedTimeToleranceBefore, generator.requestedTimeToleranceAfter) = (.zero, .zero)
+        (generator.requestedTimeToleranceBefore, generator.requestedTimeToleranceAfter) = (tolerance, tolerance)
         generator.dynamicRangePolicy = .forceSDR
         if let longestSide { generator.maximumSize = CGSize(width: longestSide, height: longestSide) }
         nonisolated(unsafe) var images: [CGImage?] = []
@@ -167,7 +168,7 @@ enum Movie {
     }
 
     /// AVFoundation only answers asynchronously. Call from threads that may block.
-    private static func wait(_ body: @escaping () async throws -> Void) throws {
+    static func wait(_ body: @escaping () async throws -> Void) throws {
         struct Work: @unchecked Sendable { let run: () async throws -> Void } // The caller waits, so nothing runs at the same time
         let work = Work(run: body)
         let done = DispatchSemaphore(value: 0), failure = Mutex<(any Error)?>(nil)

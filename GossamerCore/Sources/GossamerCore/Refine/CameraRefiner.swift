@@ -46,7 +46,7 @@ public final class CameraRefiner {
     private static let approximate: [Round] = [(40, 8), (12, 3), (5, 1.5)], exact: [Round] = [(5, 1.5), (3, 1), (2, 1)]
     private static let smallestAngle: Float = 1.5 * .pi / 180
 
-    private let gpu: GPU
+    let gpu: GPU
     /// Seconds per part of the last call.
     public private(set) var timings: [(part: String, seconds: Double)] = []
     /// What was found along the way, for diagnosis.
@@ -501,7 +501,7 @@ public final class CameraRefiner {
     }
 
     /// Joins matches into tracks, most similar first, and never puts two features of one photo in a track.
-    private static func tracks(_ features: [Features], _ positions: [[SIMD2<Float>]], _ pairs: [(Int, Int)], _ matches: [[FeatureMatcher.Match]]) -> [Track] {
+    static func tracks(_ features: [Features], _ positions: [[SIMD2<Float>]], _ pairs: [(Int, Int)], _ matches: [[FeatureMatcher.Match]]) -> [Track] {
         // Features are numbered through all photos.
         var offsets = [0], photo: [Int32] = []
         for (i, f) in features.enumerated() {
@@ -550,10 +550,10 @@ public final class CameraRefiner {
         }
     }
 
-    private static func error(_ c: Camera, _ p: SIMD3<Float>, _ at: SIMD2<Float>) -> Float { c.project(p).map { simd_distance($0, at) } ?? .infinity }
+    static func error(_ c: Camera, _ p: SIMD3<Float>, _ at: SIMD2<Float>) -> Float { c.project(p).map { simd_distance($0, at) } ?? .infinity }
 
     /// Per track, the point most observations agree on, with only those observations. Nil if the rays are nearly parallel.
-    private static func triangulate(_ tracks: [Track], _ cameras: [Camera?], limit: Float) throws -> [(Track, SIMD3<Float>)?] {
+    static func triangulate(_ tracks: [Track], _ cameras: [Camera?], limit: Float) throws -> [(Track, SIMD3<Float>)?] {
         let chunks = min(64, tracks.count)
         return try concurrentMap(chunks) { chunk in
             var worker = Triangulator()

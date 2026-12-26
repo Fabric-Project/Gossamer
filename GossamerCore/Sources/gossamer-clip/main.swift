@@ -2,12 +2,38 @@ import Foundation
 import GossamerCore
 import Metal
 
-// Trains on a clip whose frames, cameras and starting points the 4D prototype prepared, and compares renders with cameras that were held
-// out. Only here until Gossamer prepares all that from the movies.
+// `cameras` finds the cameras of some movies. Otherwise trains on a clip whose frames, cameras and starting points the 4D prototype
+// prepared, and compares renders with cameras that were held out. Only here until Gossamer prepares all that from the movies.
 
 func fail(_ message: String) -> Never {
     FileHandle.standardError.write(Data((message + "\n").utf8))
     exit(1)
+}
+
+if CommandLine.arguments.dropFirst().first == "cameras" { // <model> <output.json> <movies...>
+    do {
+        let a = CommandLine.arguments, start = Date(), movies = try MovieSet(a[4...].map { URL(fileURLWithPath: $0) })
+        print("\(movies.clock), starts \(movies.starts.map { String(format: "%.4f", $0) }), \(movies.length) s", Date().timeIntervalSince(start))
+        let finder = try CameraFinder(device: MTLCreateSystemDefaultDevice()!, model: URL(fileURLWithPath: a[2]))
+        do {
+            let found = try finder.find(movies)
+            print("\(found.points.count) points, median error \(found.medianError) px")
+            for shot in found.shots where found.doubt(shot) != nil {
+                print("\(a[4 + shot.photo]) may be in the wrong place: only \(shot.support) matches")
+            }
+            let shots = found.shots.map { s -> [String: Any] in
+                let c = s.camera, r = c.rotation
+                return ["movie": a[4 + s.photo], "start": movies.starts[s.photo], "rotation": [r.0, r.1, r.2].map { [$0.x, $0.y, $0.z].map(Double.init) },
+                        "translation": [c.translation.x, c.translation.y, c.translation.z].map(Double.init), "focal": [Double(c.focal.x), Double(c.focal.y)],
+                        "center": [Double(c.center.x), Double(c.center.y)], "distortion": [Double(s.distortion.k1), Double(s.distortion.k2)], "support": s.support]
+            }
+            let points = found.points.map { p in [p.position.x, p.position.y, p.position.z].map(Double.init) + [p.color.x, p.color.y, p.color.z].map(Double.init) }
+            try JSONSerialization.data(withJSONObject: ["cameras": shots, "points": points]).write(to: URL(fileURLWithPath: a[3]))
+        } catch { print("failed: \(error)") }
+        finder.log.forEach { print($0) }
+        print(finder.timings.map { String(format: "\($0.part) %.2f s", $0.seconds) }.joined(separator: ", "))
+    } catch { fail("\(error)") }
+    exit(0)
 }
 
 let usage = "usage: gossamer-clip <clip folder> --cameras set --points set [--stretch 3] [--fade 0.997] [--seed 0] [--output splats.trigsbin]"

@@ -93,6 +93,10 @@ struct DecodedPhoto: @unchecked Sendable { // Never written after decoding.
         try self.init(image, info, device: device)
     }
 
+    init(pixels: MTLBuffer, width: Int, height: Int, space: CGColorSpace?) {
+        (self.pixels, self.width, self.height, orientation, self.space) = (pixels, width, height, .up, space)
+    }
+
     init(_ image: CGImage, _ info: PhotoInfo, device: MTLDevice) throws {
         (width, height, orientation) = (image.width, image.height, info.orientation)
         guard let buffer = device.makeBuffer(length: width * height * 4, options: .storageModeShared) else {

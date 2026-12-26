@@ -219,6 +219,42 @@ them: room points, performers' silhouettes and depth. Fading and all depth on, 3
 - Still given: lens distortion, from the 27-video calibration, and the videos' sync. Held-out cameras were placed among the estimated ones
   with reference points, which leaves them 1 to 3 px off (2 to 5 px where the arc was not refined) and lowers their scores a little.
 
+### Cameras found by Gossamer
+
+`gossamer-clip cameras` now does all of this in Swift and Metal, from 4 movie files and nothing else: sync by sound, empty rooms, cameras, focal
+lengths and lens distortion. About 30 s for 4 movies of 32 s.
+
+| Arc of 4, 3 runs, between its cameras | Worst pair | Performers | Full frame |
+|---|---|---|---|
+| Solved from 27 videos | reference | 24.5 (24.2–24.6) | 19.7 (19.5–19.8) |
+| The script above, given lens and sync | 2.5 px | 24.0 (24.0–24.1) | 19.5 (19.4–19.6) |
+| Gossamer, given nothing | **1.8 px** | **24.2** (24.1–24.3) | **19.9** (19.7–20.0) |
+
+Silhouettes and depth for the starting points still come from the prototype, made with Gossamer's cameras.
+
+**Other cameras of the same dance are harder.** Median distance from the line where a detail should be, for the typical and the worst pair:
+
+| Cameras | Typical | Worst | In doubt, says Gossamer |
+|---|---|---|---|
+| 37 17 05 02 (the arc) | 0.9 px | 1.8 px | |
+| 06 23 37 18 | 0.5 px | 0.6 px | |
+| 38 37 18 15 | 0.5 px | 0.8 px | |
+| 01 09 38 37 | 1.1 px | 3.7 px | |
+| 16 20 37 18 | 4.1 px | 12 px | all four |
+| 01 04 23 37 | 6.2 px | 13 px | all four |
+| 21 24 09 38 | 3.3 px | 11 px | 21 |
+| 20 37 18 15 | 37 px | 152 px | 20 |
+| 33 35 24 16 | 15 px | 49 px | 16 |
+
+- **A warning tells them apart:** every camera that is to blame for a pair more than 4 px off has fewer than 1,300 matches, all others
+  more than 1,500. The limit of 1,400 was chosen on these same 9 sets, so it needs another take to be trusted.
+- The arc was used to choose the settings, and three other sets (06, 38 and 16 first) to compare lens settings. Expect less elsewhere.
+- **The floor misleads.** 80 to 96% of the right matches lie on it, and with one plane a wrong lens can be made up for by a wrong position. What
+  helped: using that the floor is flat, matching performers at 16 moments where a third camera agrees, and starting from 9 guesses.
+- More moments (40 instead of 16) took twice as long and were no better overall.
+- Sony's timecode in these files agrees with the sound to the frame, but macOS doesn't give access to it. Standard timecode tracks are used, untested
+  for lack of a file that has one.
+
 ## What to try, in order
 
 | | Idea | From | Why |

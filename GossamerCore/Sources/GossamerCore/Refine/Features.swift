@@ -17,6 +17,17 @@ struct Features: Sendable {
     var count: Int { positions.count }
 }
 
+extension PixelImage {
+    /// Whether 9 x 9 pixels around `at` have another color on average than in `other`.
+    func differs(from other: PixelImage, at: SIMD2<Float>, by limit: Int32 = 10) -> Bool {
+        let a = pixels.contents().assumingMemoryBound(to: SIMD4<UInt8>.self), b = other.pixels.contents().assumingMemoryBound(to: SIMD4<UInt8>.self)
+        let x = min(max(Int(at.x), 4), width - 5), y = min(max(Int(at.y), 4), height - 5)
+        var sum = SIMD4<Int32>.zero
+        for v in y - 4...y + 4 { for u in x - 4...x + 4 { sum &+= SIMD4<Int32>(truncatingIfNeeded: a[v * width + u]) &- SIMD4<Int32>(truncatingIfNeeded: b[v * width + u]) } }
+        return max(abs(sum.x), abs(sum.y), abs(sum.z)) > limit * 81
+    }
+}
+
 /// Finds the features of photos on the GPU.
 final class FeatureFinder {
     /// Matches `Keypoint` in Features.metal.
@@ -44,24 +55,27 @@ final class FeatureFinder {
     private static let candidates = 1 << 17
 
     private let gpu: GPU
-    private let brightness, blur, halve, extrema, orientations, descriptors: MTLComputePipelineState
+    private let brightness, blur, halve, extrema, orientations, descriptors, shapes, slantedOrientations, slantedDescriptors: MTLComputePipelineState
 
     init(gpu: GPU) throws {
         self.gpu = gpu
         func pipeline(_ name: String) throws -> MTLComputePipelineState { try gpu.pipeline(name, in: "Features") }
         (brightness, blur, halve) = (try pipeline("brightness"), try pipeline("blur"), try pipeline("halve"))
         (extrema, orientations, descriptors) = (try pipeline("extrema"), try pipeline("orientations"), try pipeline("descriptors"))
+        (shapes, slantedOrientations, slantedDescriptors) = (try pipeline("shapes"), try pipeline("slantedOrientations"), try pipeline("slantedDescriptors"))
     }
 
     /// At most `limit` features per photo. Large ones are the most reliable, but the largest of a photo may all sit in one
     /// busy texture. So every part of the photo first gives its largest one, then its second largest, and so on.
-    func find(_ images: [PixelImage], limit: Int = 8192) throws -> [Features] {
+    /// `contrast` is the least a feature must stand out, as a share of the brightest. `slanted` recognizes surfaces from other sides, but
+    /// takes several times as long. `keeps` may leave some out by where they are in which image.
+    func find(_ images: [PixelImage], limit: Int = 8192, contrast: Float = 0.02 / 3, slanted: Bool = false, where keeps: ((Int, SIMD2<Float>) -> Bool)? = nil) throws -> [Features] {
         try stride(from: 0, to: images.count, by: Self.atOnce).flatMap { start in
-            try autoreleasepool { try findTogether(Array(images[start..<min(start + Self.atOnce, images.count)]), limit) }
+            try autoreleasepool { try findTogether(Array(images[start..<min(start + Self.atOnce, images.count)]), limit, contrast, slanted) { i, at in keeps?(start + i, at) ?? true } }
         }
     }
 
-    private func findTogether(_ images: [PixelImage], _ limit: Int) throws -> [Features] {
+    private func findTogether(_ images: [PixelImage], _ limit: Int, _ contrast: Float, _ slanted: Bool, _ keeps: (Int, SIMD2<Float>) -> Bool) throws -> [Features] {
         // Small photos are doubled first, which finds many more small features.
         let zooms = images.map { max($0.width, $0.height) <= 1600 ? 2 : 1 }
         let octaves = zip(images, zooms).map { Self.octaves(width: $0.width * $1, height: $0.height * $1) }
@@ -78,9 +92,10 @@ final class FeatureFinder {
             for i in images.indices {
                 try encodePyramid(commands, images[i], zoom: zooms[i], octaves[i], pyramids[i])
                 try commands.compute { encoder in
-                    var most = UInt32(Self.candidates)
+                    var most = UInt32(Self.candidates), peak = contrast
                     encoder.set(extrema, [0: pyramids[i], 3: counts, 4: found[i]], offsets: [3: i * 4])
                     encoder.setBytes(&most, length: 4, index: 2)
+                    encoder.setBytes(&peak, length: 4, index: 5)
                     for var octave in octaves[i] {
                         encoder.setBytes(&octave, length: MemoryLayout<Octave>.stride, index: 1)
                         encoder.dispatchThreads(MTLSize(width: Int(octave.width) - 2, height: Int(octave.height) - 2, depth: Self.levels),
@@ -93,7 +108,7 @@ final class FeatureFinder {
         var chosen = images.indices.map { i -> [Keypoint] in
             let all = found[i].array(of: Keypoint.self, count: min(Int(counts.contents().load(fromByteOffset: i * 4, as: UInt32.self)), Self.candidates))
             // The GPU finds them in any order, so break ties by position to always get the same result.
-            let sorted = all.sorted { ($0.size, $0.y, $0.x) > ($1.size, $1.y, $1.x) }
+            let sorted = all.filter { keeps(i, (SIMD2($0.x, $0.y) * Float(1 << $0.octave) + 0.5) / Float(zooms[i])) }.sorted { ($0.size, $0.y, $0.x) > ($1.size, $1.y, $1.x) }
             guard sorted.count > limit else { return sorted }
             let side = Float(max(images[i].width, images[i].height) * zooms[i]) / Float(Self.parts)
             var counts = [Int](repeating: 0, count: Self.parts * Self.parts)
@@ -106,18 +121,25 @@ final class FeatureFinder {
             return turns.sorted { $0 < $1 }.prefix(limit).map { sorted[$0.k] }
         }
         let angles = try chosen.indices.map { try buffer("angles", $0, chosen[$0].count * 8) }
-        try describe("orient features", orientations, chosen, octaves, pyramids, into: angles)
+        var forms: [[SIMD4<Float>]] = []
+        if slanted {
+            let found = try chosen.indices.map { try buffer("shapes", $0, chosen[$0].count * 16) }
+            try describe("shape features", shapes, chosen, octaves, pyramids, into: found)
+            forms = chosen.indices.map { found[$0].array(of: SIMD4<Float>.self, count: chosen[$0].count) }
+        }
+        try describe("orient features", slanted ? slantedOrientations : orientations, chosen, octaves, pyramids, forms, into: angles)
         for i in chosen.indices {
             let own = angles[i].contents().assumingMemoryBound(to: SIMD2<Float>.self)
-            var oriented: [Keypoint] = []
+            var oriented: [Keypoint] = [], shapesOf: [SIMD4<Float>] = []
             oriented.reserveCapacity(chosen[i].count * 2)
             for (k, var keypoint) in chosen[i].enumerated() {
-                for n in 0..<2 where own[k][n] > -50 { keypoint.angle = own[k][n]; oriented.append(keypoint) }
+                for n in 0..<2 where own[k][n] > -50 { keypoint.angle = own[k][n]; oriented.append(keypoint); if slanted { shapesOf.append(forms[i][k]) } }
             }
             chosen[i] = Array(oriented.prefix(limit))
+            if slanted { forms[i] = Array(shapesOf.prefix(limit)) }
         }
         let bytes = try chosen.indices.map { try buffer("descriptors", $0, chosen[$0].count * Features.descriptorSize) }
-        try describe("describe features", descriptors, chosen, octaves, pyramids, into: bytes)
+        try describe("describe features", slanted ? slantedDescriptors : descriptors, chosen, octaves, pyramids, forms, into: bytes)
 
         return images.indices.map { i in
             var result = Features()
@@ -193,12 +215,15 @@ final class FeatureFinder {
 
     /// Runs `pipeline` for every keypoint of every photo.
     private func describe(_ stage: String, _ pipeline: MTLComputePipelineState, _ keypoints: [[Keypoint]], _ octaves: [[Octave]], _ pyramids: [MTLBuffer],
-                          into output: [MTLBuffer]) throws {
+                          _ shapes: [[SIMD4<Float>]] = [], into output: [MTLBuffer]) throws {
         try gpu.run(stage) { commands in
             try commands.compute { encoder in
                 for i in keypoints.indices where !keypoints[i].isEmpty {
                     encoder.set(pipeline, [0: pyramids[i], 2: try gpu.upload(keypoints[i], as: "features.keypoints.\(i)"), 3: output[i]])
                     encoder.setBytes(octaves[i], length: octaves[i].count * MemoryLayout<Octave>.stride, index: 1)
+                    var count = UInt32(octaves[i].count)
+                    encoder.setBytes(&count, length: 4, index: 4)
+                    if !shapes.isEmpty { encoder.setBuffer(try gpu.upload(shapes[i], as: "features.forms.\(i)"), offset: 0, index: 5) }
                     encoder.dispatch(threads: keypoints[i].count)
                 }
             }

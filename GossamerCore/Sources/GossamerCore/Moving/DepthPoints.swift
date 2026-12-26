@@ -44,14 +44,14 @@ struct DepthPoints {
         return (values[k] * (1 - a) + values[k + 1] * a) * (1 - b) + (values[k + w] * (1 - a) + values[k + w + 1] * a) * b
     }
 
-    /// `picture` is what the camera saw, at its size.
-    func points(_ picture: PixelImage) -> [ColmapScene.Point] {
+    /// `picture` is what the camera saw, at its size. `isHidden` says where that isn't the room, from 0 to 1 across and down.
+    func points(_ picture: PixelImage, isHidden: (SIMD2<Float>) -> Bool = { _ in false }) -> [ColmapScene.Point] {
         let step = Self.step * Float(max(camera.width, camera.height)) / 1920, colors = picture.pixels.array(of: SIMD4<UInt8>.self, count: picture.width * picture.height)
         var result: [ColmapScene.Point] = []
         for y in stride(from: step / 2, to: Float(camera.height), by: step) {
             for x in stride(from: step / 2, to: Float(camera.width), by: step) {
                 let inverse = scale * Self.sample(nearness, camera, [x, y]) + shift
-                guard inverse > 1 / far else { continue }
+                guard inverse > 1 / far, !isHidden([x / Float(camera.width), y / Float(camera.height)]) else { continue }
                 let ray = SIMD3((SIMD2(x, y) - camera.center) / camera.focal, 1) / inverse - camera.translation, r = camera.rotation, c = colors[Int(y) * camera.width + Int(x)]
                 result.append(.init(position: r.0 * ray.x + r.1 * ray.y + r.2 * ray.z, color: SIMD3(c.x, c.y, c.z)))
             }

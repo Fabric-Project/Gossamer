@@ -9,11 +9,11 @@ photos in memory, so a take of more than about 10 s needs to be trained in parts
 ## How it works
 
 1. **Line up the movies.** By timecode if they have it, otherwise by sound.
-2. **Find the empty room.** Each camera's median over the whole take.
+2. **Find the empty room.** Each camera's median over the whole take, without the people that macOS's Vision framework finds.
 3. **Find the cameras.** VGGT-μ guesses them from the empty rooms and from 8 moments. Matching details makes each guess exact: of the room, of its
    flat floor, and of whoever moves at 16 moments. The guess that lets the most details agree wins.
 4. **Make starting points.** For the room: matched details, and depth from each empty room. For whoever moves: the space where all cameras see
-   something that differs from the empty room.
+   people. If there are none, where they see something that differs from the empty room.
 5. **Train,** with splats that move, and opacity fading.
 6. **Write a `.trigsbin`,** which Splat Loader already reads.
 
@@ -41,9 +41,9 @@ Scores are for the arc of 4 (cameras 37, 17, 05, 02) of apt-dance-01, 2 s, betwe
 2. **Cameras from movies. Done for the arc, not in general:** the worst pair is 1.8 px off, with lens and sync found by Gossamer itself, in about
    30 s. Training from them gives 24.2 / 19.9. The goal was at most 2.5 px. But of 8 other sets of 4 cameras of the same dance only 2 reach
    that. Five have a camera that is far off, and Gossamer says so. [Details](4DGS.md#cameras-found-by-gossamer).
-3. **Starting points. Done, just below the goal for the full frame:** 24.6 / 19.1 from 4 movie files and nothing else, in about 105 s. The goal
+3. **Starting points. Done:** 25.6 / 21.6 from 4 movie files and nothing else, in about 130 s. The goal
    was at least 23.7 / 19.2. [Details](4DGS.md#from-movies-alone).
-4. **Another take. Done, and much worse:** 17.3 / 17.4 on spidermen-01, which was not used for any choice above. There was no target.
+4. **Another take. Done, and much worse:** 19.3 / 17.8 on spidermen-01, which was not used for any choice above. There was no target.
    [Details](4DGS.md#another-recording).
 5. **The app. Done:** drop the movies in, watch it train, play it, export it.
 
@@ -52,6 +52,6 @@ Everything stays on the `4DGS` branch until it works on more than one recording.
 ## Risks
 
 - **Camera matching.** Works for some layouts only, see step 2. Cameras far from all others, and pairs that see little of the same floor, are what fails.
-- **The empty room.** A performer who stays in one place becomes part of it, and dark clothes in a dark room barely differ from it. Then silhouettes
-  have holes. SAM 2 would fix that, at the price of another network.
+- **The empty room.** Where somebody covers it in more than 9 of 10 frames, it still shows them. Animals and machines still become part of it if
+  they stay in one place.
 - **One clip.** Every choice so far was made on the same 2 s, and step 4 shows that they don't carry over to every recording.

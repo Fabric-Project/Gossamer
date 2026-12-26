@@ -186,7 +186,7 @@ public final class CameraFinder {
     public func find(_ movies: MovieSet) throws -> Reconstruction { try find(movies, rooms: movies.emptyRooms(device: refiner.gpu.device)) }
 
     /// `progress` runs from 0 to 1.
-    func find(_ movies: MovieSet, rooms: [(info: PhotoInfo, photo: DecodedPhoto)], _ progress: (Double) throws -> Void = { _ in }) throws -> Reconstruction {
+    func find(_ movies: MovieSet, rooms: [MovieSet.Room], _ progress: (Double) throws -> Void = { _ in }) throws -> Reconstruction {
         guard movies.movies.count >= 3 else { throw GossamerError.scene("Gossamer needs at least 3 movies") }
         (timings, log) = ([], [])
         var clock = Date()

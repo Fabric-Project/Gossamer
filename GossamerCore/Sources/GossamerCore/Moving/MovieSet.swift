@@ -176,8 +176,16 @@ public struct MovieSet: Sendable {
         CMTime(seconds: (((starts[movie] + seconds) * frameRates[movie]).rounded() + 0.5) / frameRates[movie], preferredTimescale: 600_000)
     }
 
-    /// What each camera sees without whoever moves: per pixel, the middle one of frames spread over the whole movie.
-    func emptyRooms(frames: Int = 40, device: MTLDevice) throws -> [(info: PhotoInfo, photo: DecodedPhoto)] {
+    /// What a camera sees without whoever moves
+    struct Room {
+        var info: PhotoInfo, photo: DecodedPhoto
+        /// 1 where somebody hides it nearly always
+        var hidden: [UInt8]
+        var hasPeople: Bool
+    }
+
+    /// Per pixel, the middle one of frames spread over the whole movie, without those that show people there.
+    func emptyRooms(frames: Int = 40, device: MTLDevice) throws -> [Room] {
         try movies.indices.map { i in
             try autoreleasepool {
                 let url = movies[i], step = (starts[i] + length) / Double(frames)
@@ -187,8 +195,11 @@ public struct MovieSet: Sendable {
                 let decoded = try concurrentMap(images.count) { try DecodedPhoto(images[$0], info, device: device) }
                 guard decoded.allSatisfy({ $0.pixels.length == decoded[0].pixels.length }), let result = device.makeBuffer(length: decoded[0].pixels.length, options: .storageModeShared)
                 else { throw GossamerError.gpu("not enough memory for the movies") }
+                let people = try concurrentMap(images.count) { People.mask(images[$0], width: info.width, height: info.height) }
+                let hidden = People.remove(people, from: decoded.map(\.pixels))
                 Self.median(decoded.map(\.pixels), into: result)
-                return (info, DecodedPhoto(pixels: result, width: info.width, height: info.height, space: decoded[0].space))
+                return Room(info: info, photo: DecodedPhoto(pixels: result, width: info.width, height: info.height, space: decoded[0].space),
+                            hidden: hidden, hasPeople: people.count { $0 != nil } * 2 > people.count)
             }
         }
     }

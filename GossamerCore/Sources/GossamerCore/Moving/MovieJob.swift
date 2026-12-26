@@ -32,7 +32,7 @@ public final class MovieJob {
     /// The moving splat's own frames. Every camera's nearest frames are used.
     public let frameCount: Int, frameRate: Double
     private let gpu: GPU, processor: ImageProcessor, finder: CameraFinder, depthModel: URL
-    private var rooms: [(info: PhotoInfo, photo: DecodedPhoto)] = [], estimate: Estimate
+    private var rooms: [MovieSet.Room] = [], estimate: Estimate
     /// Seconds per part so far, and what was found along the way.
     public private(set) var timings: [(part: String, seconds: Double)] = [], log: [String] = []
 
@@ -56,7 +56,7 @@ public final class MovieJob {
 
     private static func estimate(_ movies: MovieSet, _ settings: MovieSettings) -> Estimate {
         let photos = Double(frames(movies, settings).count * movies.movies.count), count = Double(movies.movies.count)
-        return Estimate(planned: [3.2 * count * (count - 1), 4 + 0.03 * photos, 70]) // Each camera is compared with each other one
+        return Estimate(planned: [1.5 * count + 3.2 * count * (count - 1), 6 + 0.03 * photos, 72]) // Each camera is compared with each other one
     }
 
     /// Seconds the whole job will take, before it starts.
@@ -115,6 +115,10 @@ public final class MovieJob {
         nonisolated(unsafe) let device = gpu.device
         let movies = movies, rooms = rooms, begin = settings.start, frameRate = frameRate, shots = found.shots
         let smallRooms = try shots.indices.map { try corrected($0, [rooms[shots[$0].photo].photo], size($0, VisualHull.longestSide), filter: .triangle)[0] }
+        // Animals and machines only show in how they differ from the room.
+        let findsPeople = rooms.count { $0.hasPeople } * 2 > rooms.count
+        log.append("silhouettes of " + (findsPeople ? "people" : "whatever differs from the empty room")
+            + ", room never seen: " + rooms.map { String(format: "%.1f%%", 100 * Double($0.hidden.count { $0 == 1 }) / Double($0.hidden.count)) }.joined(separator: " "))
         for (done, range) in ranges.enumerated() {
             try self.report(.preparing, 0.8 * Double(done) / Double(ranges.count), to: report)
             try autoreleasepool {
@@ -137,7 +141,8 @@ public final class MovieJob {
                     try corrected(i, chosen.map { read[i][$0 - range.lowerBound].photo }, size(i, VisualHull.longestSide), filter: .triangle)
                 }
                 let made = try concurrentMap(chosen.count * shots.count) { k in
-                    VisualHull.Silhouette(small[k % shots.count][k / shots.count], room: smallRooms[k % shots.count])
+                    let (i, picture) = (k % shots.count, small[k % shots.count][k / shots.count])
+                    return VisualHull.Silhouette(picture, room: smallRooms[i], people: findsPeople ? People.mask(picture) : nil)
                 }
                 for (k, frame) in chosen.enumerated() {
                     let views = made[k * shots.count..<(k + 1) * shots.count]
@@ -171,7 +176,12 @@ public final class MovieJob {
             let picture = try corrected(i, [rooms[shots[i].photo].photo], input)[0]
             let depth = DepthPoints(ideal[i].resized(width: input.width, height: input.height), nearness: try network.predict(picture), known: known)
             if depth == nil { log.append("no depth for camera \(i + 1)") }
-            room += depth?.points(picture) ?? []
+            let (own, bend, seen, w, h) = (shots[i].camera, shots[i].distortion, rooms[shots[i].photo], ideal[i].width, ideal[i].height)
+            room += depth?.points(picture) { at in
+                let place = bend.apply((at * SIMD2(Float(w), Float(h)) - ideal[i].center) / ideal[i].focal) * own.focal + own.center
+                guard place.x >= 0, place.y >= 0, place.x < Float(own.width), place.y < Float(own.height) else { return false }
+                return seen.hidden[Int(place.y) * own.width + Int(place.x)] == 1
+            } ?? []
         }
         room = DepthPoints.thinned(room)
         log.append("points in the room: \(found.points.count) matched, \(room.count) from depth")

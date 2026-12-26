@@ -264,10 +264,32 @@ Silhouettes and depth for the starting points still came from the prototype here
 |---|---|---|---|
 | Goal | | 23.7 | 19.2 |
 | Prototype's starting points, Gossamer's cameras | 3 | 24.2 | 19.9 |
-| Everything by Gossamer | 3 | **24.6** | **19.1** |
-| Colors of the starting points from well inside the silhouettes (now used) | 2 | 24.7 | 19.1 |
+| Everything by Gossamer | 3 | 24.6 | 19.1 |
+| Colors of the starting points from well inside the silhouettes | 2 | 24.7 | 19.1 |
+| **People found by [Vision](#telling-people-from-the-room) (now used)** | 3 | **25.6** | **21.6** |
 
-The full frame is 0.1 dB below the goal and 0.8 below the prototype's starting points. We haven't found out why.
+### Telling people from the room
+
+Until then, whoever moves was where a frame differs from the empty room, and the empty room was the middle of 40 frames. In the dance the
+performers hardly leave their places, so **they became part of the empty room, and only 18% of them was found.** Now macOS's own Vision
+framework finds people, and what they cover doesn't count towards the empty room. Measured against SAM 2, on 19 frames of the dance and 11 of
+spidermen-01:
+
+| | Dance: found | Overlap (IoU) | spidermen-01: found | Overlap (IoU) |
+|---|---|---|---|---|
+| Differs from the empty room | 18% | 0.17 | 95% | 0.81 |
+| Vision, one mask of everybody | 95% | 0.89 | 86% | 0.84 |
+| Vision, a mask of each | 91% | 0.88 | 96% | 0.95 |
+| **Both of Vision's together (now used)** | **97%** | **0.89** | **100%** | **0.97** |
+
+- It takes about 25 s more for 2 s of 4 movies: 45 ms per frame, and training is slower, starting with three times as many points on people.
+- The empty rooms got twice as many matched points, 3,121 instead of 1,420.
+- Using only the faster of Vision's two for the empty rooms saved 5 s, and lost up to 1.5 dB.
+- Where nobody is found in most frames, such as with animals or machines, it still goes by the difference from the empty room.
+
+Scores of the dance need the held-out cameras placed anew whenever Gossamer's cameras change. Without that they came out up to 10 dB too low.
+
+These were tried before, with the difference from the empty room:
 
 | Tried, one run each unless noted | Performers | Full frame | Total time | GPU memory |
 |---|---|---|---|---|
@@ -277,7 +299,7 @@ The full frame is 0.1 dB below the goal and 0.8 below the prototype's starting p
 | 5 s, trained twice as long | 24.7 | 19.0 | 190 s | 8.2 GB |
 
 - **5 s are as good as 2 s** where we can compare them, so memory is what limits the length.
-- 2 s take about 105 s on an M1 Max: 31 s for the cameras, 7 for the frames, 65 for training.
+- 2 s took about 105 s on an M1 Max, and take about 130 s now: 45 for the cameras, 12 for the frames, 75 for training.
 - Beyond the arc it falls apart, as before: 15.6 to 21.1 dB for performers at cameras 14, 20 and 28.
 - FlashDepth in Swift matches MPS-FlashDepth: on a photo of Truck they differ by at most 0.05, where values go from 0 to 39.
 
@@ -286,16 +308,17 @@ The full frame is 0.1 dB below the goal and 0.8 below the prototype's starting p
 spidermen-01 played no part in any choice above. Cameras 27, 22, 42 and 01 are 37 to 48° apart. We picked them, held-out cameras 12 and 10
 between them, and the 2 s from 15 s on before the first run. The held-out movies helped to find the cameras, but not in training.
 
-| Held out | Performers (1 run) | Full frame (4 runs) |
-|---|---|---|
-| Camera 12 | 18.8 | 17.7 |
-| Camera 10 | 15.9 | 17.0 |
+| Held out | Performers before (1 run) | Performers now (3 runs) | Full frame before (4 runs) | Full frame now (3 runs) |
+|---|---|---|---|---|
+| Camera 12 | 18.8 | 20.8 | 17.7 | 18.4 |
+| Camera 10 | 15.9 | 17.8 | 17.0 | 17.3 |
 
-**That is far worse than the dance,** and these are not comparable to the last dB: performers are judged by Gossamer's own silhouettes here.
+**That is far worse than the dance,** and these are not comparable to the last dB: performers are judged by Gossamer's own silhouettes here. Those changed as well, so before
+and now can only be compared strictly for the full frame.
 
-- **Silhouettes are the first suspect.** They cover 23 to 28% of each picture, against 5 to 9% in the dance, and the points on performers
-  reach their limit of 20,000 at every moment. Either performers fill that much, or the empty room is wrong. Not checked by eye.
-- **Cameras are not the main reason with 6 movies:** 0.6 to 2.5% of their distance off, against the reference solved from 37 cameras.
+- **Silhouettes were not the main reason.** SAM 2 says that performers really fill 24% of the picture, and most of that was found before.
+  What limits this recording is still open.
+- **Cameras are not the main reason with 6 movies:** 0.6 to 2.5% of their distance off, against the reference solved from 37 cameras (before Vision).
 - **With only the 4 movies, cameras are up to 4.4° off, and Gossamer doesn't warn.** Its warning counts matches, and there were enough of them.
 - 6 movies take 102 s to find the cameras, because each is compared with each other one.
 
@@ -304,7 +327,8 @@ between them, and the 2 s from 15 s on before the first run. The held-out movies
 | | Idea | From | Why |
 |---|---|---|---|
 | Done | Constant opacity fading | 4C4D | [2.5 dB with 4 cameras](#fading) |
-| 1 | Silhouettes that don't rely on an empty room, such as SAM 2's | [spidermen-01](#another-recording) | The first suspect for the worst result we have |
+| Done | Silhouettes that don't rely on an empty room | our numbers | [2.5 dB on the full frame, 0.9 on performers](#telling-people-from-the-room) |
+| 1 | Find out what limits spidermen-01 | [our worst result](#another-recording) | Silhouettes and, with 6 movies, cameras are ruled out as the main reason |
 | Done | Background starting points from depth | all but 4C4D | [About 3 dB on the full frame with 4 cameras](#starting-points-from-depth) |
 | 2 | A loss from depth | all but 4C4D | The largest gain in the 6-camera paper, but our depth is 3 to 9% off |
 | 3 | New splats where checked depth finds a hole | D²-4DGS | The largest single part of its gain |

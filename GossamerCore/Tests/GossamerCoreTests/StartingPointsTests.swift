@@ -31,6 +31,27 @@ import simd
         #expect((60 * 80..<72 * 92).contains(mask.count { $0 == 1 }))
     }
 
+    @Test func silhouetteOfPeopleIsWhereTheyAre() {
+        // They look just like the room, which hid them before.
+        let room = picture { x, y in SIMD4(repeating: UInt8(100 + (x + y) % 8)) }
+        #expect(!VisualHull.Silhouette(room, room: room).mask.contains(1))
+        var people = [UInt8](repeating: 0, count: 480 * 270)
+        for y in 100..<180 { for x in 200..<260 { people[y * 480 + x] = 1 } }
+        let found = VisualHull.Silhouette(room, room: room, people: people)
+        #expect(found.mask.count { $0 == 1 } == 64 * 84 && found.core.count { $0 == 1 } == 56 * 76)
+        #expect(People.mask(room) == nil)
+    }
+
+    /// Somebody stands at one place in 7 of 10 frames, and at another in all of them.
+    @Test func peopleWhoStayAreNotPartOfTheRoom() {
+        let frames = (0..<10).map { k in picture { x, _ in SIMD4(repeating: x < 100 && k < 7 || x >= 400 ? 200 : UInt8(48 + k % 5)) }.pixels }
+        let masks = (0..<10).map { k -> [UInt8]? in (0..<270 * 480).map { i in i % 480 < 100 && k < 7 || i % 480 >= 400 ? 1 : 0 } }
+        let hidden = People.remove(masks, from: frames), room = device.makeBuffer(length: frames[0].length)!
+        MovieSet.median(frames, into: room)
+        let colors = room.array(of: SIMD4<UInt8>.self, count: 480 * 270)
+        #expect(colors.indices.allSatisfy { i in i % 480 < 400 ? (48...52).contains(colors[i].x) && hidden[i] == 0 : colors[i].x == 200 && hidden[i] == 1 })
+    }
+
     /// A ball in front of four cameras. What they see it in front of is a bit larger than the ball.
     @Test func hullIsWhereAllSeeSomebody() {
         let cameras = [-75, -25, 25, 75].map { camera(Float($0)) }, center = SIMD3<Float>(0.2, -1, 0.1), radius: Float = 0.5

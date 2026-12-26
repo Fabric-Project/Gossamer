@@ -15,12 +15,18 @@ struct VisualHull {
         var core: [UInt8] = []
         var colors: [SIMD4<UInt8>]
 
-        /// Where a picture differs from the empty room, without specks and holes, and slightly grown.
-        init(_ picture: PixelImage, room: PixelImage) {
-            (width, height) = (picture.width, picture.height)
+        /// `people` as `People` finds them, slightly grown. Without them, where a picture differs from the empty room, without specks and holes.
+        init(_ picture: PixelImage, room: PixelImage, people: [UInt8]? = nil) {
+            (width, height, mask) = (picture.width, picture.height, [])
             let (w, h) = (width, height), count = w * h
             precondition(room.width == w && room.height == h)
             colors = picture.pixels.array(of: SIMD4<UInt8>.self, count: count)
+            if let people {
+                mask = people
+                core = spread(5, false)
+                mask = spread(5, true)
+                return
+            }
             let empty = room.pixels.contents().assumingMemoryBound(to: SIMD4<UInt8>.self)
             var difference = [SIMD4<Int16>](repeating: .zero, count: count), across = difference
             for i in 0..<count { difference[i] = SIMD4<Int16>(truncatingIfNeeded: colors[i]) &- SIMD4<Int16>(truncatingIfNeeded: empty[i]) }

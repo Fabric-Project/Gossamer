@@ -8,10 +8,9 @@ splits, so compare numbers only within one paper.
 
 ## Plan
 
-1. **Many cameras first.** Get the whole path working in the best case: train, write a `.trigsbin`, play it. In progress, see
-   [below](#what-we-measured).
-2. **Then remove cameras.** From 22 to 12, 8, 6 and 4, always scored on the same 5 held-out cameras. This shows where it breaks, and how.
-3. **Then add ideas from the papers**, one at a time, at the camera count where it breaks. The order is [below](#what-to-try-in-order).
+1. **Many cameras first.** Done: it trains, writes a `.trigsbin`, and plays smoothly. See [below](#what-we-measured).
+2. **Then remove cameras.** Done: 12 are nearly as good as 22, and it breaks [between 8 and 4](#fewer-cameras).
+3. **Then add ideas from the papers**, one at a time, at 6 cameras. The order is [below](#what-to-try-in-order).
 
 ## Few cameras
 
@@ -99,21 +98,59 @@ Performers are scored at one moment, halfway between two starting moments. Full 
 
 - **It works from end to end.** For a 1 s clip, Splat Loader's own reader and motion shader give the same picture: its scores are
   within 0.02 dB of ours.
-- **Motion brings nothing yet.** With and without velocity score the same. The splats learned to blink instead of moving: their median
-  lifetime shrank from 0.13 s to 0.05 s, about 1.5 frames. So each moment is mostly learned on its own.
-- A clip is still 2 dB behind a splat of one frame. That is the gap to close before removing cameras.
+- **Motion hardly matters here.** Splats learned to blink instead of moving: their median lifetime shrank from 0.13 s to 0.05 s, about
+  1.5 frames. The clip still plays smoothly.
+- A clip is still 2 dB behind a splat of one frame. 
+
+### Fewer cameras
+
+The same 2 s and 3,000 iterations, about 67 s each. The cameras left are spread as far apart as possible. Performers are now scored at 20
+moments per held-out camera, inside masks that SAM 2 tracked, so these numbers are lower than those above and can't be compared with
+them. Camera 33's mask misses part of the performers in every run.
+
+**This is still a best case:** poses always come from all 27 cameras, and starting points from the 22, except in the last two rows.
+
+| Cameras | Photos it learned from | Held out, full frame | Performers | Performers, velocity off | Change between frames |
+|---|---|---|---|---|---|
+| 22 | 33.6 | 25.3 | 27.0, 27.0 | 26.7, 27.3 | 26.1 |
+| 12 | 34.7 | 23.5 | 26.4 | 26.5 | 25.8 |
+| 8 | 36.0 | 21.7 | 24.4 | 23.8 | 24.7 |
+| 6 | 35.3 | 17.9 | 22.2, 21.7 | 22.1, 19.7 | 23.6 |
+| 4 | 37.8 | 15.0 | 17.4 | 17.3 | 22.7 |
+| 6, from their own starting points | 36.2 | 15.2 | 20.5 | 19.3 | 23.2 |
+| 4, from their own starting points | 37.7 | 13.1 | 14.3 | 13.6 | 22.5 |
+
+All in dB. Two numbers are two seeds. The last column compares how the performers change from one frame to the next with how they change
+in the video; a frozen picture would get 23.0.
+
+- **12 cameras lose 0.6 dB on the performers. The collapse is between 8 and 4.** With 4, movement is no better than a frozen picture.
+- **It learns the photos better while the truth gets worse:** 33.6 to 37.8 dB on photos it learned from, 27.0 to 17.4 on the others. The
+  splats match each photo from the wrong places, which is the problem 4C4D describes.
+- **Starting points matter:** 6 and 4 cameras lose another 1.7 and 3.0 dB when they have to find their own.
+- **At 6 cameras two seeds differ by up to 2.4 dB,** because one held-out camera is sometimes lost altogether. A change needs at least 3
+  seeds before we believe it.
+
+Motion, tested by learning from every other frame and scoring the frames in between, one seed:
+
+| Cameras | Velocity on | Velocity off |
+|---|---|---|
+| 22 | 25.7 | 24.7 |
+| 6 | 20.3 | 18.7, or level without the one lost camera |
+
+Velocity helps with 22 cameras: 1 dB in unseen frames, and 0.5 dB in the change between frames with both seeds. It does not rescue few
+cameras.
 
 ## What to try, in order
 
 | | Idea | From | Why |
 |---|---|---|---|
-| 1 | Make splats move: start with velocities from tracked points or matches between moments, and keep lifetimes from shrinking | our numbers | Velocities start at zero, and blinking is the easier way out |
-| 2 | Constant opacity fading | 4C4D | A few lines, no network |
-| 3 | Depth loss, on the background first | all but 4C4D | The largest gain in the 6-camera paper |
-| 4 | New splats where checked depth finds a hole | D²-4DGS | The largest single part of its gain |
+| 1 | Constant opacity fading | 4C4D | A few lines, no network, and aimed at the very problem we measured |
+| 2 | Starting points and a loss from depth, on the background first | all but 4C4D | The largest gain in the 6-camera paper, and starting points cost us 1.7 to 3 dB |
+| 3 | New splats where checked depth finds a hole | D²-4DGS | The largest single part of its gain |
+| 4 | Make splats move: starting velocities from tracked points, and lifetimes that can't shrink | our numbers | For slow motion and frames in between. Not what breaks few cameras |
 | 5 | Invented views | the 6-camera paper | Last: a large network, and it hardly helps performers |
 
-For 3 and 4 we have FlashDepth on MPSGraph, and stereo depth would be new.
+For 2 and 3 we have FlashDepth on MPSGraph, and stereo depth would be new.
 
 ## To read next
 

@@ -97,12 +97,12 @@ final class GPU {
         for commands in submitted { try self.wait(for: commands, "deferred stages") }
     }
 
-    private func makeCommands() throws -> MTLCommandBuffer {
+    func makeCommands() throws -> MTLCommandBuffer {
         guard let commands = queue.makeCommandBuffer() else { throw GossamerError.gpu("no command buffer") }
         return commands
     }
 
-    private func wait(for commands: MTLCommandBuffer, _ stage: String) throws {
+    func wait(for commands: MTLCommandBuffer, _ stage: String) throws {
         commands.waitUntilCompleted()
         if let error = commands.error { throw GossamerError.gpu("\(stage): \(error.localizedDescription)") }
     }

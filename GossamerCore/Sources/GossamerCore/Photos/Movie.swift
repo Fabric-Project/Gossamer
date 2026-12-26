@@ -1,4 +1,5 @@
 import AVFoundation
+import Metal
 import Synchronization
 
 /// Picks the frames of a movie that make good photos: sharp ones, about evenly spaced along the camera's way.
@@ -53,8 +54,8 @@ enum Movie {
         }
     }
 
-    /// Reads the whole movie once, small.
-    private static func scan(_ url: URL, _ progress: (Double) throws -> Void) throws -> [Frame] {
+    /// Reads the whole movie once, small. The GPU looks at frames while the next ones are decoded.
+    static func scan(_ url: URL, _ progress: (Double) throws -> Void) throws -> [Frame] {
         let failure = GossamerError.scene("\(url.lastPathComponent) can't be read")
         let asset = AVURLAsset(url: url)
         nonisolated(unsafe) var found: (track: AVAssetTrack, size: CGSize, length: CMTime)?
@@ -66,91 +67,34 @@ enum Movie {
         let scale = min(1, 640 / max(size.width, size.height))
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
-            kCVPixelBufferWidthKey as String: Int(size.width * scale / 2) * 2, kCVPixelBufferHeightKey as String: Int(size.height * scale / 2) * 2])
+            kCVPixelBufferWidthKey as String: Int(size.width * scale / 2) * 2, kCVPixelBufferHeightKey as String: Int(size.height * scale / 2) * 2,
+            kCVPixelBufferMetalCompatibilityKey as String: true])
         output.alwaysCopiesSampleData = false
         guard reader.canAdd(output) else { throw failure }
         reader.add(output)
         guard reader.startReading() else { throw failure }
         defer { reader.cancelReading() }
+        guard let device = MTLCreateSystemDefaultDevice() else { throw GossamerError.gpu("no GPU") }
+        let gpu = try GPU(device: device)
 
-        var frames: [Frame] = [], before: Small?, way: Float = 0
+        var times: [CMTime] = [], scorer: FrameScorer?
         while let sample = output.copyNextSampleBuffer() {
-            try autoreleasepool {
-                guard let pixels = CMSampleBufferGetImageBuffer(sample) else { return }
-                CVPixelBufferLockBaseAddress(pixels, .readOnly)
-                defer { CVPixelBufferUnlockBaseAddress(pixels, .readOnly) }
-                guard let base = CVPixelBufferGetBaseAddressOfPlane(pixels, 0) else { return }
-                let small = Small(base.assumingMemoryBound(to: UInt8.self), width: CVPixelBufferGetWidthOfPlane(pixels, 0), height: CVPixelBufferGetHeightOfPlane(pixels, 0),
-                                  stride: CVPixelBufferGetBytesPerRowOfPlane(pixels, 0))
-                let time = CMSampleBufferGetPresentationTimeStamp(sample)
-                way += before.map { small.movement(since: $0) } ?? 0
-                frames.append(Frame(time: time, way: way, sharpness: small.sharpness))
-                before = small
-                if frames.count % 15 == 1 { try progress(min(time.seconds / max(length.seconds, 0.001), 1)) }
-            }
+            guard let pixels = CMSampleBufferGetImageBuffer(sample) else { continue }
+            let own = try scorer ?? FrameScorer(width: CVPixelBufferGetWidth(pixels), height: CVPixelBufferGetHeight(pixels), gpu: gpu)
+            scorer = own
+            try autoreleasepool { try own.add(pixels) }
+            times.append(CMSampleBufferGetPresentationTimeStamp(sample))
+            if times.count % 15 == 1 { try progress(min(times.last!.seconds / max(length.seconds, 0.001), 1)) }
         }
-        guard reader.status == .completed, !frames.isEmpty else { throw failure }
+        guard reader.status == .completed, let scorer else { throw failure }
+        try scorer.finish()
+        var way: Float = 0
+        let frames = zip(times, scorer.scores).map { time, score in
+            way += score.movement
+            return Frame(time: time, way: way, sharpness: score.sharpness)
+        }
         try progress(1)
         return frames
-    }
-
-    /// Brightness of a frame at a size where movement is quick to measure.
-    private struct Small {
-        var values: [Int32] = []
-        var width, height: Int
-        var sharpness: Float
-
-        init(_ p: UnsafePointer<UInt8>, width w: Int, height h: Int, stride: Int) {
-            // Energy of the finest detail
-            var sum = 0
-            for y in Swift.stride(from: 1, to: h - 1, by: 2) {
-                let row = p + y * stride
-                for x in 1..<w - 1 {
-                    let d = 4 * Int(row[x]) - Int(row[x - 1]) - Int(row[x + 1]) - Int(row[x - stride]) - Int(row[x + stride])
-                    sum += d * d
-                }
-            }
-            sharpness = Float(sum) / Float(max(w * h / 2, 1))
-            let cell = max(1, max(w, h) / 96)
-            (width, height) = (w / cell, h / cell)
-            values.reserveCapacity(width * height)
-            for y in 0..<height { for x in 0..<width {
-                var total: Int32 = 0
-                for v in 0..<cell { for u in 0..<cell { total += Int32(p[(y * cell + v) * stride + x * cell + u]) } }
-                values.append(total / Int32(cell * cell))
-            } }
-        }
-
-        /// Median distance that patches of the picture moved, in widths.
-        func movement(since old: Small) -> Float {
-            let side = 12, reach = 12
-            guard old.width == width, old.height == height, width > 2 * reach + side, height > 2 * reach + side else { return 0 }
-            var moves: [Float] = []
-            values.withUnsafeBufferPointer { new in old.values.withUnsafeBufferPointer { old in
-                for y in stride(from: reach, through: height - reach - side, by: 10) { for x in stride(from: reach, through: width - reach - side, by: 10) {
-                    var low = Int32.max, high = Int32.min
-                    for v in 0..<side { for u in 0..<side { let p = old[(y + v) * width + x + u]; low = min(low, p); high = max(high, p) } }
-                    guard high - low > 12 else { continue } // Nothing to follow in a plain patch
-                    func difference(_ dx: Int, _ dy: Int, _ limit: Int32) -> Int32 {
-                        var sum: Int32 = 0
-                        for v in 0..<side {
-                            let a = (y + v) * width + x, b = (y + v + dy) * width + x + dx
-                            for u in 0..<side { sum += abs(old[a + u] - new[b + u]) }
-                            if sum >= limit { return limit }
-                        }
-                        return sum
-                    }
-                    // Staying put wins ties, so that noise is not movement.
-                    var best = difference(0, 0, .max), move = SIMD2<Int>.zero
-                    if best > 144 { for dy in -reach...reach { for dx in -reach...reach {
-                        let d = difference(dx, dy, best)
-                        if d < best { (best, move) = (d, SIMD2(dx, dy)) }
-                    } } }
-                    moves.append(Float(move.x * move.x + move.y * move.y).squareRoot())
-                } }
-            } }
-            return moves.isEmpty ? 0 : moves.sorted()[moves.count / 2] / Float(width)
-        }
     }
 
     /// Whole frames, upright and in SDR. A few seconds of movie per call are quickest.

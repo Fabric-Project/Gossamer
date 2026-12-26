@@ -2,9 +2,9 @@ import AVFoundation
 import Metal
 import Synchronization
 
-/// Lets only a few movies decode at once. All share the Mac's one or two video decoders, so more would only wait for each other and take memory.
+/// Limits how many movies decode at once, so that many of them don't fill the memory with frames that nobody needs yet.
 actor Decoders {
-    static let shared = Decoders(3)
+    static let shared = Decoders(8)
 
     private var free: Int
     private var waiting: [CheckedContinuation<Void, Never>] = []

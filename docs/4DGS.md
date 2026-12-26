@@ -195,7 +195,8 @@ cameras found themselves. Every 8th pixel then becomes a starting point. Arc of 
   cameras typically put the same spot 12% apart, partly because one sees past what blocks the other. We have not tried depth as a loss.
 - **Agreement is not worth requiring.** It drops most of the empty areas, and the two versions are too close to call.
 - **Behind the performers the full frame gets slightly worse,** by 0.3 to 0.7 dB.
-- It needs a picture of the empty room. With performers in frame, one camera's depth error rises from 9 to 17%.
+- The empty room needs no shot of its own: it is the median of 40 frames across the 32 s performance. That needs fixed cameras, and performers who
+  don't stay in one place. On a frame with performers, one camera's depth error rises from 9 to 17%.
 - ZipDepth is about as accurate, but its points cover less of the room. We only trained with FlashDepth.
 
 ### Cameras from the 4 videos alone

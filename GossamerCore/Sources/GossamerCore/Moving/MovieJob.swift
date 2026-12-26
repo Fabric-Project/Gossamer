@@ -31,7 +31,7 @@ public final class MovieJob {
     public let movies: MovieSet, settings: MovieSettings
     /// The moving splat's own frames. Every camera's nearest frames are used.
     public let frameCount: Int, frameRate: Double
-    private let gpu: GPU, processor: ImageProcessor, finder: CameraFinder, people: People
+    private let gpu: GPU, processor: ImageProcessor, finder: CameraFinder, people: People, moving: MovingGPU
     private var rooms: [MovieSet.Room] = [], estimate: Estimate
     /// Seconds per part so far, and what was found along the way.
     public private(set) var timings: [(part: String, seconds: Double)] = [], log: [String] = []
@@ -44,6 +44,7 @@ public final class MovieJob {
         processor = try ImageProcessor(gpu: gpu)
         finder = try CameraFinder(device: device, model: cameraModel)
         people = try People(gpu: gpu)
+        moving = try MovingGPU(gpu: gpu)
         (self.movies, self.settings) = (movies, settings)
         (frameCount, frameRate) = Self.frames(movies, settings)
         guard frameCount >= 2 else { throw GossamerError.scene("the movies end before the part that was chosen") }
@@ -78,7 +79,7 @@ public final class MovieJob {
     public func findCameras(_ report: (MovieProgress) throws -> Void = { _ in }) throws -> Reconstruction {
         try self.report(.findingCameras, 0, to: report)
         let start = Date()
-        if rooms.isEmpty { rooms = try movies.emptyRooms(people: people, device: gpu.device) }
+        if rooms.isEmpty { rooms = try movies.emptyRooms(people: people, moving) }
         timings = [("empty rooms", Date().timeIntervalSince(start))]
         let found = try finder.find(movies, rooms: rooms) { try self.report(.findingCameras, 0.15 + 0.85 * $0, to: report) }
         timings += finder.timings
@@ -96,7 +97,7 @@ public final class MovieJob {
         var clock = Date()
         func lap(_ part: String) { timings.append((part, Date().timeIntervalSince(clock))); clock = Date() }
         try self.report(.preparing, 0, to: report)
-        if rooms.isEmpty { rooms = try movies.emptyRooms(people: people, device: gpu.device) }
+        if rooms.isEmpty { rooms = try movies.emptyRooms(people: people, moving) }
         let ideal = found.shots.map { $0.distortion.corrected($0.camera) }
         /// Pictures of the camera of one shot, as if its lens was perfect
         func corrected(_ i: Int, _ pictures: [DecodedPhoto], _ size: (width: Int, height: Int), filter: ImageProcessor.Filter = .bicubic) throws -> [PixelImage] {
@@ -114,7 +115,7 @@ public final class MovieJob {
         var photos: [TrainingPhoto] = [], held: [HeldOutFrame] = [], silhouettes = [[VisualHull.Silhouette]](repeating: [], count: keys.count)
         let ranges = stride(from: 0, to: frameCount, by: atOnce).map { $0..<min($0 + atOnce, frameCount) }
         nonisolated(unsafe) let device = gpu.device
-        let movies = movies, rooms = rooms, begin = settings.start, duration = Double(frameCount) / frameRate, frameRate = frameRate, shots = found.shots
+        let movies = movies, rooms = rooms, begin = settings.start, frameRate = frameRate, shots = found.shots
         let smallRooms = try shots.indices.map { try corrected($0, [rooms[shots[$0].photo].photo], size($0, VisualHull.longestSide), filter: .triangle)[0] }
         // Animals and machines only show in how they differ from the room.
         let findsPeople = rooms.count { $0.hasPeople } * 2 > rooms.count
@@ -126,27 +127,29 @@ public final class MovieJob {
         func depth(_ views: [(picture: PixelImage, camera: Camera)]) throws -> [DepthMap] {
             zip(views, try network.predict(views)).map { DepthMap(camera: $0.camera, values: $1) }
         }
-        let readers = try concurrentMap(shots.count) { i in
-            let movie = shots[i].photo
-            return FrameReader(rooms[movie].info, from: movies.frameTime(movie, begin), to: movies.frameTime(movie, begin + duration), device: device)
+        // About 1 GB of frames wait in all, and at least a few of each movie.
+        let queues = try shots.map { shot in
+            let info = rooms[shot.photo].info, room = 1 << 30 / (shots.count * info.width * info.height * 4)
+            return try FrameQueue(info, at: (0..<self.frameCount).map { movies.frameTime(shot.photo, begin + Double($0) / frameRate) }, capacity: min(max(room, 4), 2 * atOnce), device: device)
         }
-        let check = Interruption.check
+        for queue in queues { queue.start() }
         for (done, range) in ranges.enumerated() {
             try self.report(.preparing, 0.8 * Double(done) / Double(ranges.count), to: report)
             try autoreleasepool {
-                let read = try concurrentMap(shots.count) { i -> [(photo: DecodedPhoto, time: Double)] in
-                    let movie = shots[i].photo, from = movies.starts[movie] + begin
-                    return try Interruption.$check.withValue(check) {
-                        try readers[i].next(range.map { movies.frameTime(movie, begin + Double($0) / frameRate) }).map { ($0.photo, $0.start - from) }
+                let read = try Movie.wait {
+                    try await withThrowingTaskGroup(of: (Int, [FrameQueue.Frame]).self) { group in
+                        for (i, queue) in queues.enumerated() { group.addTask { (i, try await queue.next(range.count)) } }
+                        return try await group.reduce(into: [[FrameQueue.Frame]](repeating: [], count: queues.count)) { $0[$1.0] = $1.1 }
                     }
                 }
+                func time(_ i: Int, _ k: Int) -> Float { Float(read[i][k].start - movies.starts[shots[i].photo] - begin) }
                 let chosen = range.filter { $0 % every == 0 }
                 var unused: [(image: PixelImage, camera: Camera)] = []
                 for i in shots.indices {
                     let training = size(i, settings.longestSide)
-                    for (image, one) in zip(try corrected(i, read[i].map(\.photo), training), read[i]) {
+                    for (k, image) in try corrected(i, read[i].map(\.photo), training).enumerated() {
                         var camera = ideal[i].resized(width: training.width, height: training.height)
-                        camera.time = Float(one.time)
+                        camera.time = time(i, k)
                         if i < used { photos.append(TrainingPhoto(image: image, camera: camera)) } else { unused.append((image, camera)) }
                     }
                 }
@@ -158,16 +161,14 @@ public final class MovieJob {
                     for (k, frame) in chosen.enumerated() {
                         frameMaps.append(try depth((0..<used).map { i in
                             var camera = ideal[i].resized(width: inputs[i].width, height: inputs[i].height)
-                            camera.time = Float(read[i][frame - range.lowerBound].time)
+                            camera.time = time(i, frame - range.lowerBound)
                             return (pictures[i][k], camera)
                         }))
                     }
                 }
                 let pictures = chosen.indices.flatMap { k in small.map { $0[k] } }
                 let masks = findsPeople ? try people.masks(pictures.map { ($0.pixels, $0.width, $0.height) }) : []
-                let made = try concurrentMap(pictures.count) { k in
-                    VisualHull.Silhouette(pictures[k], room: smallRooms[k % shots.count], people: findsPeople ? masks[k] : nil)
-                }
+                let made = try moving.silhouettes(pictures.indices.map { (pictures[$0], smallRooms[$0 % shots.count], findsPeople ? masks[$0] : nil) }, findsPeople: findsPeople)
                 for (k, frame) in chosen.enumerated() {
                     let views = made[k * shots.count..<(k + 1) * shots.count]
                     silhouettes[frame / every] = Array(views.prefix(used))
@@ -183,7 +184,7 @@ public final class MovieJob {
         try self.report(.preparing, 0.85, to: report)
         // The room
         /// Where nobody ever saw the room, from 0 to 1 across and down
-        func isHidden(_ i: Int) -> (SIMD2<Float>) -> Bool {
+        func isHidden(_ i: Int) -> @Sendable (SIMD2<Float>) -> Bool {
             let (own, bend, seen, w, h) = (shots[i].camera, shots[i].distortion, rooms[shots[i].photo], ideal[i].width, ideal[i].height)
             return { at in
                 let place = bend.apply((at * SIMD2(Float(w), Float(h)) - ideal[i].center) / ideal[i].focal) * own.focal + own.center
@@ -198,19 +199,21 @@ public final class MovieJob {
         log.append(String(format: "depth of the room times %.3f to match the points", DepthMap.fit(&maps, to: found.points.map(\.position))))
         let room = DepthMap.thinned(maps.indices.flatMap { i in maps[i].points(views[i].picture, isHidden: isHidden(i)) })
         log.append("points in the room: \(found.points.count) matched, \(room.count) from depth")
-        var lost = [Float](repeating: 0, count: used)
-        for k in frameMaps.indices {
-            DepthMap.fit(&frameMaps[k], to: maps) { i, at in silhouettes[k][i][at] == 0 && !isHidden(i)(at) }
-            for i in 0..<used { frameMaps[k][i].markPeople { silhouettes[k][i][core: $0] == 1 } }
-            lost = zip(lost, DepthMap.dropContradictions(&frameMaps[k])).map { $0 + $1 / Float(frameMaps.count) }
+        let outlines = silhouettes, raw = frameMaps, roomMaps = maps, hiding = (0..<used).map { isHidden($0) }
+        frameMaps = try concurrentMap(raw.count) { k in
+            var own = raw[k]
+            DepthMap.fit(&own, to: roomMaps) { i, at in outlines[k][i][at] == 0 && !hiding[i](at) }
+            for i in own.indices { own[i].markPeople { outlines[k][i][core: $0] == 1 } }
+            return own
         }
+        let losses = try moving.dropContradictions(&frameMaps), lost = (0..<used).map { i in losses.reduce(0) { $0 + $1[i] } / Float(max(losses.count, 1)) }
         log.append("depth that other cameras contradict: " + lost.map { String(format: "%.0f%%", $0 * 100) }.joined(separator: " "))
         lap("depth")
 
         // Whoever moves
         let hull = VisualHull((0..<used).map { let s = size($0, VisualHull.longestSide); return ideal[$0].resized(width: s.width, height: s.height) }, around: found.points.map(\.position))
-        let limit = min(Self.pointsEach, Self.pointsInAll / keys.count), outlines = silhouettes
-        let bodies = try concurrentMap(keys.count) { hull.surface(outlines[$0], limit: limit, seed: UInt64($0)) }
+        let limit = min(Self.pointsEach, Self.pointsInAll / keys.count)
+        let bodies = try hull.surfaces(outlines, limit: limit, moving)
         let shares = (0..<used).map { i in outlines.map { 100 * Double($0[i].mask.count { $0 == 1 }) / Double($0[i].mask.count) }.sorted()[outlines.count / 2] }
         log.append("silhouettes cover " + shares.map { String(format: "%.0f%%", $0) }.joined(separator: " ") + " of the pictures")
         silhouettes = []

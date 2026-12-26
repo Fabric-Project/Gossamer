@@ -17,6 +17,9 @@ photos in memory, so a take of more than about 10 s needs to be trained in parts
 5. **Train,** with splats that move, and opacity fading.
 6. **Write a `.trigsbin`,** which Splat Loader already reads.
 
+Each movie is read once, front to back, into a queue of decoded frames that refills when it is half empty. At most 3 movies decode at once, and
+the GPU reads the decoder's memory without a copy. Every step per pixel or cell runs on the GPU; the CPU solves the cameras.
+
 ## What changes in the code
 
 | Part | Before | Change |

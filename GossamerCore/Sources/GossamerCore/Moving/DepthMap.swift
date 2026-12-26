@@ -59,28 +59,6 @@ struct DepthMap: Sendable {
         for i in maps.indices { let far = others[i].values.filter(\.isFinite).max() ?? .infinity; maps[i].values = maps[i].values.map { $0 * scale > far ? .infinity : $0 * scale } }
     }
 
-    /// Forgets depth where cameras contradict each other: one says that something is where another looks right through. Which of them is wrong is
-    /// unknown, so neither counts there. Returns the share of pixels that each map lost.
-    static func dropContradictions(_ maps: inout [DepthMap]) -> [Float] {
-        let all = maps
-        var bad = maps.map { [Bool](repeating: false, count: $0.values.count) }
-        for (a, map) in all.enumerated() {
-            let c = map.camera, r = c.rotation, w = c.width
-            for (b, other) in all.enumerated() where a != b {
-                let o = other.camera
-                for k in map.values.indices where map.values[k].isFinite {
-                    let ray = SIMD3((SIMD2(Float(k % w) + 0.5, Float(k / w) + 0.5) - c.center) / c.focal, 1) * map.values[k] - c.translation
-                    let p = r.0 * ray.x + r.1 * ray.y + r.2 * ray.z, z = simd_dot(o.rotation.2, p) + o.translation.z
-                    guard z > 0.1, let at = o.project(p), at.x >= 0, at.y >= 0, at.x < Float(o.width), at.y < Float(o.height) else { continue }
-                    let seen = Int(at.y) * o.width + Int(at.x)
-                    if other.values[seen] > z * 1.1 { (bad[a][k], bad[b][seen]) = (true, true) }
-                }
-            }
-        }
-        for i in maps.indices { for k in bad[i].indices where bad[i][k] { maps[i].values[k] = .infinity } }
-        return bad.map { Float($0.count { $0 }) / Float($0.count) }
-    }
-
     /// The middle of the 5% wide range that holds the most ratios, or nil if that is less than a tenth of them
     static func commonRatio(_ ratios: [Float]) -> Float? {
         let sorted = ratios.filter { $0 > 0 && $0.isFinite }.sorted()

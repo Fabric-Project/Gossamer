@@ -182,60 +182,40 @@ public struct MovieSet: Sendable {
     struct Room {
         var info: PhotoInfo, photo: DecodedPhoto
         /// 1 where somebody hides it nearly always
-        var hidden: [UInt8]
+        var hidden: Shared<UInt8>
         var hasPeople: Bool
     }
 
     /// Per pixel, the middle one of frames spread over the whole movie, without those that show people there.
-    func emptyRooms(frames: Int = 40, people finder: People, device: MTLDevice) throws -> [Room] {
-        try movies.indices.map { i in
+    func emptyRooms(frames count: Int = 40, people finder: People, _ gpu: MovingGPU) throws -> [Room] {
+        let device = gpu.gpu.device
+        // While people are looked for in one movie, the next is read.
+        let reading = Ahead(movies.count) { i -> [(info: PhotoInfo, photo: DecodedPhoto)] in
+            let url = movies[i], step = (starts[i] + length) / Double(count)
+            let times = (0..<count).map { CMTime(seconds: (Double($0) + 0.5) * step, preferredTimescale: 60000) }
+            return try await Movie.read(url, times, tolerance: CMTime(seconds: step / 2, preferredTimescale: 60000)) { image in
+                let info = PhotoInfo(movie: url, time: times[0], width: image.width, height: image.height)
+                return (info, try DecodedPhoto(image, info, device: device))
+            }.map(\.value)
+        }
+        return try movies.indices.map { _ in
             try autoreleasepool {
-                let url = movies[i], step = (starts[i] + length) / Double(frames)
-                let times = (0..<frames).map { CMTime(seconds: (Double($0) + 0.5) * step, preferredTimescale: 60000) }
-                let images = try Movie.frames(url, times, tolerance: CMTime(seconds: step / 2, preferredTimescale: 60000))
-                let info = PhotoInfo(movie: url, time: times[0], width: images[0].width, height: images[0].height)
-                let decoded = try concurrentMap(images.count) { try DecodedPhoto(images[$0], info, device: device) }
-                guard decoded.allSatisfy({ $0.pixels.length == decoded[0].pixels.length }), let result = device.makeBuffer(length: decoded[0].pixels.length, options: .storageModeShared)
-                else { throw GossamerError.gpu("not enough memory for the movies") }
-                let people = try finder.masks(decoded.map { ($0.pixels, $0.width, $0.height) })
-                let hidden = People.remove(people, from: decoded.map(\.pixels))
-                Self.median(decoded.map(\.pixels), into: result)
-                return Room(info: info, photo: DecodedPhoto(pixels: result, width: info.width, height: info.height, space: decoded[0].space),
-                            hidden: hidden, hasPeople: people.count { $0 != nil } * 2 > people.count)
+                let read = try reading.next(), (info, first) = read[0], photos = read.map(\.photo)
+                guard photos.allSatisfy({ $0.pixels.length == first.pixels.length }) else { throw GossamerError.scene("\(info.url.lastPathComponent) changes its size") }
+                let people = try finder.masks(photos.map { ($0.pixels, $0.width, $0.height) })
+                let room = try gpu.room(photos.map(\.pixels), people: people)
+                return Room(info: info, photo: DecodedPhoto(pixels: room.pixels, width: info.width, height: info.height, space: first.space),
+                            hidden: room.hidden, hasPeople: people.count { $0 != nil } * 2 > people.count)
             }
         }
     }
 
     /// What all cameras saw at `count` moments, spread evenly.
     func moments(_ count: Int, like rooms: [PhotoInfo], device: MTLDevice) throws -> [[DecodedPhoto]] {
-        let check = Interruption.check
-        let all = try concurrentMap(movies.count) { i in
-            let times = (0..<count).map { frameTime(i, (Double($0) + 0.5) * length / Double(count)) }
-            return try Interruption.$check.withValue(check) { try Movie.frames(movies[i], times) }.map { try DecodedPhoto($0, rooms[i], device: device) }
+        let reading = Ahead(movies.count, ahead: movies.count) { i in
+            try await Movie.read(movies[i], (0..<count).map { frameTime(i, (Double($0) + 0.5) * length / Double(count)) }) { try DecodedPhoto($0, rooms[i], device: device) }.map(\.value)
         }
+        let all = try movies.map { _ in try reading.next() }
         return (0..<count).map { k in all.map { $0[k] } }
-    }
-
-    static func median(_ inputs: [MTLBuffer], into result: MTLBuffer) {
-        typealias Block = SIMD64<UInt8>
-        let count = inputs.count, length = result.length, blocks = (length + 63) / 64, chunks = 64
-        nonisolated(unsafe) let sources = inputs.map { UnsafeRawPointer($0.contents()) }, output = result.contents()
-        DispatchQueue.concurrentPerform(iterations: chunks) { chunk in
-            withUnsafeTemporaryAllocation(of: Block.self, capacity: count) { values in
-                for b in blocks * chunk / chunks..<blocks * (chunk + 1) / chunks {
-                    let at = min(b * 64, length - 64) // The last one may overlap
-                    for k in 0..<count { values[k] = sources[k].loadUnaligned(fromByteOffset: at, as: Block.self) }
-                    // Sorts neighbors in turns, 64 values at once
-                    for round in 0..<count {
-                        for k in stride(from: round & 1, to: count - 1, by: 2) {
-                            let (x, y) = (values[k], values[k + 1])
-                            values[k] = simd_min(x, y)
-                            values[k + 1] = simd_max(x, y)
-                        }
-                    }
-                    output.storeBytes(of: values[count / 2], toByteOffset: at, as: Block.self)
-                }
-            }
-        }
     }
 }

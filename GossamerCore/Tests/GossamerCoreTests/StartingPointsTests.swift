@@ -19,13 +19,18 @@ import simd
         return PixelImage(pixels: device.makeBuffer(bytes: pixels, length: pixels.count * 4)!, width: 480, height: 270)
     }
 
-    @Test func silhouetteIgnoresNoiseAndSpecks() {
+    private func silhouette(_ now: PixelImage, room: PixelImage, people: [UInt8]? = nil) throws -> VisualHull.Silhouette {
+        let people = people.map { device.makeBuffer(bytes: $0, length: $0.count)! }
+        return try MovingGPU(gpu: GPU(device: device)).silhouettes([(now, room, people)], findsPeople: people != nil)[0]
+    }
+
+    @Test func silhouetteIgnoresNoiseAndSpecks() throws {
         let room = picture { x, y in SIMD4(repeating: UInt8(100 + (x + y) % 8)) }
         let now = picture { x, y in
             if (200..<260).contains(x), (100..<180).contains(y), !(225..<230).contains(x) { return SIMD4(20, 180, 60, 255) } // With a gap to close
             return x == 50 && y == 50 ? SIMD4(repeating: 255) : SIMD4(repeating: UInt8(100 + (x * 3 + y) % 8))
         }
-        let mask = VisualHull.Silhouette(now, room: room).mask
+        let mask = try silhouette(now, room: room).mask
         #expect(mask[140 * 480 + 227] == 1 && mask[140 * 480 + 210] == 1)
         #expect(mask[50 * 480 + 50] == 0 && mask[20 * 480 + 400] == 0)
         #expect((60 * 80..<72 * 92).contains(mask.count { $0 == 1 }))
@@ -34,12 +39,12 @@ import simd
     @Test func silhouetteOfPeopleIsWhereTheyAre() throws {
         // They look just like the room, which hid them before.
         let room = picture { x, y in SIMD4(repeating: UInt8(100 + (x + y) % 8)) }
-        #expect(!VisualHull.Silhouette(room, room: room).mask.contains(1))
+        #expect(try !silhouette(room, room: room).mask.contains(1))
         var people = [UInt8](repeating: 0, count: 480 * 270)
         for y in 100..<180 { for x in 200..<260 { people[y * 480 + x] = 1 } }
-        let found = VisualHull.Silhouette(room, room: room, people: people)
+        let found = try silhouette(room, room: room, people: people)
         #expect(found.mask.count { $0 == 1 } == 64 * 84 && found.core.count { $0 == 1 } == 56 * 76)
-        #expect(try People(gpu: GPU(device: device)).masks([(room.pixels, 480, 270)]) == [nil])
+        #expect(try People(gpu: GPU(device: device)).masks([(room.pixels, 480, 270)])[0] == nil)
     }
 
     @Test func peopleAreLookedForInAllOfThePicture() {
@@ -53,21 +58,20 @@ import simd
     }
 
     /// Somebody stands at one place in 7 of 10 frames, and at another in all of them.
-    @Test func peopleWhoStayAreNotPartOfTheRoom() {
+    @Test func peopleWhoStayAreNotPartOfTheRoom() throws {
         let frames = (0..<10).map { k in picture { x, _ in SIMD4(repeating: x < 100 && k < 7 || x >= 400 ? 200 : UInt8(48 + k % 5)) }.pixels }
-        let masks = (0..<10).map { k -> [UInt8]? in (0..<270 * 480).map { i in i % 480 < 100 && k < 7 || i % 480 >= 400 ? 1 : 0 } }
-        let hidden = People.remove(masks, from: frames), room = device.makeBuffer(length: frames[0].length)!
-        MovieSet.median(frames, into: room)
+        let masks = (0..<10).map { k -> [UInt8] in (0..<270 * 480).map { i in i % 480 < 100 && k < 7 || i % 480 >= 400 ? 1 : 0 } }
+        let (room, hidden) = try MovingGPU(gpu: GPU(device: device)).room(frames, people: masks.map { device.makeBuffer(bytes: $0, length: $0.count)! })
         let colors = room.array(of: SIMD4<UInt8>.self, count: 480 * 270)
         #expect(colors.indices.allSatisfy { i in i % 480 < 400 ? (48...52).contains(colors[i].x) && hidden[i] == 0 : colors[i].x == 200 && hidden[i] == 1 })
     }
 
     /// A ball in front of four cameras. What they see it in front of is a bit larger than the ball.
-    @Test func hullIsWhereAllSeeSomebody() {
+    @Test func hullIsWhereAllSeeSomebody() throws {
         let cameras = [-75, -25, 25, 75].map { camera(Float($0)) }, center = SIMD3<Float>(0.2, -1, 0.1), radius: Float = 0.5
         let room = picture { _, _ in SIMD4(repeating: 40) }
-        let views = cameras.map { c in
-            VisualHull.Silhouette(picture { x, y in
+        let views = try cameras.map { c in
+            try silhouette(picture { x, y in
                 let d = SIMD3((SIMD2(Float(x), Float(y)) + 0.5 - c.center) / c.focal, 1), ray = simd_normalize(c.rotation.0 * d.x + c.rotation.1 * d.y + c.rotation.2 * d.z)
                 let to = center - c.position, off = simd_length(to - ray * simd_dot(to, ray))
                 return off < radius ? SIMD4(200, 100, 30, 255) : SIMD4(repeating: 40)
@@ -75,12 +79,12 @@ import simd
         }
         var hull = VisualHull(cameras, around: [[-3, 0, -3], [3, 0, 3], [0, -3, 0]])
         hull.cells = 48
-        let found = hull.surface(views, limit: 1000, seed: 1), distances = found.map { simd_distance($0.position, center) }.sorted()
+        let gpu = try MovingGPU(gpu: GPU(device: device)), found = try hull.surfaces([views], limit: 1000, gpu)[0], distances = found.map { simd_distance($0.position, center) }.sorted()
         #expect(found.count == 1000)
         #expect(distances[10] > radius * 0.95 && distances[500] < radius * 1.3)
         #expect(found.count { abs(Int($0.color.x) - 200) < 20 } > 850) // Not of the room behind
         // Without a silhouette in one camera there is nobody.
-        #expect(hull.surface([views[0], views[1], views[2], VisualHull.Silhouette(room, room: room)], limit: 1000, seed: 1).isEmpty)
+        #expect(try hull.surfaces([[views[0], views[1], views[2], silhouette(room, room: room)]], limit: 1000, gpu)[0].isEmpty)
     }
 
     static func depth(_ x: Float, _ y: Float) -> Float { 3 + 2 * x / 480 + y / 270 }
@@ -124,14 +128,15 @@ import simd
     }
 
     /// Two cameras look at the same wall. One of them claims to see something in front of it, which the other would see too.
-    @Test func contradictionsAreDropped() {
+    @Test func contradictionsAreDropped() throws {
+        let gpu = try MovingGPU(gpu: GPU(device: device))
         let left = Camera(translation: [0.5, 0, 0], focal: [200, 200], center: [100, 50], width: 200, height: 100), right = Camera(translation: [-0.5, 0, 0], focal: [200, 200], center: [100, 50], width: 200, height: 100)
-        var maps = [left, right].map { DepthMap(camera: $0, values: [Float](repeating: 4, count: 20000)) }
-        #expect(DepthMap.dropContradictions(&maps) == [0, 0])
-        for y in 40..<60 { for x in 120..<140 { maps[0].values[y * 200 + x] = 2 } }
-        let lost = DepthMap.dropContradictions(&maps)
+        var maps = [[left, right].map { DepthMap(camera: $0, values: [Float](repeating: 4, count: 20000)) }]
+        #expect(try gpu.dropContradictions(&maps) == [[0, 0]])
+        for y in 40..<60 { for x in 120..<140 { maps[0][0].values[y * 200 + x] = 2 } }
+        let lost = try gpu.dropContradictions(&maps)[0]
         #expect(lost[0] >= 0.02 && lost[0] < 0.045 && lost[1] > 0.015 && lost[1] < 0.045, "\(lost)")
-        #expect(maps[0].values[50 * 200 + 130] == .infinity && maps[0].values[10 * 200 + 130] == 4)
+        #expect(maps[0][0].values[50 * 200 + 130] == .infinity && maps[0][0].values[10 * 200 + 130] == 4)
     }
 
     /// Edges don't count, and neither does what is too far away to tell.

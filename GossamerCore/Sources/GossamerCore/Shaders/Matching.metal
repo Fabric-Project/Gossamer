@@ -105,7 +105,9 @@ kernel void alongLines(device const uchar4 *descriptors [[buffer(0)]], // 32 per
                        constant Search &search [[buffer(4)]],
                        device const uint *starts [[buffer(5)]],
                        constant uint &all [[buffer(6)]],
-                       uint id [[thread_position_in_grid]]) {
+                       uint turn [[thread_position_in_grid]]) {
+    // From place to place in the first photo, so that threads that run together need about the same features of the second
+    uint id = as_type<uint>(places[all + search.a + turn].z);
     float3 line = lines[id].xyz;
     device const uchar4 *first = descriptors + (search.a + id) * 32, *second = descriptors + search.b * 32;
     // Upright strips for lines that are more level than upright

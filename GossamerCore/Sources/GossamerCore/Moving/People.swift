@@ -29,13 +29,13 @@ final class People {
     }
 
     /// For each picture, 1 where somebody is, or nil if nobody is.
-    func masks(_ pictures: [Picture]) throws -> [[UInt8]?] {
+    func masks(_ pictures: [Picture]) throws -> [MTLBuffer?] {
         try stride(from: 0, to: pictures.count, by: Self.atOnce).flatMap { from in
             try autoreleasepool { try some(Array(pictures[from..<min(from + Self.atOnce, pictures.count)])) }
         }
     }
 
-    private func some(_ pictures: [Picture]) throws -> [[UInt8]?] {
+    private func some(_ pictures: [Picture]) throws -> [MTLBuffer?] {
         // What each picture shows, and boxes
         let seen = try pictures.map { picture in
             let input = try makeBuffer(encoder.inputBufferLength), embedding = try makeBuffer(encoder.outputBufferLength)
@@ -81,7 +81,7 @@ final class People {
             return (outputs, decoding)
         }
         // Everybody together, in the picture's size
-        let joined = try zip(pictures, guesses).map { picture, guess -> (MTLBuffer, MPSCommandBuffer)? in
+        let joined = try zip(pictures, guesses).map { picture, guess -> (MTLBuffer, MPSCommandBuffer, any: MTLBuffer)? in
             guard let decoding = guess.1 else { return nil }
             try wait(decoding)
             let good = guess.0.compactMap { output -> UnsafeRawPointer? in
@@ -89,24 +89,24 @@ final class People {
                 return quality[best] < Self.leastQuality ? nil : UnsafeRawPointer(output.masks.contents()) + best * Self.maskLength * 4
             }
             if good.isEmpty { return nil }
-            let masks = try makeBuffer(good.count * Self.maskLength * 4), result = try makeBuffer(picture.width * picture.height)
+            let masks = try makeBuffer(good.count * Self.maskLength * 4), result = try makeBuffer(picture.width * picture.height), any = try makeBuffer(4)
+            any.contents().storeBytes(of: 0, as: UInt32.self)
             for (k, one) in good.enumerated() { (masks.contents() + k * Self.maskLength * 4).copyMemory(from: one, byteCount: Self.maskLength * 4) }
             return (result, try submit { commands in
                 try commands.compute { e in
                     var size = SIMD2(UInt32(picture.width), UInt32(picture.height)), side = UInt32(Self.side), count = UInt32(good.count)
-                    e.set(join, [0: masks, 1: result])
+                    e.set(join, [0: masks, 1: result, 5: any])
                     e.setBytes(&size, length: 8, index: 2)
                     e.setBytes(&side, length: 4, index: 3)
                     e.setBytes(&count, length: 4, index: 4)
                     e.dispatchThreads(MTLSize(width: picture.width, height: picture.height, depth: 1), threadsPerThreadgroup: MTLSize(width: 32, height: 8, depth: 1))
                 }
-            })
+            }, any: any)
         }
-        return try zip(pictures, joined).map { picture, one in
+        return try joined.map { one in
             guard let one else { return nil }
             try wait(one.1)
-            let mask = one.0.array(of: UInt8.self, count: picture.width * picture.height)
-            return mask.contains(1) ? mask : nil
+            return one.any.contents().load(as: UInt32.self) != 0 ? one.0 : nil
         }
     }
 
@@ -157,27 +157,5 @@ final class People {
     private func wait(_ commands: MPSCommandBuffer) throws {
         commands.waitUntilCompleted()
         if let error = commands.error { throw GossamerError.gpu("finding people: \(error.localizedDescription)") }
-    }
-
-    /// Prepares pictures of one camera so that the middle value of each pixel is the room's: where somebody is, it is made black and white in turns.
-    /// Changes `pixels`, RGBA. Returns 1 where the room is hardly ever seen, whose pixels stay as they are.
-    static func remove(_ masks: [[UInt8]?], from pixels: [MTLBuffer]) -> [UInt8] {
-        let count = pixels[0].length / 4, needed = max(2, pixels.count / 10), chunks = 64
-        var hidden = [UInt8](repeating: 0, count: count)
-        nonisolated(unsafe) let values = pixels.map { $0.contents().assumingMemoryBound(to: UInt32.self) }
-        hidden.withUnsafeMutableBufferPointer { hidden in
-            nonisolated(unsafe) let hidden = hidden
-            DispatchQueue.concurrentPerform(iterations: chunks) { chunk in
-                for i in count * chunk / chunks..<count * (chunk + 1) / chunks {
-                    var covered = 0
-                    for case let mask? in masks where mask[i] == 1 { covered += 1 }
-                    if covered == 0 { continue }
-                    if masks.count - covered < needed { hidden[i] = 1; continue }
-                    var isWhite = false
-                    for (k, mask) in masks.enumerated() where mask?[i] == 1 { values[k][i] = isWhite ? .max : 0; isWhite.toggle() }
-                }
-            }
-        }
-        return hidden
     }
 }

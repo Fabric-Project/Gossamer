@@ -1,4 +1,3 @@
-import Accelerate
 import CoreVideo
 import CoreGraphics
 import CoreMedia
@@ -87,6 +86,10 @@ struct DecodedPhoto: @unchecked Sendable { // Never written after decoding.
     let orientation: CGImagePropertyOrientation
     /// Nil if the pixels are sRGB already.
     let space: CGColorSpace?
+    /// Pixels from one row to the next
+    let rowLength: Int
+    /// Movies decode to blue, green, red. All else is red first.
+    var isBlueFirst = false
 
     init(_ info: PhotoInfo, device: MTLDevice) throws {
         guard let source = CGImageSourceCreateWithURL(info.url as CFURL, nil),
@@ -96,7 +99,7 @@ struct DecodedPhoto: @unchecked Sendable { // Never written after decoding.
     }
 
     init(pixels: MTLBuffer, width: Int, height: Int, space: CGColorSpace?) {
-        (self.pixels, self.width, self.height, orientation, self.space) = (pixels, width, height, .up, space)
+        (self.pixels, self.width, self.height, orientation, self.space, rowLength) = (pixels, width, height, .up, space, width)
     }
 
     init(_ image: CGImage, _ info: PhotoInfo, device: MTLDevice) throws {
@@ -112,22 +115,26 @@ struct DecodedPhoto: @unchecked Sendable { // Never written after decoding.
         context.setBlendMode(.copy)
         context.interpolationQuality = .none
         context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-        (pixels, space) = (buffer, own)
+        (pixels, space, rowLength) = (buffer, own, width)
     }
 
-    /// Of a movie's BGRA frame. Nil if its size isn't as expected, or its colors are unknown.
-    init?(_ frame: CVPixelBuffer, _ info: PhotoInfo, device: MTLDevice) throws {
-        (width, height, orientation) = (CVPixelBufferGetWidth(frame), CVPixelBufferGetHeight(frame), .up)
-        guard width == info.width, height == info.height, let space = CVImageBufferGetColorSpace(frame)?.takeUnretainedValue(), space.model == .rgb else { return nil }
-        guard let buffer = device.makeBuffer(length: width * height * 4, options: .storageModeShared) else { throw GossamerError.gpu("not enough memory for the photos") }
+    /// Whether a movie's frame can be used as it is.
+    static func canRead(_ frame: CVPixelBuffer, _ info: PhotoInfo) -> Bool {
+        CVPixelBufferGetWidth(frame) == info.width && CVPixelBufferGetHeight(frame) == info.height && CVPixelBufferGetPixelFormatType(frame) == kCVPixelFormatType_32BGRA
+            && CVPixelBufferGetIOSurface(frame) != nil && CVImageBufferGetColorSpace(frame)?.takeUnretainedValue().model == .rgb
+    }
+
+    /// The very memory that the decoder wrote to, without a copy. `canRead` must be true.
+    init(_ frame: CVPixelBuffer, device: MTLDevice) throws {
+        (width, height, orientation, space) = (CVPixelBufferGetWidth(frame), CVPixelBufferGetHeight(frame), .up, CVImageBufferGetColorSpace(frame)?.takeUnretainedValue())
+        let row = CVPixelBufferGetBytesPerRow(frame), page = Int(getpagesize()), length = (row * height + page - 1) / page * page
         CVPixelBufferLockBaseAddress(frame, .readOnly)
-        defer { CVPixelBufferUnlockBaseAddress(frame, .readOnly) }
-        guard let base = CVPixelBufferGetBaseAddress(frame) else { return nil }
-        let size = (height: vImagePixelCount(height), width: vImagePixelCount(width))
-        var from = vImage_Buffer(data: base, height: size.height, width: size.width, rowBytes: CVPixelBufferGetBytesPerRow(frame))
-        var to = vImage_Buffer(data: buffer.contents(), height: size.height, width: size.width, rowBytes: width * 4)
-        guard vImagePermuteChannels_ARGB8888(&from, &to, [2, 1, 0, 3], vImage_Flags(kvImageDoNotTile)) == kvImageNoError else { return nil }
-        (pixels, self.space) = (buffer, space)
+        nonisolated(unsafe) let frame = frame
+        let close: @Sendable () -> Void = { CVPixelBufferUnlockBaseAddress(frame, .readOnly) } // Also keeps it
+        guard let base = CVPixelBufferGetBaseAddress(frame), Int(bitPattern: base) % page == 0, row % 4 == 0, row * height <= IOSurfaceGetAllocSize(CVPixelBufferGetIOSurface(frame)!.takeUnretainedValue()), // Which is mapped in whole pages
+              let buffer = device.makeBuffer(bytesNoCopy: base, length: length, options: .storageModeShared, deallocator: { _, _ in close() })
+        else { close(); throw GossamerError.gpu("the GPU can't read the movie's frames") }
+        (pixels, rowLength, isBlueFirst) = (buffer, row / 4, true)
     }
 }
 

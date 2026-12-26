@@ -86,21 +86,45 @@ import simd
 
     /// iPhones put a short movie next to every Live Photo.
     /// Reading straight through gives the same frames as asking for each, in the same colors.
-    @Test func readsStraightThrough() throws {
+    @Test func readsStraightThrough() async throws {
         let given = ProcessInfo.processInfo.environment["GOSSAMER_MOVIE"].map { URL(fileURLWithPath: $0) }, url = try given ?? Self.movie((0..<20).map { ($0, false) })
         defer { if given == nil { try? FileManager.default.removeItem(at: url) } }
         let device = MTLCreateSystemDefaultDevice()!, times = [3, 4, 5, 5, 8, 14].map { CMTime(seconds: (Double($0) + 0.5) / 30, preferredTimescale: 600_000) }
         let asked = try Movie.timedFrames(url, times), info = PhotoInfo(movie: url, time: times[0], width: asked[0].image.width, height: asked[0].image.height)
-        let reader = FrameReader(info, from: times[0], to: times[5], device: device), read = try reader.next(Array(times[..<3])) + reader.next(Array(times[3...]))
-        #expect(reader.readsStraight)
+        let queue = try FrameQueue(info, at: times, capacity: 3, device: device), read = try await queue.next(4) + queue.next(4)
+        #expect(await queue.readsStraight)
+        #expect(read.count == 6)
         for (one, other) in zip(read, asked) {
-            let a = one.photo, b = try DecodedPhoto(other.image, info, device: device), count = a.width * a.height * 4
-            #expect(abs(one.start - other.start) < 1e-4)
+            let a = one.photo, b = try DecodedPhoto(other.image, info, device: device)
+            #expect(abs(one.start - other.start) < 1e-4 && a.isBlueFirst)
             #expect(a.space.map { ColorTable.make(from: $0) } == b.space.map { ColorTable.make(from: $0) }, "\(a.space.debugDescription) \(b.space.debugDescription)")
-            let p = a.pixels.array(of: UInt8.self, count: count), q = b.pixels.array(of: UInt8.self, count: count)
+            // Through the GPU, as all of them go
+            let processor = try ImageProcessor(gpu: GPU(device: device)), whole = ImageProcessor.View.crop(origin: .zero, size: [Float(a.width), Float(a.height)])
+            let both = try processor.process([a, b].map { ($0, whole, a.width, a.height) }).map(\.photo.rgba)
             var sum = 0, most = 0
-            for i in 0..<count where i % 4 != 3 { let d = abs(Int(p[i]) - Int(q[i])); sum += d; most = max(most, d) }
-            #expect(Double(sum) / Double(count) < 0.6 && most < 12, "mean \(Double(sum) / Double(count)), most \(most)")
+            for i in both[0].indices { let d = abs(Int(both[0][i]) - Int(both[1][i])); sum += d; most = max(most, d) }
+            #expect(Double(sum) / Double(both[0].count) < 0.6 && most < 16, "mean \(Double(sum) / Double(both[0].count)), most \(most)")
+        }
+    }
+
+    /// Turned movies come as images. Nobody waits for longer than a stopped job.
+    @Test func framesAreReadyBeforeTheyAreTaken() async throws {
+        let url = try Self.movie((0..<12).map { ($0, false) })
+        defer { try? FileManager.default.removeItem(at: url) }
+        let device = MTLCreateSystemDefaultDevice()!, times = (0..<12).map { CMTime(seconds: (Double($0) + 0.5) / 30, preferredTimescale: 600_000) }
+        let info = PhotoInfo(movie: url, time: times[0], width: 978, height: 546), wrong = PhotoInfo(movie: url, time: times[0], width: 100, height: 100)
+        let many = try (0..<6).map { _ in try FrameQueue(info, at: times, capacity: 5, device: device) } // More than decode at once
+        let all = try await withThrowingTaskGroup(of: Int.self) { group in
+            for queue in many { group.addTask { try await queue.next(7).count + queue.next(7).count } }
+            return try await group.reduce(into: []) { $0.append($1) }
+        }
+        #expect(all == [Int](repeating: 12, count: 6))
+        let images = try FrameQueue(wrong, at: times, capacity: 5, device: device), taken = try await images.next(20)
+        #expect(await !images.readsStraight)
+        #expect(taken.count == 12)
+        struct Stop: Error {}
+        await #expect(throws: Stop.self) {
+            try await Interruption.$check.withValue({ throw Stop() }) { _ = try await FrameQueue(info, at: times, capacity: 5, device: device).next(3) }
         }
     }
 

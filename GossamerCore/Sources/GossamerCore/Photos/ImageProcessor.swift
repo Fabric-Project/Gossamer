@@ -73,6 +73,7 @@ private struct ResampleUniforms {
     var focalOut = SIMD2<Float>(1, 1), centerOut = SIMD2<Float>.zero, focalIn = SIMD2<Float>(1, 1), centerIn = SIMD2<Float>.zero, distortion = SIMD2<Float>.zero
     var isBicubic: UInt32, correctsLens: UInt32 = 0, tableSize: UInt32 = 0, matchesColor: UInt32 = 0
     var gain = SIMD4<Float>.one
+    var rowLength: UInt32 = 0, isBlueFirst: UInt32 = 0 // A row is as long as `stored` if 0.
 }
 
 /// Everything that happens to a photo's pixels, in one pass on the GPU.
@@ -110,6 +111,7 @@ final class ImageProcessor {
                     (u.focalOut, u.centerOut, u.focalIn, u.centerIn) = (out.focal, out.center, camera.focal, camera.center)
                     (u.distortion, u.correctsLens) = ([distortion.k1, distortion.k2], 1)
                 }
+                (u.rowLength, u.isBlueFirst) = (UInt32(photo.rowLength), photo.isBlueFirst ? 1 : 0)
                 let colors = try photo.space.flatMap { try table(for: $0) }
                 if colors != nil { u.tableSize = UInt32(ColorTable.size) }
                 if let gain = gains?[k], gain != .one { (u.gain, u.matchesColor) = (SIMD4(gain, 1), 1) }

@@ -161,93 +161,47 @@ enum Movie {
 
     /// The same, with the seconds at which each frame really starts.
     static func timedFrames(_ url: URL, _ times: [CMTime], longestSide: Int? = nil, tolerance: CMTime = .zero) throws -> [(image: CGImage, start: Double)] {
-        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
-        generator.appliesPreferredTrackTransform = true
-        (generator.requestedTimeToleranceBefore, generator.requestedTimeToleranceAfter) = (tolerance, tolerance)
-        generator.dynamicRangePolicy = .forceSDR
-        if let longestSide { generator.maximumSize = CGSize(width: longestSide, height: longestSide) }
-        nonisolated(unsafe) var found: [CMTime: (CGImage, Double)] = [:]
-        let check = Interruption.check
-        // All at once, so that the next frame decodes while this one is handed over
-        try wait {
+        try wait { try await read(url, times, longestSide: longestSide, tolerance: tolerance) { $0 } }.map { ($0.value, $0.start) }
+    }
+
+    struct Read<Value: Sendable>: Sendable { var value: Value, start: Double }
+
+    /// Calls `body` with each frame, while the next one is decoded.
+    static func read<Value: Sendable>(_ url: URL, _ times: [CMTime], longestSide: Int? = nil, tolerance: CMTime = .zero, _ body: @Sendable (CGImage) throws -> Value) async throws -> [Read<Value>] {
+        let found = try await Decoders.shared.use {
+            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+            generator.appliesPreferredTrackTransform = true
+            (generator.requestedTimeToleranceBefore, generator.requestedTimeToleranceAfter) = (tolerance, tolerance)
+            generator.dynamicRangePolicy = .forceSDR
+            if let longestSide { generator.maximumSize = CGSize(width: longestSide, height: longestSide) }
+            var found: [CMTime: Read<Value>] = [:]
+            // It leaves out times that come twice, and may answer in another order.
             for await result in generator.images(for: Array(Set(times)).sorted()) {
-                try check()
-                guard case .success(let asked, let image, let actual) = result else { return }
-                found[asked] = (image, actual.seconds)
+                try Interruption.check()
+                guard case .success(let asked, let image, let actual) = result else { break }
+                found[asked] = Read(value: try body(image), start: actual.seconds)
             }
+            return found
         }
-        let images = times.compactMap { found[$0] }
-        guard images.count == times.count else { throw GossamerError.scene("\(url.lastPathComponent) can't be read") }
-        return images
-    }
-
-    /// AVFoundation only answers asynchronously. Call from threads that may block.
-    static func wait(_ body: @escaping () async throws -> Void) throws {
-        struct Work: @unchecked Sendable { let run: () async throws -> Void } // The caller waits, so nothing runs at the same time
-        let work = Work(run: body)
-        let done = DispatchSemaphore(value: 0), failure = Mutex<(any Error)?>(nil)
-        Task.detached {
-            do { try await work.run() } catch { failure.withLock { $0 = error } }
-            done.signal()
-        }
-        done.wait()
-        if let error = failure.withLock({ $0 }) { throw error }
-    }
-}
-
-/// Reads the frames of one stretch of a movie in a single pass, a few at a time. `Movie.timedFrames` starts over at the last key frame with every
-/// call, and copies each frame through a `CGImage`.
-final class FrameReader: @unchecked Sendable { // Used by one thread at a time
-    private let url: URL, info: PhotoInfo, device: MTLDevice
-    private var reader: AVAssetReader?, output: AVAssetReaderTrackOutput?
-    private var current: CMSampleBuffer?, upcoming: CMSampleBuffer?
-
-    /// `info` is any frame of this movie.
-    init(_ info: PhotoInfo, from start: CMTime, to end: CMTime, device: MTLDevice) {
-        (url, self.info, self.device) = (info.url, info, device)
-        let asset = AVURLAsset(url: url)
-        nonisolated(unsafe) var found: (track: AVAssetTrack, turn: CGAffineTransform, format: CMFormatDescription?)?
-        try? Movie.wait {
-            guard let track = try await asset.loadTracks(withMediaType: .video).first else { return }
-            found = (track, try await track.load(.preferredTransform), try await track.load(.formatDescriptions).first)
-        }
-        // Frames that need turning or a smaller range of brightness are left to `Movie`.
-        guard let (track, turn, format) = found, turn.isIdentity, let format, let reader = try? AVAssetReader(asset: asset) else { return }
-        let curve = CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_TransferFunction) as? String
-        guard curve != kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ as String, curve != kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG as String else { return }
-        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
-        output.alwaysCopiesSampleData = false
-        guard reader.canAdd(output) else { return }
-        reader.add(output)
-        let margin = CMTime(value: 1, timescale: 5)
-        reader.timeRange = CMTimeRange(start: max(start - margin, .zero), end: end + margin)
-        guard reader.startReading() else { return }
-        (self.reader, self.output) = (reader, output)
-        upcoming = output.copyNextSampleBuffer()
-    }
-
-    deinit { reader?.cancelReading() }
-
-    /// False if it falls back to `Movie.timedFrames`.
-    var readsStraight: Bool { output != nil }
-
-    /// The frames that show at `times`, which only ever go forward, and the seconds at which each really starts.
-    func next(_ times: [CMTime]) throws -> [(photo: DecodedPhoto, start: Double)] {
-        guard let output else { return try whole(times) }
-        var result: [(photo: DecodedPhoto, start: Double)] = []
-        for (k, time) in times.enumerated() {
-            try Interruption.check()
-            while let next = upcoming, CMSampleBufferGetPresentationTimeStamp(next) <= time { (current, upcoming) = (next, output.copyNextSampleBuffer()) }
-            guard let current, let pixels = CMSampleBufferGetImageBuffer(current), let photo = try DecodedPhoto(pixels, info, device: device) else {
-                self.output = nil
-                return try result + whole(Array(times[k...]))
-            }
-            result.append((photo, CMSampleBufferGetPresentationTimeStamp(current).seconds))
-        }
+        let result = times.compactMap { found[$0] }
+        guard result.count == times.count else { throw GossamerError.scene("\(url.lastPathComponent) can't be read") }
         return result
     }
 
-    private func whole(_ times: [CMTime]) throws -> [(photo: DecodedPhoto, start: Double)] {
-        try Movie.timedFrames(url, times).map { (try DecodedPhoto($0.image, info, device: device), $0.start) }
+    /// AVFoundation only answers asynchronously. Call from threads that may block.
+    @discardableResult static func wait<Value>(_ body: @escaping () async throws -> Value) throws -> Value {
+        // The caller waits, so nothing runs at the same time.
+        let work = Handed(body), answer = Handed<Result<Value, any Error>?>(nil), done = DispatchSemaphore(value: 0)
+        Task {
+            do { answer.value = .success(try await work.value()) } catch { answer.value = .failure(error) }
+            done.signal()
+        }
+        done.wait()
+        return try answer.value!.get()
     }
+}
+
+private final class Handed<Value>: @unchecked Sendable {
+    var value: Value
+    init(_ value: Value) { self.value = value }
 }

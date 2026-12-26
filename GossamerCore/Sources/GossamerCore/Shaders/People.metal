@@ -20,7 +20,7 @@ kernel void shrinkForMasks(device const uchar4 *picture [[buffer(0)]], device pa
 
 // 1 where any of the masks, `side` numbers wide and high, is above 0.
 kernel void joinMasks(device const float *masks [[buffer(0)]], device uchar *output [[buffer(1)]], constant uint2 &size [[buffer(2)]],
-                      constant uint &side [[buffer(3)]], constant uint &count [[buffer(4)]], uint2 at [[thread_position_in_grid]]) {
+                      constant uint &side [[buffer(3)]], constant uint &count [[buffer(4)]], device atomic_uint &any [[buffer(5)]], uint2 at [[thread_position_in_grid]]) {
     float2 place = clamp((float2(at) + 0.5) / float2(size) * side - 0.5, 0.0, side - 1.0);
     uint2 a = uint2(place), b = min(a + 1, side - 1);
     float2 t = place - float2(a);
@@ -31,4 +31,5 @@ kernel void joinMasks(device const float *masks [[buffer(0)]], device uchar *out
         isSomebody = isSomebody || mix(top, bottom, t.y) > 0;
     }
     output[at.y * size.x + at.x] = isSomebody;
+    if (isSomebody) { atomic_store_explicit(&any, 1, memory_order_relaxed); }
 }

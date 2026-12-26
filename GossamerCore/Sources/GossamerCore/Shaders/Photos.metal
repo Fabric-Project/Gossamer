@@ -9,6 +9,7 @@ struct Resample {
     float2 focalOut, centerOut, focalIn, centerIn, distortion;
     uint isBicubic, correctsLens, tableSize, matchesColor;
     float4 gain;
+    uint rowLength, isBlueFirst;
 };
 
 static float cubic(float x) {
@@ -55,6 +56,7 @@ kernel void resample(constant Resample& u [[buffer(0)]], device const uchar4* so
     float2 support = stretch * (u.isBicubic ? 2.0f : 1.0f);
     int2 first = clamp(int2(floor(center - support + 0.5f)), int2(0), int2(u.stored) - 1);
     int2 end = clamp(int2(floor(center + support + 0.5f)), first + 1, int2(u.stored));
+    int rowLength = u.rowLength > 0 ? u.rowLength : u.stored.x;
     float3 sum = 0;
     float total = 0;
     for (int y = first.y; y < end.y; y++) {
@@ -62,11 +64,12 @@ kernel void resample(constant Resample& u [[buffer(0)]], device const uchar4* so
         if (wy == 0) continue;
         for (int x = first.x; x < end.x; x++) {
             float dx = (float(x) + 0.5f - center.x) / stretch.x, w = wy * (u.isBicubic ? cubic(dx) : max(0.0f, 1 - abs(dx)));
-            sum += w * float3(source[y * int(u.stored.x) + x].rgb);
+            sum += w * float3(source[y * rowLength + x].rgb);
             total += w;
         }
     }
     float3 color = total > 1e-6f ? clamp(sum / total, 0.0f, 255.0f) : 0;
+    if (u.isBlueFirst) color = color.bgr;
     if (u.tableSize > 0) color = clamp(convert(color / 255, table, u.tableSize), 0.0f, 1.0f) * 255;
     if (u.matchesColor) color = toValue(adjust(toLight(color / 255), u.gain.rgb)) * 255;
     output[id.y * u.output.x + id.x] = uchar4(uchar3(color + 0.5f), 255);

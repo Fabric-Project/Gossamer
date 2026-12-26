@@ -185,7 +185,7 @@ public final class CameraFinder {
     /// Finds the cameras of movies of the same moment. They must stand still, and may be few and far apart. What they see without whoever
     /// moves holds them together. In the result, photos are movies.
     public func find(_ movies: MovieSet) throws -> Reconstruction {
-        try find(movies, rooms: movies.emptyRooms(people: People(gpu: refiner.gpu), device: refiner.gpu.device))
+        try find(movies, rooms: movies.emptyRooms(people: People(gpu: refiner.gpu), MovingGPU(gpu: refiner.gpu)))
     }
 
     /// `progress` runs from 0 to 1.

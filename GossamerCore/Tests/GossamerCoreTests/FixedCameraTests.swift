@@ -24,10 +24,10 @@ import simd
 
     @Test func emptyRoomIsTheMiddleOfAllFrames() throws {
         var random = SeededRandom(state: 3)
-        let device = MTLCreateSystemDefaultDevice()!, length = 1000 // Not a multiple of what is sorted at once
+        let device = MTLCreateSystemDefaultDevice()!, length = 1000
         let frames = (0..<7).map { _ in (0..<length).map { _ in UInt8.random(in: 0...255, using: &random) } }
-        let buffers = frames.map { device.makeBuffer(bytes: $0, length: length)! }, result = device.makeBuffer(length: length)!
-        MovieSet.median(buffers, into: result)
+        let buffers = frames.map { device.makeBuffer(bytes: $0, length: length)! }
+        let result = try MovingGPU(gpu: GPU(device: device)).room(buffers, people: buffers.map { _ in nil }).pixels
         #expect(result.array(of: UInt8.self, count: length) == (0..<length).map { i in frames.map { $0[i] }.sorted()[3] })
     }
 

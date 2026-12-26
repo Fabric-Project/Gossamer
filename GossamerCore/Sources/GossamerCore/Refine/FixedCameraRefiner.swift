@@ -44,6 +44,29 @@ struct FixedCameraRefiner: @unchecked Sendable { // Its Metal objects never chan
     private let pixels: [[[SIMD2<Double>]]] // Per moment and camera
     private(set) var log: [String] = []
 
+    /// A photo's features in upright strips, each from top to bottom: x, y and which one
+    private struct Strips {
+        var low, width: Float, first: [UInt32], features: [SIMD4<Float>]
+
+        /// Calls `body` with all that may be within `reach` of a place, and a few more.
+        func near(_ at: SIMD2<Double>, _ reach: Double, _ body: (Int) -> Void) {
+            let at = SIMD2<Float>(at), reach = Float(reach) + 0.01, last = first.count - 2
+            guard at.x + reach >= low, at.x - reach <= low + width * Float(last + 1) else { return }
+            for strip in max(Int((at.x - reach - low) / width) - 1, 0)...min(max(Int((at.x + reach - low) / width) + 1, 0), last) {
+                var (i, high) = (Int(first[strip]), Int(first[strip + 1]))
+                let end = high
+                while i < high { let middle = (i + high) / 2; if features[middle].y < at.y - reach { i = middle + 1 } else { high = middle } }
+                while i < end, features[i].y <= at.y + reach { body(Int(features[i].z.bitPattern)); i += 1 }
+            }
+        }
+    }
+
+    /// Where cameras see features, per moment that was looked at and camera
+    private struct Seen {
+        var rows: [Int: Int], cameras: Int, rays: [[SIMD3<Double>]], strips: [Strips]
+        func place(_ moment: Int, _ camera: Int) -> Int { rows[moment]! * cameras + camera }
+    }
+
     /// Match `Search` and `Match` in Matching.metal.
     private struct Search { var a, b, count, index: UInt32; var low, width: SIMD2<Float>; var band, similarity: Float }
     private static let strips = 64
@@ -123,9 +146,10 @@ struct FixedCameraRefiner: @unchecked Sendable { // Its Metal objects never chan
             let now = lenses(x), isLate = k >= Self.early.count
             if k == 1 { plane = floor(now, matches) }
             if isLate {
-                matches = try confirm(now, match(now, moments: moments, band: band), plane: plane, within: max(band / 2, 3))
+                let (found, seen) = try match(now, moments: moments, band: band)
+                matches = try confirm(now, found, seen, plane: plane, within: max(band / 2, 3))
             } else {
-                matches = try match(now, moments: [0], band: band)
+                matches = try match(now, moments: [0], band: band).matches
             }
             guard matches.map(\.count).reduce(0, +) >= 50 else { throw GossamerError.scene("Gossamer couldn't work out where these cameras stood. Each needs to show much of what the others do") }
             // The focal length stays about where it started until there is more than the floor.
@@ -175,17 +199,55 @@ struct FixedCameraRefiner: @unchecked Sendable { // Its Metal objects never chan
         return SIMD3(bent * (r / target), 1)
     }
 
+    /// `ray` of many, eight at a time. Gives the same numbers.
+    private static func rays(_ lens: Lens, _ pixels: [SIMD2<Double>]) -> [SIMD3<Double>] {
+        typealias Eight = SIMD8<Double>
+        return [SIMD3<Double>](unsafeUninitializedCapacity: pixels.count) { result, count in
+            count = pixels.count
+            for from in stride(from: 0, to: pixels.count, by: 8) {
+                let some = from..<min(from + 8, pixels.count)
+                var x = Eight(repeating: 0), y = x
+                for i in some { (x[i - from], y[i - from]) = (pixels[i].x, pixels[i].y) }
+                x = (x - lens.center.x) / lens.focal.x
+                y = (y - lens.center.y) / lens.focal.y
+                let target: Eight = (x * x + y * y).squareRoot(), k1 = Eight(repeating: lens.bend.x), k2 = Eight(repeating: lens.bend.y), one = Eight(repeating: 1)
+                var r = target
+                for _ in 0..<5 {
+                    let r2: Eight = r * r
+                    let bent: Eight = one + r2 * (k1 + r2 * k2)
+                    let inner: Eight = 3 * k1 + r2 * 5 * k2
+                    let slope: Eight = one + r2 * inner
+                    let off: Eight = r * bent - target
+                    r -= off / slope.replacing(with: 0.1, where: slope .< 0.1)
+                }
+                let scale = (r / target).replacing(with: 0, where: target .<= 1e-12)
+                (x, y) = (x * scale, y * scale)
+                for i in some { (result.baseAddress! + i).initialize(to: SIMD3(x[i - from], y[i - from], 1)) }
+            }
+        }
+    }
+
     /// Takes a ray of `a` to the line in `b` where the same thing must be.
     private static func essential(_ a: Lens, _ b: Lens) -> simd_double3x3 {
         let r = b.rotation * a.rotation.transpose, t = b.rotation * (a.position - b.position)
         return simd_double3x3(columns: (simd_cross(t, r[0]), simd_cross(t, r[1]), simd_cross(t, r[2])))
     }
 
+    /// The rays of both cameras to their matches
+    private struct Sight { var a, b: [SIMD3<Double>] }
+
+    /// Takes over what `known` lenses saw where that is the same, for most changes only move or turn a camera.
+    private func sight(_ lenses: [Lens], _ pair: (Int, Int), _ matches: [Match], known: (lenses: [Lens], sight: Sight)? = nil) -> Sight {
+        func isSame(_ i: Int) -> Bool { known.map { $0.lenses[i].focal == lenses[i].focal && $0.lenses[i].center == lenses[i].center && $0.lenses[i].bend == lenses[i].bend } ?? false }
+        return Sight(a: isSame(pair.0) ? known!.sight.a : Self.rays(lenses[pair.0], matches.map { pixels[$0.moment][pair.0][$0.a] }),
+                     b: isSame(pair.1) ? known!.sight.b : Self.rays(lenses[pair.1], matches.map { pixels[$0.moment][pair.1][$0.b] }))
+    }
+
     /// Distance in pixels between a match and the nearest one that these cameras allow (Sampson's approximation).
-    private func errors(_ lenses: [Lens], _ pair: (Int, Int), _ matches: [Match]) -> [Double] {
-        let (a, b) = (lenses[pair.0], lenses[pair.1]), e = Self.essential(a, b), back = e.transpose
-        return matches.map { m in
-            let p = Self.ray(a, pixels[m.moment][pair.0][m.a]), q = Self.ray(b, pixels[m.moment][pair.1][m.b]), l = e * p, k = back * q
+    private func errors(_ lenses: [Lens], _ pair: (Int, Int), _ matches: [Match], _ sight: Sight? = nil) -> [Double] {
+        let sight = sight ?? self.sight(lenses, pair, matches), (a, b) = (lenses[pair.0], lenses[pair.1]), e = Self.essential(a, b), back = e.transpose
+        return matches.indices.map { i in
+            let p = sight.a[i], q = sight.b[i], l = e * p, k = back * q
             let u = SIMD2(l.x, l.y) / b.focal, v = SIMD2(k.x, k.y) / a.focal
             return simd_dot(q, l) / max(simd_length_squared(u) + simd_length_squared(v), 1e-30).squareRoot()
         }
@@ -196,12 +258,15 @@ struct FixedCameraRefiner: @unchecked Sendable { // Its Metal objects never chan
         let n = from.count, count = start.count, shared = count * Self.own
         var doubts = (0..<n).map { $0 < shared ? Self.doubts[$0 % Self.own] : $0 < shared + Self.common ? Self.commonDoubts[$0 - shared] : 1e3 }
         doubts[shared] = focalDoubt
-        let still = matches.map { $0.filter { $0.moment == 0 } }
+        let stillAt = matches.map { list in list.indices.filter { list[$0].moment == 0 } }, still = zip(matches, stillAt).map { list, at in at.map { list[$0] } }
         /// Of one pair of cameras. The rest of them don't matter to it.
-        @Sendable func residuals(_ x: [Double], _ k: Int) -> [Double] {
-            let lenses = lenses(x)
-            var all = errors(lenses, pairs[k], matches[k]).map { $0 / scale }
-            if flat { all += overFloor(lenses, pairs[k], still[k], SIMD3(x[n - 3], x[n - 2], x[n - 1])).map { $0 / Self.flatness } }
+        @Sendable func residuals(_ x: [Double], _ k: Int, known: (lenses: [Lens], sight: Sight)? = nil) -> [Double] {
+            let lenses = lenses(x), seen = sight(lenses, pairs[k], matches[k], known: known)
+            var all = errors(lenses, pairs[k], matches[k], seen).map { $0 / scale }
+            if flat {
+                let own = Sight(a: stillAt[k].map { seen.a[$0] }, b: stillAt[k].map { seen.b[$0] })
+                all += overFloor(lenses, pairs[k], still[k], SIMD3(x[n - 3], x[n - 2], x[n - 1]), own).map { $0 / Self.flatness }
+            }
             return all
         }
         /// Keeps the unit, for the matches say nothing about it.
@@ -222,11 +287,11 @@ struct FixedCameraRefiner: @unchecked Sendable { // Its Metal objects never chan
             let parts = try! concurrentMap(pairs.count) { k -> (used: [Int], a: [Double], b: [Double]) in
                 let used = [pairs[k].0, pairs[k].1].flatMap { Array($0 * Self.own..<($0 + 1) * Self.own) } + Array(shared..<n), m = used.count, r = now.1[k]
                 guard !r.isEmpty else { return (used, [], []) }
-                let weights = r.map { 1 / (1 + $0 * $0) }
+                let weights = r.map { 1 / (1 + $0 * $0) }, lenses = lenses(now.0), known = (lenses, sight(lenses, pairs[k], matches[k]))
                 let slopes = used.map { j -> [Double] in
                     var nudged = now.0
                     nudged[j] += h
-                    return vDSP.divide(vDSP.subtract(residuals(nudged, k), r), h)
+                    return vDSP.divide(vDSP.subtract(residuals(nudged, k, known: known), r), h)
                 }
                 var a = [Double](repeating: 0, count: m * m), b = [Double](repeating: 0, count: m)
                 for i in 0..<m {
@@ -273,10 +338,10 @@ struct FixedCameraRefiner: @unchecked Sendable { // Its Metal objects never chan
     }
 
     /// Details that are each other's most similar one among those near their line, per pair of cameras.
-    private func match(_ lenses: [Lens], moments: [Int], band: Double) throws -> [[Match]] {
+    private func match(_ lenses: [Lens], moments: [Int], band: Double) throws -> (matches: [[Match]], seen: Seen) {
         let cameras = start.count, jobs = moments.flatMap { t in pairs.map { (moment: t, a: $0.0, b: $0.1) } }.filter { !pixels[$0.moment][$0.a].isEmpty && !pixels[$0.moment][$0.b].isEmpty }
-        guard !jobs.isEmpty else { return pairs.map { _ in [] } }
-        let seen = try concurrentMap(moments.count * cameras) { n in pixels[moments[n / cameras]][n % cameras].map { Self.ray(lenses[n % cameras], $0) } }
+        guard !jobs.isEmpty else { return (pairs.map { _ in [] }, Seen(rows: [:], cameras: cameras, rays: [], strips: [])) }
+        let seen = try concurrentMap(moments.count * cameras) { n in Self.rays(lenses[n % cameras], pixels[moments[n / cameras]][n % cameras]) }
         let row = Dictionary(uniqueKeysWithValues: moments.enumerated().map { ($1, $0) })
         @Sendable func rays(_ moment: Int, _ camera: Int) -> [SIMD3<Double>] { seen[row[moment]! * cameras + camera] }
 
@@ -347,7 +412,13 @@ struct FixedCameraRefiner: @unchecked Sendable { // Its Metal objects never chan
                 return used.insert(place).inserted ? Match(moment: job.moment, a: k, b: b) : nil
             }
         }
-        return pairs.map { pair in zip(jobs, lists).flatMap { ($0.a, $0.b) == pair ? $1 : [] } }
+        // The strips on their own, as the next search writes over these.
+        let kept = areas.enumerated().map { n, area in
+            let from = offsets[moments[n / cameras]][n % cameras]
+            return Strips(low: area.low.x, width: area.width.x, first: Array(UnsafeBufferPointer(start: firsts + n * 2 * (Self.strips + 1), count: Self.strips + 1)),
+                          features: Array(UnsafeBufferPointer(start: placed + from, count: seen[n].count)))
+        }
+        return (pairs.map { pair in zip(jobs, lists).flatMap { ($0.a, $0.b) == pair ? $1 : [] } }, Seen(rows: row, cameras: cameras, rays: seen, strips: kept))
     }
 
     // MARK: The floor and the third camera
@@ -377,10 +448,10 @@ struct FixedCameraRefiner: @unchecked Sendable { // Its Metal objects never chan
     }
 
     /// Distance in pixels between each match and where it would be if it were on the floor.
-    private func overFloor(_ lenses: [Lens], _ pair: (Int, Int), _ matches: [Match], _ plane: SIMD3<Double>) -> [Double] {
-        let (a, b) = (lenses[pair.0], lenses[pair.1]), turn = a.rotation.transpose, height = 1 - simd_dot(plane, a.position)
-        return matches.map { m in
-            let d = turn * Self.ray(a, pixels[m.moment][pair.0][m.a]), q = Self.ray(b, pixels[m.moment][pair.1][m.b]), toward = simd_dot(plane, d)
+    private func overFloor(_ lenses: [Lens], _ pair: (Int, Int), _ matches: [Match], _ plane: SIMD3<Double>, _ sight: Sight? = nil) -> [Double] {
+        let sight = sight ?? self.sight(lenses, pair, matches), (a, b) = (lenses[pair.0], lenses[pair.1]), turn = a.rotation.transpose, height = 1 - simd_dot(plane, a.position)
+        return matches.indices.map { i in
+            let d = turn * sight.a[i], q = sight.b[i], toward = simd_dot(plane, d)
             guard height * toward > 1e-9 else { return 1e4 }
             let there = b.rotation * (a.position + d * (height / toward) - b.position)
             guard there.z > 1e-6 else { return 1e4 }
@@ -393,9 +464,9 @@ struct FixedCameraRefiner: @unchecked Sendable { // Its Metal objects never chan
     }
 
     /// Keeps matches on the floor, and those that a third camera sees where they should be. Its view of them then counts as well.
-    private func confirm(_ lenses: [Lens], _ matches: [[Match]], plane: SIMD3<Double>?, within: Double) throws -> [[Match]] {
+    private func confirm(_ lenses: [Lens], _ matches: [[Match]], _ seen: Seen, plane: SIMD3<Double>?, within: Double) throws -> [[Match]] {
         let size = Features.descriptorSize
-        let places = try concurrentMap(features.count) { t in lenses.indices.map { i in pixels[t][i].map { let r = Self.ray(lenses[i], $0); return SIMD2(r.x, r.y) * lenses[i].focal } } }
+        let known = seen
         let flat = plane.map { onFloor(lenses, matches, $0, within: max(within, 5)) }
         var result = pairs.map { _ in Set<Match>() }
         let number = Dictionary(uniqueKeysWithValues: pairs.enumerated().map { (SIMD2($1.0, $1.1), $0) })
@@ -403,19 +474,20 @@ struct FixedCameraRefiner: @unchecked Sendable { // Its Metal objects never chan
             let list = matches[k]
             let thirds = try concurrentMap(list.count) { n -> [(camera: Int, feature: Int)]? in
                 let m = list[n], (a, b) = (lenses[pair.0], lenses[pair.1])
-                let point = Self.meet(a, b, Self.ray(a, pixels[m.moment][pair.0][m.a]), Self.ray(b, pixels[m.moment][pair.1][m.b]))
+                let point = Self.meet(a, b, known.rays[known.place(m.moment, pair.0)][m.a], known.rays[known.place(m.moment, pair.1)][m.b])
                 var seen: [(Int, Int)] = []
                 for c in lenses.indices where c != pair.0 && c != pair.1 {
                     let p = lenses[c].rotation * (point - lenses[c].position)
                     guard p.z > 1e-6 else { continue }
-                    let at = SIMD2(p.x, p.y) / p.z * lenses[c].focal, there = places[m.moment][c], other = features[m.moment][c].descriptors
+                    let at = SIMD2(p.x, p.y) / p.z * lenses[c].focal, there = known.place(m.moment, c), rays = known.rays[there], other = features[m.moment][c].descriptors
                     var best = (-1, Self.thirdSimilarity)
-                    for (f, place) in there.enumerated() where simd_distance_squared(place, at) < within * within {
+                    known.strips[there].near(at, within) { f in
+                        guard simd_distance_squared(SIMD2(rays[f].x, rays[f].y) * lenses[c].focal, at) < within * within else { return }
                         let value = other.withUnsafeBufferPointer { q in
                             max(features[m.moment][pair.0].descriptors.withUnsafeBufferPointer { Self.similarity($0.baseAddress! + m.a * size, q.baseAddress! + f * size) },
                                 features[m.moment][pair.1].descriptors.withUnsafeBufferPointer { Self.similarity($0.baseAddress! + m.b * size, q.baseAddress! + f * size) })
                         }
-                        if value > best.1 { best = (f, value) }
+                        if value > best.1 || value == best.1 && f < best.0 { best = (f, value) }
                     }
                     if best.0 >= 0 { seen.append((c, best.0)) }
                 }

@@ -198,6 +198,26 @@ cameras found themselves. Every 8th pixel then becomes a starting point. Arc of 
 - It needs a picture of the empty room. With performers in frame, one camera's depth error rises from 9 to 17%.
 - ZipDepth is about as accurate, but its points cover less of the room. We only trained with FlashDepth.
 
+### Cameras from the 4 videos alone
+
+All results above use cameras solved from 27 videos. Here the arc of 4 finds its own, and everything training starts from is rebuilt from
+them: room points, performers' silhouettes and depth. Fading and all depth on, 3 runs each, between the arc's cameras, in dB.
+
+| Cameras | Rotation error between two cameras | Median distance from the line where a detail should be, by pair | Performers | Full frame |
+|---|---|---|---|---|
+| Solved from 27 videos | reference | reference | 24.5 (24.2–24.6) | 19.7 (19.5–19.8) |
+| VGGT-μ's guess, refined | 0.2–0.8° | 0.5–2.5 px | **24.0** (24.0–24.1) | 19.5 (19.4–19.6) |
+| VGGT-μ's guess | 0.6–1.2° | 1–17 px | 22.4 (22.2–22.7) | 19.8 (19.6–20.0) |
+
+- **4 videos are enough:** refined cameras cost 0.4 dB on the performers and next to nothing on the full frame. Rough ones cost 2 dB.
+- **Gossamer gives up on these 4 photos,** for want of 50 good points, though VGGT-μ's guess is fine. It places 5 of the 6 cameras of the
+  larger arc. We refined with a script: affine SIFT on the empty room, matches that agree with the guess, and a robust solve of the cameras
+  and their focal lengths without points.
+- **Details on moving performers made the cameras worse.** With cameras 40 to 60° apart most of those matches are wrong.
+- Settings changed the error by a few pixels at most, except the strictest matching, which left too few matches and was up to 16 px off.
+- Still given: lens distortion, from the 27-video calibration, and the videos' sync. Held-out cameras were placed among the estimated ones
+  with reference points, which leaves them 1 to 3 px off (2 to 5 px where the arc was not refined) and lowers their scores a little.
+
 ## What to try, in order
 
 | | Idea | From | Why |

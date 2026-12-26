@@ -9,8 +9,8 @@ splits, so compare numbers only within one paper.
 ## Plan
 
 1. **Many cameras first.** Done: it trains, writes a `.trigsbin`, and plays smoothly. See [below](#what-we-measured).
-2. **Then remove cameras.** Done: 12 are nearly as good as 22, and it breaks [between 8 and 4](#fewer-cameras).
-3. **Then add ideas from the papers**, one at a time, at 6 cameras. The order is [below](#what-to-try-in-order).
+2. **Then remove cameras.** Done: 12 are nearly as good as 22, and below 8 it depends on [where the cameras stand](#arc-or-ring).
+3. **Then add ideas from the papers**, one at a time, with arcs of 6 and 4. The order is [below](#what-to-try-in-order).
 
 ## Few cameras
 
@@ -104,7 +104,8 @@ Performers are scored at one moment, halfway between two starting moments. Full 
 
 ### Fewer cameras
 
-The same 2 s and 3,000 iterations, about 67 s each. The cameras left are spread as far apart as possible. Performers are now scored at 20
+The same 2 s and 3,000 iterations, about 67 s each. The cameras left are spread as far apart as possible, at mixed heights,
+which leaves little overlap and is not how anyone would film. Performers are now scored at 20
 moments per held-out camera, inside masks that SAM 2 tracked, so these numbers are lower than those above and can't be compared with
 them. Camera 33's mask misses part of the performers in every run.
 
@@ -123,7 +124,7 @@ them. Camera 33's mask misses part of the performers in every run.
 All in dB. Two numbers are two seeds. The last column compares how the performers change from one frame to the next with how they change
 in the video; a frozen picture would get 23.0.
 
-- **12 cameras lose 0.6 dB on the performers. The collapse is between 8 and 4.** With 4, movement is no better than a frozen picture.
+- **12 cameras lose 0.6 dB on the performers. With this layout it collapses between 8 and 4.** With 4, movement is no better than a frozen picture.
 - **It learns the photos better while the truth gets worse:** 33.6 to 37.8 dB on photos it learned from, 27.0 to 17.4 on the others. The
   splats match each photo from the wrong places, which is the problem 4C4D describes.
 - **Starting points matter:** 6 and 4 cameras lose another 1.7 and 3.0 dB when they have to find their own.
@@ -139,6 +140,25 @@ Motion, tested by learning from every other frame and scoring the frames in betw
 
 Velocity helps with 22 cameras: 1 dB in unseen frames, and 0.5 dB in the change between frames with both seeds. It does not rescue few
 cameras.
+
+### Arc or ring
+
+Cameras at a similar height, either in an arc with the back open or evenly all the way around. Each layout starts only from points that its
+own cameras found; poses still come from all 27. Means of 3 seeds, with the lowest and highest, for the performers in dB.
+
+| Layout | Gaps | Room points | Between the arc's cameras (18, 33) | Behind (28) | Low, looking up (14, 20) |
+|---|---|---|---|---|---|
+| Arc of 6 | 20–59°, back open | 2,768 | **26.3** (25.4–26.9) | 16.2 (16.2–16.2) | 20.4 (20.2–20.6) |
+| Ring of 6 | 50–69° | 816 | 23.2 (21.6–25.7) | **18.5** (17.9–18.8) | 21.0 (20.9–21.1) |
+| Arc of 4 | 40–59°, back open | 814 | **21.2** (19.8–22.0) | 14.4 (13.8–15.2) | 19.4 (19.0–19.8) |
+| Ring of 4 | 83–101° | 173 | 19.4 (19.0–19.7) | **15.6** (15.6–15.7) | 19.6 (19.2–20.0) |
+
+Cameras 18 and 33 alone give 28.0 and 27.5 with all 22 cameras (two seeds), and 26.9 with 12 (one seed), starting from the 22 cameras' points.
+
+- **An arc of 6 works between its cameras:** within 1.7 dB of 22 cameras. For the full frame there it beats the ring by 5.4 dB, 21.4 to 16.1.
+- **No layout of 6 works from behind.** The ring wins there, but at 18.5 dB. Six cameras are not enough to walk all the way around.
+- **4 cameras fail in both layouts.** Camera 33 has the same neighbours in both arcs, yet scores 17.4 with 4 and 24.6 with 6. We did not try
+  4 cameras closer together.
 
 ## What to try, in order
 

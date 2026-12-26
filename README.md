@@ -51,9 +51,9 @@ You need a Mac with Apple silicon, macOS 15, Xcode and [Git LFS](https://git-lfs
 git lfs install && git clone https://github.com/Fabric-Project/Gossamer.git
 ```
 
-Gossamer also needs two of our packages, in a folder `Fabric` two levels above the clone, such as `Code/Fabric` for `Code/Gossamer/Gossamer`:
+Gossamer also needs three of our packages, in a folder `Fabric` two levels above the clone, such as `Code/Fabric` for `Code/Gossamer/Gossamer`:
 [MPS-RTMPose](https://github.com/Fabric-Project/MPS-RTMPose), [MPS-EfficientTAM](https://github.com/Fabric-Project/MPS-EfficientTAM) and
-MPS-DepthAnything3 (not on GitHub yet).
+[MPS-DepthAnything3](https://github.com/Fabric-Project/MPS-DepthAnything3).
 
 Open `Gossamer.xcodeproj` and run it.
 

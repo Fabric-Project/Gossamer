@@ -1,0 +1,215 @@
+import AVFoundation
+import Metal
+import simd
+
+public struct MovieSettings: Sendable {
+    /// Which part of the movies to use, in seconds since the last of them starts.
+    public var start = 0.0, length = 2.0
+    /// Movies with more frames per second leave some out. Between frames, the splat moves smoothly at any rate.
+    public var frameRate = 30.0
+    /// Longest side in pixels of the frames to train on, nil for full size.
+    public var longestSide: Int? = 1920
+    /// Evens out exposure and white balance between cameras.
+    public var matchesColors = true
+    public var training = TrainingOptions()
+
+    public init() { (training.stretch, training.fade) = (3, 0.997) }
+}
+
+public enum MovieStep: Int, CaseIterable, Sendable { case findingCameras, preparing, training }
+
+public struct MovieProgress: Sendable {
+    public var step: MovieStep
+    /// Share of the step that is done.
+    public var fraction: Double
+    /// Seconds until the splat is done, as far as can be told.
+    public var remaining: Double
+}
+
+/// A few movies of the same moment in, moving splat out. Runs on the caller's thread; `report` may throw to stop.
+public final class MovieJob {
+    public let movies: MovieSet, settings: MovieSettings
+    /// The moving splat's own frames. Every camera's nearest frames are used.
+    public let frameCount: Int, frameRate: Double
+    private let gpu: GPU, processor: ImageProcessor, finder: CameraFinder, depthModel: URL
+    private var rooms: [(info: PhotoInfo, photo: DecodedPhoto)] = [], estimate: Estimate
+    /// Seconds per part so far, and what was found along the way.
+    public private(set) var timings: [(part: String, seconds: Double)] = [], log: [String] = []
+
+    /// Points on whoever moves are looked for this often, and there are at most this many each time and in all.
+    private static let pointInterval = 0.1, pointsEach = 20_000, pointsInAll = 400_000
+
+    public init(device: MTLDevice, movies: MovieSet, cameraModel: URL, depthModel: URL, settings: MovieSettings = MovieSettings()) throws {
+        gpu = try GPU(device: device)
+        processor = try ImageProcessor(gpu: gpu)
+        finder = try CameraFinder(device: device, model: cameraModel)
+        (self.movies, self.settings, self.depthModel) = (movies, settings, depthModel)
+        (frameCount, frameRate) = Self.frames(movies, settings)
+        guard frameCount >= 2 else { throw GossamerError.scene("the movies end before the part that was chosen") }
+        estimate = Self.estimate(movies, settings)
+    }
+
+    private static func frames(_ movies: MovieSet, _ settings: MovieSettings) -> (count: Int, rate: Double) {
+        let own = movies.frameRates.min()!, rate = own / max(1, (own / settings.frameRate).rounded())
+        return (Int(max(min(settings.length, movies.length - settings.start), 0) * rate + 0.01), rate)
+    }
+
+    private static func estimate(_ movies: MovieSet, _ settings: MovieSettings) -> Estimate {
+        let photos = Double(frames(movies, settings).count * movies.movies.count), count = Double(movies.movies.count)
+        return Estimate(planned: [3.2 * count * (count - 1), 4 + 0.03 * photos, 70]) // Each camera is compared with each other one
+    }
+
+    /// Seconds the whole job will take, before it starts.
+    public static func estimate(movies: MovieSet, settings: MovieSettings) -> Double { estimate(movies, settings).total }
+
+    /// Bytes that the frames take while training, if they are as large as `still`.
+    public static func memory(movies: MovieSet, settings: MovieSettings, still: PhotoInfo) -> Int {
+        let scale = settings.longestSide.map { min(1, Double($0) / Double(max(still.width, still.height))) } ?? 1
+        // They are also kept at half and quarter size.
+        return Int(Double(frames(movies, settings).count * movies.movies.count * still.width * still.height * 4) * scale * scale * 1.3125)
+    }
+
+    private func report(_ step: MovieStep, _ fraction: Double, to body: (MovieProgress) throws -> Void) throws {
+        try body(MovieProgress(step: step, fraction: fraction, remaining: estimate.remaining(step.rawValue, fraction)))
+    }
+
+    /// Step 1. In the result, photos are movies.
+    public func findCameras(_ report: (MovieProgress) throws -> Void = { _ in }) throws -> Reconstruction {
+        try self.report(.findingCameras, 0, to: report)
+        let start = Date()
+        if rooms.isEmpty { rooms = try movies.emptyRooms(device: gpu.device) }
+        timings = [("empty rooms", Date().timeIntervalSince(start))]
+        let found = try finder.find(movies, rooms: rooms) { try self.report(.findingCameras, 0.15 + 0.85 * $0, to: report) }
+        timings += finder.timings
+        log = finder.log
+        return found
+    }
+
+    /// Step 2: the frames without their lens's distortion, and points to start from. Some frames of `holdOut` movies are returned
+    /// instead: they take no part in training, nor in anything it starts from.
+    public func makeTrainer(_ all: Reconstruction, holdOut: Set<Int> = [], _ report: (MovieProgress) throws -> Void = { _ in }) throws -> (trainer: Trainer, held: [HeldOutFrame]) {
+        var found = all
+        found.shots.sort { !holdOut.contains($0.photo) && holdOut.contains($1.photo) }
+        let used = found.shots.count { !holdOut.contains($0.photo) }
+        guard used >= 3 else { throw GossamerError.scene("Gossamer needs at least 3 movies") }
+        var clock = Date()
+        func lap(_ part: String) { timings.append((part, Date().timeIntervalSince(clock))); clock = Date() }
+        try self.report(.preparing, 0, to: report)
+        if rooms.isEmpty { rooms = try movies.emptyRooms(device: gpu.device) }
+        let ideal = found.shots.map { $0.distortion.corrected($0.camera) }
+        /// Pictures of the camera of one shot, as if its lens was perfect
+        func corrected(_ i: Int, _ pictures: [DecodedPhoto], _ size: (width: Int, height: Int), filter: ImageProcessor.Filter = .bicubic) throws -> [PixelImage] {
+            let shot = found.shots[i], view = ImageProcessor.View.corrected(camera: shot.camera, distortion: shot.distortion, ideal: ideal[i])
+            return try processor.process(pictures.map { ($0, view, size.width, size.height) },
+                                         gains: settings.matchesColors ? pictures.map { _ in shot.gain } : nil, filter: filter)
+        }
+        func size(_ i: Int, _ limit: Int?) -> (width: Int, height: Int) {
+            let (w, h) = (ideal[i].width, ideal[i].height), scale = limit.map { min(1, Double($0) / Double(max(w, h))) } ?? 1
+            return (max(1, Int((Double(w) * scale).rounded())), max(1, Int((Double(h) * scale).rounded())))
+        }
+
+        // Frames, and silhouettes of some of them
+        let every = max(1, Int((Self.pointInterval * frameRate).rounded())), keys = Array(stride(from: 0, to: frameCount, by: every)), atOnce = 12
+        var photos: [TrainingPhoto] = [], held: [HeldOutFrame] = [], silhouettes = [[VisualHull.Silhouette]](repeating: [], count: keys.count)
+        let ranges = stride(from: 0, to: frameCount, by: atOnce).map { $0..<min($0 + atOnce, frameCount) }
+        nonisolated(unsafe) let device = gpu.device
+        let movies = movies, rooms = rooms, begin = settings.start, frameRate = frameRate, shots = found.shots
+        let smallRooms = try shots.indices.map { try corrected($0, [rooms[shots[$0].photo].photo], size($0, VisualHull.longestSide), filter: .triangle)[0] }
+        for (done, range) in ranges.enumerated() {
+            try self.report(.preparing, 0.8 * Double(done) / Double(ranges.count), to: report)
+            try autoreleasepool {
+                let read = try concurrentMap(shots.count) { i -> [(photo: DecodedPhoto, time: Double)] in
+                    let movie = shots[i].photo, from = movies.starts[movie] + begin
+                    let images = try Movie.timedFrames(movies.movies[movie], range.map { movies.frameTime(movie, begin + Double($0) / frameRate) })
+                    return try images.map { (try DecodedPhoto($0.image, rooms[movie].info, device: device), $0.start - from) }
+                }
+                let chosen = range.filter { $0 % every == 0 }
+                var unused: [(image: PixelImage, camera: Camera)] = []
+                for i in shots.indices {
+                    let training = size(i, settings.longestSide)
+                    for (image, one) in zip(try corrected(i, read[i].map(\.photo), training), read[i]) {
+                        var camera = ideal[i].resized(width: training.width, height: training.height)
+                        camera.time = Float(one.time)
+                        if i < used { photos.append(TrainingPhoto(image: image, camera: camera)) } else { unused.append((image, camera)) }
+                    }
+                }
+                let small = try shots.indices.map { i in
+                    try corrected(i, chosen.map { read[i][$0 - range.lowerBound].photo }, size(i, VisualHull.longestSide), filter: .triangle)
+                }
+                let made = try concurrentMap(chosen.count * shots.count) { k in
+                    VisualHull.Silhouette(small[k % shots.count][k / shots.count], room: smallRooms[k % shots.count])
+                }
+                for (k, frame) in chosen.enumerated() {
+                    let views = made[k * shots.count..<(k + 1) * shots.count]
+                    silhouettes[frame / every] = Array(views.prefix(used))
+                    for (i, silhouette) in views.dropFirst(used).enumerated() {
+                        let one = unused[i * range.count + frame - range.lowerBound]
+                        held.append(HeldOutFrame(movie: shots[used + i].photo, image: one.image, camera: one.camera, silhouette: silhouette))
+                    }
+                }
+            }
+        }
+        lap("read frames")
+
+        // Whoever moves
+        let hull = VisualHull((0..<used).map { let s = size($0, VisualHull.longestSide); return ideal[$0].resized(width: s.width, height: s.height) }, around: found.points.map(\.position))
+        let limit = min(Self.pointsEach, Self.pointsInAll / keys.count), outlines = silhouettes
+        let bodies = try concurrentMap(keys.count) { hull.surface(outlines[$0], limit: limit, seed: UInt64($0)) }
+        let shares = (0..<used).map { i in outlines.map { 100 * Double($0[i].mask.count { $0 == 1 }) / Double($0[i].mask.count) }.sorted()[outlines.count / 2] }
+        log.append("silhouettes cover " + shares.map { String(format: "%.0f%%", $0) }.joined(separator: " ") + " of the pictures")
+        silhouettes = []
+        var points = zip(keys, bodies).flatMap { key, body in body.map { MovingScene.Point(position: $0.position, color: $0.color, time: Float(Double(key) / frameRate)) } }
+        log.append("points on whoever moves: " + bodies.map { "\($0.count)" }.joined(separator: " "))
+        lap("moving points")
+
+        // The room
+        try self.report(.preparing, 0.85, to: report)
+        let network = try FlashDepth(device: gpu.device, weights: depthModel), known = found.points.map(\.position)
+        var room: [ColmapScene.Point] = []
+        for i in 0..<used {
+            let input = FlashDepth.inputSize(width: ideal[i].width, height: ideal[i].height)
+            let picture = try corrected(i, [rooms[shots[i].photo].photo], input)[0]
+            let depth = DepthPoints(ideal[i].resized(width: input.width, height: input.height), nearness: try network.predict(picture), known: known)
+            if depth == nil { log.append("no depth for camera \(i + 1)") }
+            room += depth?.points(picture) ?? []
+        }
+        room = DepthPoints.thinned(room)
+        log.append("points in the room: \(found.points.count) matched, \(room.count) from depth")
+        points += (found.points + room).map { .init(position: $0.position, color: $0.color, time: nil) }
+        lap("room points")
+
+        self.rooms = []
+        let scene = MovingScene(points: points, pointInterval: Float(Double(every) / frameRate), frameCount: frameCount, frameRate: frameRate)
+        let trainer = try Trainer(gpu: gpu, scene: scene, photos: photos, options: settings.training)
+        lap("start training")
+        return (trainer, held)
+    }
+
+    /// Step 3. `report` runs between iterations, where it may also draw.
+    public func train(_ trainer: Trainer, _ report: (MovieProgress, TrainingProgress) throws -> Void = { _, _ in }) throws {
+        let start = Date()
+        try trainer.train { p in try self.report(.training, Double(p.iteration) / Double(p.iterations)) { try report($0, p) } }
+        timings.append(("train", Date().timeIntervalSince(start)))
+    }
+}
+
+/// What a camera saw that took no part in training.
+public struct HeldOutFrame {
+    public let movie: Int, image: PixelImage, camera: Camera
+    let silhouette: VisualHull.Silhouette
+
+    /// PSNR of a render where somebody moves, or nil if nobody does.
+    public func movingPSNR(_ render: Photo) -> Double? {
+        let photo = image.photo
+        var sum = 0, count = 0
+        for y in 0..<photo.height {
+            let row = y * silhouette.height / photo.height * silhouette.width
+            for x in 0..<photo.width where silhouette.mask[row + x * silhouette.width / photo.width] == 1 {
+                let i = 4 * (y * photo.width + x)
+                for c in i..<i + 3 { let d = Int(photo.rgba[c]) - Int(render.rgba[c]); sum += d * d }
+                count += 3
+            }
+        }
+        return count == 0 ? nil : 10 * log10(255 * 255 / max(Double(sum) / Double(count), 1e-3))
+    }
+}

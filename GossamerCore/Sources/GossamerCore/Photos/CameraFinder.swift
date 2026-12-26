@@ -183,16 +183,19 @@ public final class CameraFinder {
 
     /// Finds the cameras of movies of the same moment. They must stand still, and may be few and far apart. What they see without whoever
     /// moves holds them together. In the result, photos are movies.
-    public func find(_ movies: MovieSet) throws -> Reconstruction {
+    public func find(_ movies: MovieSet) throws -> Reconstruction { try find(movies, rooms: movies.emptyRooms(device: refiner.gpu.device)) }
+
+    /// `progress` runs from 0 to 1.
+    func find(_ movies: MovieSet, rooms: [(info: PhotoInfo, photo: DecodedPhoto)], _ progress: (Double) throws -> Void = { _ in }) throws -> Reconstruction {
         guard movies.movies.count >= 3 else { throw GossamerError.scene("Gossamer needs at least 3 movies") }
         (timings, log) = ([], [])
         var clock = Date()
         func lap(_ part: String) { add(part, Date().timeIntervalSince(clock)); clock = Date() }
-        let gpu = refiner.gpu, rooms = try movies.emptyRooms(device: gpu.device), infos = rooms.map(\.info), all = Array(infos.indices)
+        let gpu = refiner.gpu, infos = rooms.map(\.info), all = Array(infos.indices)
         let photos = PhotoSet(infos, decoded: rooms.map(\.photo), processor: try ImageProcessor(gpu: gpu))
-        lap("empty rooms")
         let seen = try movies.moments(Self.moments, like: infos, device: gpu.device)
         lap("moments")
+        try progress(0.15)
         // The network's guesses differ from moment to moment, and now and then one is far off.
         _ = try guess(photos) { _ in }
         var candidates: [[Camera]] = [guesses.map(\.camera)]
@@ -215,6 +218,7 @@ public final class CameraFinder {
         }
         gpu.forget()
         lap("features")
+        try progress(0.4)
         let sizes = all.map { photos.size($0, longestSide: size) }
         let starts = candidates.map { cameras in zip(cameras, sizes).map { $0.resized(width: $1.width, height: $1.height) } }
         var solver = FixedCameraRefiner(starts, features: features)
@@ -222,7 +226,7 @@ public final class CameraFinder {
             let still = features[0].map { "\($0.count)" }, moving = all.map { i in "\(features.dropFirst().map { $0[i].count }.reduce(0, +))" }
             log = ["features: " + still.joined(separator: " ") + ", moving: " + moving.joined(separator: " ")] + solver.log
         }
-        let found = try solver.refine()
+        let found = try solver.refine { try progress(0.4 + 0.6 * $0) }
         lap("cameras")
 
         // Points without distortion, from what two or more cameras see
@@ -246,11 +250,12 @@ public final class CameraFinder {
             }
             return ColmapScene.Point(position: position, color: SIMD3<UInt8>(color / Float(track.observations.count)))
         }
+        let gains = ColorMatch.gains(all.count, tracks.map(\.0))
         let scale = 5 / PoseComparison.median(depths), level = Self.leveling(found.cameras, points.map(\.position))
         let place = Similarity(scale: scale, rotation: level.rotation, translation: level.translation * scale)
         for i in points.indices { points[i].position = place.applied(to: points[i].position) }
         return Reconstruction(shots: all.map { i in
-            .init(photo: i, camera: place.applied(to: found.cameras[i]).resized(width: infos[i].width, height: infos[i].height), distortion: found.distortions[i], support: support[i])
+            .init(photo: i, camera: place.applied(to: found.cameras[i]).resized(width: infos[i].width, height: infos[i].height), distortion: found.distortions[i], gain: gains[i], support: support[i])
         }, points: points, leftOut: [], medianError: PoseComparison.median(errors), leastSupport: Self.enoughMatches)
     }
 

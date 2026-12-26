@@ -29,9 +29,10 @@ final class Builder {
     func cast(_ x: MPSGraphTensor) -> MPSGraphTensor { x.dataType == type ? x : graph.cast(x, to: type, name: nil) }
     func full(_ x: MPSGraphTensor) -> MPSGraphTensor { x.dataType == .float32 ? x : graph.cast(x, to: .float32, name: nil) }
 
-    func linear(_ x: MPSGraphTensor, _ name: String, _ from: Int, _ to: Int) -> MPSGraphTensor {
+    func linear(_ x: MPSGraphTensor, _ name: String, _ from: Int, _ to: Int, bias: Bool = true) -> MPSGraphTensor {
         let matrix = graph.transpose(weight(name + ".weight", [to, from]), permutation: [1, 0], name: nil)
-        return graph.addition(graph.matrixMultiplication(primary: x, secondary: matrix, name: nil), weight(name + ".bias", [to]), name: nil)
+        let product = graph.matrixMultiplication(primary: x, secondary: matrix, name: nil)
+        return bias ? graph.addition(product, weight(name + ".bias", [to]), name: nil) : product
     }
 
     /// Exact GELU, x * (1 + erf(x / sqrt 2)) / 2, not the tanh approximation.

@@ -2,7 +2,8 @@
 
 **State-of-the-art Gaussian splat training, optimized for Apple silicon.**
 
-Drop in photos or a movie and get a 3D Gaussian splat, trained on your Mac, at warp speed. 
+Drop in photos or a movie and get a 3D Gaussian splat, trained on your Mac, at warp speed. Drop in several movies of the same
+moment, and get one that moves.
 
 Gossamer is a native app written in Swift and Metal.
 
@@ -13,12 +14,14 @@ Gossamer is a native app written in Swift and Metal.
 
 - **Photos or a movie.** JPEG, HEIC and everything else macOS reads, in any mix of sizes and lenses. From a movie, Gossamer picks
   60 to 250 sharp frames.
+- **Splats that move (experimental).** From 3 or more movies of the same moment, filmed by cameras that stand still. Gossamer lines
+  them up by their sound, and plays the result.
 - **Automatic cameras.** Finds where each photo was taken, and corrects lens distortion.
 - **Color matching.** Evens out exposure and white balance between photos.
 - **Live preview.** Watch the cameras appear and the splat form, and turn it while it trains.
 - **Clear diagnostics.** See which photos were used, which were left out, and why.
 - **Speed or quality.** Choose the image size, how many details to match, and how often to retry photos that don't fit.
-- **Standard export.** A 3DGS `.ply` that opens in Fabric and other splat viewers.
+- **Standard export.** A 3DGS `.ply` that opens in Fabric and other splat viewers. Splats that move become a `.trigsbin`, for Fabric.
 
 ## Performance
 
@@ -59,6 +62,14 @@ Open `Gossamer.xcodeproj` and run it.
 **For good results,** take 50 or more photos from all around, each overlapping a lot with the next. With fewer, some may be left
 out.
 
+### Splats that move
+
+1. Film the same moment with 3 or more cameras that stand still, in an arc, about 45° from one to the next. Leave their sound on.
+2. Drop in all the movies, and choose the start and the length. 2 seconds are a good first try, and take about 2 minutes.
+3. Click **Make Moving Splat**, then play it with the space bar.
+
+It looks best from between the cameras. Views from beyond them, or from sides that no camera filmed, fall apart.
+
 **Known issue:** cameras can settle into a slightly bent path that still fits the photos well. We saw it in one of eight versions
 of a test movie.
 
@@ -98,6 +109,13 @@ Gossamer builds on the work of these researchers.
   1994.
 - **[Absolute orientation](https://doi.org/10.1364/JOSAA.4.000629)** using unit quaternions. Horn, 1987.
 
+**Splats that move**
+
+- **[FlashDepth](https://github.com/Eyeline-Labs/FlashDepth)**: Real-time Streaming Video Depth Estimation at 2K Resolution. Depth of
+  the empty room, from the authors' small network.
+- **[FreeTimeGS](https://arxiv.org/abs/2506.05348)**: Splats with a moment, a lifetime and a velocity.
+- **[4C4D](https://arxiv.org/abs/2604.04063)**: Fading opacity, so that few cameras are enough.
+
 **Benchmarks**
 
 - **[Mip-NeRF 360](https://arxiv.org/abs/2111.12077)** (Barron et al., 2022): Stump and Bonsai.
@@ -109,5 +127,5 @@ Ideas we may try next are in [docs/RESEARCH.md](docs/RESEARCH.md).
 
 ## License
 
-Gossamer's code is under the [Apache License 2.0](LICENSE). The model it uses is not: VGGT-μ's weights are under the MIT License, and
-its image encoder's under Meta's [DINOv3 License](Model/DINOv3-LICENSE.md). [NOTICE](NOTICE) has the details.
+Gossamer's code is under the [Apache License 2.0](LICENSE). Not all models it uses are: VGGT-μ's weights are under the MIT License, and
+its image encoder's under Meta's [DINOv3 License](Model/DINOv3-LICENSE.md). FlashDepth's weights are under the Apache License. [NOTICE](NOTICE) has the details.

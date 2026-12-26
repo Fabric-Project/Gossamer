@@ -11,7 +11,10 @@ enum Benchmark {
     static let stump = root.appending(path: "mipnerf360/stump")
     static var hasStump: Bool { isDownloaded && FileManager.default.fileExists(atPath: stump.appending(path: "sparse/0/images.bin").path) }
     static let model = URL(fileURLWithPath: #filePath).appending(path: "../../../../Model/vggt-mu-half.safetensors").standardized
-    static var hasModel: Bool { ((try? FileManager.default.attributesOfItem(atPath: model.path)[.size] as? Int) ?? 0) > 1_000_000 }
+    static var hasModel: Bool { isThere(model) }
+    static let depthModel = model.deletingLastPathComponent().appending(path: "flashdepth-s-half.safetensors")
+    /// Not only Git LFS's note of where it is
+    static func isThere(_ model: URL) -> Bool { ((try? FileManager.default.attributesOfItem(atPath: model.path)[.size] as? Int) ?? 0) > 1_000_000 }
 }
 
 @Suite(.enabled(if: Benchmark.isDownloaded)) struct ColmapSceneTests {

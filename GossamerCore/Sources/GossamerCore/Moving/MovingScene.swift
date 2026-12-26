@@ -39,6 +39,10 @@ extension Trainer {
         let photos = try (0..<count).map { i in
             try autoreleasepool { let (image, camera) = try photo(i); return TrainingPhoto(image: try processor.upload(image), camera: camera) }
         }
+        try self.init(gpu: gpu, scene: scene, photos: photos, options: options)
+    }
+
+    convenience init(gpu: GPU, scene: MovingScene, photos: [TrainingPhoto], options: TrainingOptions) throws {
         let (splats, motion) = scene.start()
         try self.init(gpu: gpu, photos: photos, splats: splats, motion: motion, options: options)
         // From half a frame to longer than the scene

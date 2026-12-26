@@ -68,15 +68,17 @@ struct FixedCameraRefiner {
 
     /// Few guesses are good enough to end up at the right cameras, and any may be the one. Wrong cameras fit the floor but nothing else, so
     /// the right ones let the most matches agree.
-    mutating func refine() throws -> Result {
+    mutating func refine(_ progress: (Double) throws -> Void = { _ in }) throws -> Result {
         var tried: [(guess: Int, count: Int)] = [], failure: (any Error)?
         for i in candidates.indices {
+            try progress(0.5 * Double(i) / Double(candidates.count))
             begin(candidates[i])
             do { tried.append((i, try refine(quick: true).count)) } catch { failure = error }
         }
         log.append("guesses tried: " + tried.map { "\($0.guess): \($0.count)" }.joined(separator: ", ") + " matches off the floor")
         var best: (result: Result, count: Int)?
-        for (i, _) in tried.sorted(by: { ($0.count, $1.guess) > ($1.count, $0.guess) }).prefix(3) {
+        for (k, (i, _)) in tried.sorted(by: { ($0.count, $1.guess) > ($1.count, $0.guess) }).prefix(3).enumerated() {
+            try progress(0.5 + 0.5 * Double(k) / 3)
             begin(candidates[i])
             guard let now = try? refine(quick: false) else { continue }
             log.append("guess \(i): \(now.count) matches off the floor")

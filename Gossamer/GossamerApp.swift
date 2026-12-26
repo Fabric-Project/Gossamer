@@ -18,6 +18,7 @@ struct GossamerApp: App {
             }
             CommandGroup(before: .toolbar) {
                 Toggle("Show Cameras", isOn: $session.showsCameras).keyboardShortcut("k").disabled(!session.hasCameras)
+                Button(session.isPlaying ? "Pause" : "Play") { session.isPlaying.toggle() }.keyboardShortcut(.space, modifiers: []).disabled(!session.hasClip)
                 Button("Show Everything") { session.viewport.overview() }.keyboardShortcut("0").disabled(!session.hasCameras)
                 Button("Next Photo") { session.step(1) }.keyboardShortcut(.rightArrow, modifiers: .command).disabled(session.photos.isEmpty)
                 Button("Previous Photo") { session.step(-1) }.keyboardShortcut(.leftArrow, modifiers: .command).disabled(session.photos.isEmpty)

@@ -146,15 +146,7 @@ extension PhotoInfo {
     /// sorts their names. Of a movie, the best frames are taken. In a folder with photos, movies are ignored, for Live Photos
     /// come with one each. Other files are ignored too; `unreadable` names files that are damaged. `progress` may throw to stop.
     public static func collect(_ items: [URL], adding known: [PhotoInfo] = [], progress: (Double) throws -> Void) rethrows -> (photos: [PhotoInfo], unreadable: [String]) {
-        func isA(_ type: UTType) -> (URL) -> Bool { { UTType(filenameExtension: $0.pathExtension)?.conforms(to: type) ?? false } }
-        var files: [URL] = [], movies: [URL] = []
-        for item in items {
-            if (try? item.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
-                let inside = FileManager.default.enumerator(at: item, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles, .skipsPackageDescendants])?.allObjects as? [URL] ?? []
-                let images = inside.filter(isA(.image))
-                if images.isEmpty { movies += inside.filter(isA(.movie)) } else { files += images }
-            } else if isA(.image)(item) { files.append(item) } else if isA(.movie)(item) { movies.append(item) }
-        }
+        var (files, movies) = files(in: items)
         var seen = Set(known.map(\.url.standardizedFileURL.path))
         files = files.filter { seen.insert($0.standardizedFileURL.path).inserted }
         movies = movies.filter { seen.insert($0.standardizedFileURL.path).inserted }
@@ -174,6 +166,20 @@ extension PhotoInfo {
             return order == .orderedSame ? $0.time ?? .zero < $1.time ?? .zero : order == .orderedAscending
         }
         return (photos, unreadable)
+    }
+
+    /// The photos and movies among files and in folders. Movies in folders only count if there are no photos.
+    public static func files(in items: [URL]) -> (photos: [URL], movies: [URL]) {
+        func isA(_ type: UTType) -> (URL) -> Bool { { UTType(filenameExtension: $0.pathExtension)?.conforms(to: type) ?? false } }
+        var photos: [URL] = [], movies: [URL] = []
+        for item in items {
+            if (try? item.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
+                let inside = FileManager.default.enumerator(at: item, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles, .skipsPackageDescendants])?.allObjects as? [URL] ?? []
+                let images = inside.filter(isA(.image))
+                if images.isEmpty { movies += inside.filter(isA(.movie)) } else { photos += images }
+            } else if isA(.image)(item) { photos.append(item) } else if isA(.movie)(item) { movies.append(item) }
+        }
+        return (photos, movies)
     }
 
     public static func collect(_ items: [URL], adding known: [PhotoInfo] = []) -> (photos: [PhotoInfo], unreadable: [String]) {

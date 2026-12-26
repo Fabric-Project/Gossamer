@@ -155,7 +155,26 @@ public struct MovieSet: Sendable {
         } }
     }
 
-    // MARK: The empty room
+    // MARK: Frames
+
+    /// The frame of each movie that shows a moment, in seconds since the last movie starts.
+    public func stills(at seconds: Double) throws -> [PhotoInfo] {
+        let sizes = try concurrentMap(movies.count) { i in
+            let image = try Movie.frames(movies[i], [frameTime(i, seconds)], tolerance: .positiveInfinity)[0]
+            return (image.width, image.height)
+        }
+        return movies.indices.map { PhotoInfo(movie: movies[$0], time: frameTime($0, seconds), width: sizes[$0].0, height: sizes[$0].1) }
+    }
+
+    /// The same movies at another moment.
+    public func stills(at seconds: Double, like others: [PhotoInfo]) -> [PhotoInfo] {
+        zip(movies.indices, others).map { PhotoInfo(movie: movies[$0], time: frameTime($0, seconds), width: $1.width, height: $1.height) }
+    }
+
+    /// The middle of a movie's nearest frame, so that rounding can't pick its neighbor
+    func frameTime(_ movie: Int, _ seconds: Double) -> CMTime {
+        CMTime(seconds: (((starts[movie] + seconds) * frameRates[movie]).rounded() + 0.5) / frameRates[movie], preferredTimescale: 600_000)
+    }
 
     /// What each camera sees without whoever moves: per pixel, the middle one of frames spread over the whole movie.
     func emptyRooms(frames: Int = 40, device: MTLDevice) throws -> [(info: PhotoInfo, photo: DecodedPhoto)] {
@@ -177,11 +196,7 @@ public struct MovieSet: Sendable {
     /// What all cameras saw at `count` moments, spread evenly.
     func moments(_ count: Int, like rooms: [PhotoInfo], device: MTLDevice) throws -> [[DecodedPhoto]] {
         let all = try concurrentMap(movies.count) { i in
-            let times = (0..<count).map { k -> CMTime in
-                // The middle of a frame, so that rounding can't pick its neighbor
-                let wanted = starts[i] + (Double(k) + 0.5) * length / Double(count), frame = (wanted * frameRates[i]).rounded()
-                return CMTime(seconds: (frame + 0.5) / frameRates[i], preferredTimescale: 600000)
-            }
+            let times = (0..<count).map { frameTime(i, (Double($0) + 0.5) * length / Double(count)) }
             return try Movie.frames(movies[i], times).map { try DecodedPhoto($0, rooms[i], device: device) }
         }
         return (0..<count).map { k in all.map { $0[k] } }

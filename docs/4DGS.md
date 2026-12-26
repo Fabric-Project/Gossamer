@@ -1,7 +1,7 @@
 # 4D splats: research
 
-How to turn a few synchronized movies of one event into a splat that moves. Research only: no 4D code lives in Gossamer. Our
-experiments are in `SplatTrainer/tools/gossamer4d`, which has its own copy of the trainer. Last checked on 2026-12-25.
+How to turn a few synchronized movies of one event into a splat that moves. The first experiments used a prototype outside of Gossamer.
+What Gossamer itself does now is under [From movies alone](#from-movies-alone). Last checked on 2026-12-26.
 
 Numbers are the authors' own, on NVIDIA GPUs, unless it says that we measured them. Papers use different scenes, cameras and
 splits, so compare numbers only within one paper.
@@ -221,7 +221,7 @@ them: room points, performers' silhouettes and depth. Fading and all depth on, 3
 
 ### Cameras found by Gossamer
 
-`gossamer-clip cameras` now does all of this in Swift and Metal, from 4 movie files and nothing else: sync by sound, empty rooms, cameras, focal
+`gossamer moving` does all of this in Swift and Metal, from 4 movie files and nothing else: sync by sound, empty rooms, cameras, focal
 lengths and lens distortion. About 30 s for 4 movies of 32 s.
 
 | Arc of 4, 3 runs, between its cameras | Worst pair | Performers | Full frame |
@@ -230,7 +230,7 @@ lengths and lens distortion. About 30 s for 4 movies of 32 s.
 | The script above, given lens and sync | 2.5 px | 24.0 (24.0–24.1) | 19.5 (19.4–19.6) |
 | Gossamer, given nothing | **1.8 px** | **24.2** (24.1–24.3) | **19.9** (19.7–20.0) |
 
-Silhouettes and depth for the starting points still come from the prototype, made with Gossamer's cameras.
+Silhouettes and depth for the starting points still came from the prototype here, made with Gossamer's cameras.
 
 **Other cameras of the same dance are harder.** Median distance from the line where a detail should be, for the typical and the worst pair:
 
@@ -255,11 +255,56 @@ Silhouettes and depth for the starting points still come from the prototype, mad
 - Sony's timecode in these files agrees with the sound to the frame, but macOS doesn't give access to it. Standard timecode tracks are used, untested
   for lack of a file that has one.
 
+### From movies alone
+
+`gossamer moving` and the app now do everything themselves: 4 movie files in, a `.trigsbin` out. The arc of 4, 2 s, held-out cameras 18 and
+33 between them:
+
+| | Runs | Performers | Full frame |
+|---|---|---|---|
+| Goal | | 23.7 | 19.2 |
+| Prototype's starting points, Gossamer's cameras | 3 | 24.2 | 19.9 |
+| Everything by Gossamer | 3 | **24.6** | **19.1** |
+| Colors of the starting points from well inside the silhouettes (now used) | 2 | 24.7 | 19.1 |
+
+The full frame is 0.1 dB below the goal and 0.8 below the prototype's starting points. We haven't found out why.
+
+| Tried, one run each unless noted | Performers | Full frame | Total time | GPU memory |
+|---|---|---|---|---|
+| Colors not matched (2 runs) | 24.3 | 19.0 | | |
+| 1600 instead of 1920 pixels, the app's default | 24.5 | 19.1 | 89 s | 3.0 GB |
+| 5 s, scored on the first 2 | 24.6 | 19.2 | 125 s | 8.2 GB |
+| 5 s, trained twice as long | 24.7 | 19.0 | 190 s | 8.2 GB |
+
+- **5 s are as good as 2 s** where we can compare them, so memory is what limits the length.
+- 2 s take about 105 s on an M1 Max: 31 s for the cameras, 7 for the frames, 65 for training.
+- Beyond the arc it falls apart, as before: 15.6 to 21.1 dB for performers at cameras 14, 20 and 28.
+- FlashDepth in Swift matches MPS-FlashDepth: on a photo of Truck they differ by at most 0.05, where values go from 0 to 39.
+
+### Another recording
+
+spidermen-01 played no part in any choice above. Cameras 27, 22, 42 and 01 are 37 to 48° apart. We picked them, held-out cameras 12 and 10
+between them, and the 2 s from 15 s on before the first run. The held-out movies helped to find the cameras, but not in training.
+
+| Held out | Performers (1 run) | Full frame (4 runs) |
+|---|---|---|
+| Camera 12 | 18.8 | 17.7 |
+| Camera 10 | 15.9 | 17.0 |
+
+**That is far worse than the dance,** and these are not comparable to the last dB: performers are judged by Gossamer's own silhouettes here.
+
+- **Silhouettes are the first suspect.** They cover 23 to 28% of each picture, against 5 to 9% in the dance, and the points on performers
+  reach their limit of 20,000 at every moment. Either performers fill that much, or the empty room is wrong. Not checked by eye.
+- **Cameras are not the main reason with 6 movies:** 0.6 to 2.5% of their distance off, against the reference solved from 37 cameras.
+- **With only the 4 movies, cameras are up to 4.4° off, and Gossamer doesn't warn.** Its warning counts matches, and there were enough of them.
+- 6 movies take 102 s to find the cameras, because each is compared with each other one.
+
 ## What to try, in order
 
 | | Idea | From | Why |
 |---|---|---|---|
 | Done | Constant opacity fading | 4C4D | [2.5 dB with 4 cameras](#fading) |
+| 1 | Silhouettes that don't rely on an empty room, such as SAM 2's | [spidermen-01](#another-recording) | The first suspect for the worst result we have |
 | Done | Background starting points from depth | all but 4C4D | [About 3 dB on the full frame with 4 cameras](#starting-points-from-depth) |
 | 2 | A loss from depth | all but 4C4D | The largest gain in the 6-camera paper, but our depth is 3 to 9% off |
 | 3 | New splats where checked depth finds a hole | D²-4DGS | The largest single part of its gain |

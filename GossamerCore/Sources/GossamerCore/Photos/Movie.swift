@@ -156,15 +156,20 @@ enum Movie {
     /// Whole frames, upright and in SDR. A few seconds of movie per call are quickest.
     /// With a `tolerance`, takes frames that are quick to get.
     static func frames(_ url: URL, _ times: [CMTime], longestSide: Int? = nil, tolerance: CMTime = .zero) throws -> [CGImage] {
+        try timedFrames(url, times, longestSide: longestSide, tolerance: tolerance).map(\.image)
+    }
+
+    /// The same, with the seconds at which each frame really starts.
+    static func timedFrames(_ url: URL, _ times: [CMTime], longestSide: Int? = nil, tolerance: CMTime = .zero) throws -> [(image: CGImage, start: Double)] {
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
         generator.appliesPreferredTrackTransform = true
         (generator.requestedTimeToleranceBefore, generator.requestedTimeToleranceAfter) = (tolerance, tolerance)
         generator.dynamicRangePolicy = .forceSDR
         if let longestSide { generator.maximumSize = CGSize(width: longestSide, height: longestSide) }
-        nonisolated(unsafe) var images: [CGImage?] = []
-        try wait { for time in times { images.append(try? await generator.image(at: time).image) } }
-        guard images.allSatisfy({ $0 != nil }) else { throw GossamerError.scene("\(url.lastPathComponent) can't be read") }
-        return images.map { $0! }
+        nonisolated(unsafe) var images: [(CGImage, Double)] = []
+        try? wait { for time in times { let found = try await generator.image(at: time); images.append((found.image, found.actualTime.seconds)) } }
+        guard images.count == times.count else { throw GossamerError.scene("\(url.lastPathComponent) can't be read") }
+        return images
     }
 
     /// AVFoundation only answers asynchronously. Call from threads that may block.

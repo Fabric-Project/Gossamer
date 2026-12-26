@@ -101,9 +101,12 @@ public final class SplatJob {
 /// Guesses how long each step takes from measurements on an M1 Max, then corrects itself by how long steps really take.
 struct Estimate {
     private(set) var planned: [Double]
-    private var spent = [Double](repeating: 0, count: SplatStep.allCases.count)
-    private var current: SplatStep?
+    private var spent: [Double]
+    private var current: Int?
     private var began = Date()
+
+    /// Seconds for each step
+    init(planned: [Double]) { (self.planned, spent) = (planned, planned.map { _ in 0 }) }
 
     init(photos: [PhotoInfo], longestSide: Int?, matches: MatchCount = .fast) {
         let n = Double(photos.count), core = min(n, Double(VGGTMu.typicalCount))
@@ -115,22 +118,27 @@ struct Estimate {
         }
         // Comparing more details takes longer, but small photos don't have more.
         let more = min(max((megapixels(1600) - 0.5) / 1.4, 0), 1) * (matches == .fast ? 0 : matches == .balanced ? 0.12 : 0.3)
-        planned = [0.5 + 0.02 * n + 0.028 * core, 2 + (0.06 + 0.07 * megapixels(1600) + more) * n, 24 + 9 * megapixels(longestSide)]
+        self.init(planned: [0.5 + 0.02 * n + 0.028 * core, 2 + (0.06 + 0.07 * megapixels(1600) + more) * n, 24 + 9 * megapixels(longestSide)])
     }
 
     var total: Double { planned.reduce(0, +) }
 
     mutating func progress(_ step: SplatStep, _ fraction: Double, now: Date = Date()) -> SplatProgress {
-        if step != current {
-            if let current { spent[current.rawValue] = now.timeIntervalSince(began) }
-            (current, began) = (step, now)
+        SplatProgress(step: step, fraction: fraction, remaining: remaining(step.rawValue, fraction, now: now))
+    }
+
+    /// Seconds until all is done, with this share of step `i` behind.
+    mutating func remaining(_ i: Int, _ fraction: Double, now: Date = Date()) -> Double {
+        if i != current {
+            if let current { spent[current] = now.timeIntervalSince(began) }
+            (current, began) = (i, now)
         }
-        let i = step.rawValue, elapsed = now.timeIntervalSince(began)
+        let elapsed = now.timeIntervalSince(began)
         // Trust this step's own pace more the further it is.
         let pace = fraction > 0.02 ? elapsed / fraction : planned[i], length = max(planned[i] * (1 - fraction) + pace * fraction, elapsed)
         // Later steps are off by about as much as this Mac was so far.
         let before = planned[..<i].reduce(0, +), speed = i > 0 ? spent[..<i].reduce(0, +) / before : 1
         let later = planned[(i + 1)...].reduce(0, +) * min(max(speed, 0.2), 5)
-        return SplatProgress(step: step, fraction: fraction, remaining: max(length * (1 - fraction), 0) + later)
+        return max(length * (1 - fraction), 0) + later
     }
 }

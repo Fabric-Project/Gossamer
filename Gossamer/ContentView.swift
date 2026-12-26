@@ -30,6 +30,12 @@ private struct EmptyScreen: View {
             Text("Drop photos or a movie here").font(.title2.weight(.semibold))
             Text("Use 50 or more photos of one place or thing, taken from all around it, that overlap a lot. Or walk around it slowly with a movie camera.")
                 .foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 380)
+            Text("For a splat that moves, drop 3 or more movies of the same moment, from cameras that stand still. Leave their sound on.")
+                .foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 380)
+            if let problem = session.movieProblem {
+                Text(problem).foregroundStyle(.red).multilineTextAlignment(.center).frame(maxWidth: 380)
+                Button("Make a Still Splat of Them Instead") { session.useAsPhotos() }.disabled(session.isReading)
+            }
             if session.isReading {
                 ReadingProgress(session: session).frame(width: 260)
             } else {
@@ -81,7 +87,40 @@ private struct SceneArea: View {
                     .padding(6).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8)).padding(10)
                 }
             }
-            .overlay(alignment: .bottomLeading) { if let photo = session.selection { PhotoCard(session: session, index: photo).padding(10) } }
+            .overlay(alignment: .bottom) { if session.hasClip { Player(session: session).padding(10) } }
+            .overlay(alignment: .topLeading) { if let photo = session.selection { PhotoCard(session: session, index: photo).padding(10) } }
+    }
+}
+
+/// Plays a moving splat, and shows where in it the view is.
+private struct Player: View {
+    @Bindable var session: Session
+
+    var body: some View {
+        let length = session.playLength
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: !session.isPlaying)) { _ in
+            let moment = session.viewport.moment
+            HStack(spacing: 10) {
+                Button(session.isPlaying ? "Pause" : "Play", systemImage: session.isPlaying ? "pause.fill" : "play.fill") { session.isPlaying.toggle() }
+                    .labelStyle(.iconOnly).buttonStyle(.borderless).frame(width: 18).help("Play or pause (Space)")
+                Scrubber(length: length, viewport: session.viewport, moment: moment)
+                Text(String(format: "%.1f of %.1f s", moment, length)).font(.callout).monospacedDigit().foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 7).frame(maxWidth: 460).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+    }
+}
+
+private struct Scrubber: View {
+    let length: Double
+    let viewport: Viewport
+    let moment: Double
+    /// Where the pointer holds it
+    @State private var held: Double?
+
+    var body: some View {
+        Slider(value: Binding(get: { held ?? moment }, set: { held = $0; viewport.seek($0) }), in: 0...length) { isHeld in if !isHeld { held = nil } }
+            .labelsHidden().accessibilityLabel("Moment")
     }
 }
 
@@ -96,7 +135,7 @@ private struct PhotoCard: View {
             HStack(spacing: 6) {
                 Button("Previous Photo", systemImage: "chevron.left") { session.step(-1) }.help("Previous photo (⌘←)")
                 Button("Next Photo", systemImage: "chevron.right") { session.step(1) }.help("Next photo (⌘→)")
-                Text(photo.name).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.middle)
+                Text(session.name(of: photo)).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 4)
                 Button("Close", systemImage: "xmark") { session.select(nil) }.keyboardShortcut(session.isWorking ? nil : .cancelAction).help("Close")
             }
@@ -105,15 +144,19 @@ private struct PhotoCard: View {
             if let symbol = status.symbol {
                 Label(status.title, systemImage: symbol).font(.callout.weight(.semibold)).foregroundStyle(status.color)
             }
-            if let advice = status.advice { Text(advice).font(.callout).fixedSize(horizontal: false, vertical: true) }
+            if let advice = session.movies != nil && status == .doubtful(.fewPoints) ? Self.movieAdvice : status.advice { Text(advice).font(.callout).fixedSize(horizontal: false, vertical: true) }
             if let shot {
                 let change = simd_reduce_max(simd_max(shot.gain, 1 / shot.gain)) - 1
-                Text("Held in place by \(shot.support.formatted()) points" + (session.matchesColors && change > 0.02 ? ", colors evened out by up to \(Int((change * 100).rounded()))%" : ""))
+                Text("Held in place by \(shot.support.formatted()) \(session.movies != nil ? "matches" : "points")" + (session.matchesColors && change > 0.02 ? ", colors evened out by up to \(Int((change * 100).rounded()))%" : ""))
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(10).frame(width: 250).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
     }
+}
+
+private extension PhotoCard {
+    static let movieAdvice = "It has little in common with the other movies, so its camera may be in the wrong place, which blurs the splat. Put the cameras closer together, and let each see the floor and the same things in the room."
 }
 
 /// Looking through a movie for its best frames.
@@ -193,10 +236,11 @@ private struct PhotoArea: View {
             Divider()
             ScrollViewReader { reader in
                 ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 96, maximum: 140), spacing: 6)], spacing: 6) {
+                    let widths = session.movies != nil ? (180.0, 320.0) : (96, 140)
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: widths.0, maximum: widths.1), spacing: 6)], spacing: 6) {
                         ForEach(shown, id: \.self) { i in
                             let photo = session.photos[i]
-                            Button { session.select(i) } label: { Thumbnail(photo: photo, status: session.status(i), isSelected: session.selection == i).id(photo.id) }
+                            Button { session.select(i) } label: { Thumbnail(photo: photo, status: session.status(i), isSelected: session.selection == i, name: session.movies != nil ? session.name(of: photo) : nil) }
                                 .buttonStyle(.plain).id(i)
                         }
                     }
@@ -224,6 +268,8 @@ private struct Thumbnail: View {
     let status: PhotoStatus
     let isSelected: Bool
     var longestSide = 320
+    /// Written on the picture, if there is one.
+    var name: String?
     @State private var image: CGImage?
 
     /// Reading blocks, so it stays away from Swift's own threads.
@@ -245,17 +291,21 @@ private struct Thumbnail: View {
                 if isSelected { RoundedRectangle(cornerRadius: 6).strokeBorder(.blue, lineWidth: 3) }
                 else if status.symbol != nil { RoundedRectangle(cornerRadius: 6).strokeBorder(status.color, lineWidth: status.needsAttention ? 2 : 1) }
             }
+            .overlay(alignment: .bottomLeading) {
+                if let name { Text(name).font(.caption).lineLimit(1).truncationMode(.head).padding(.horizontal, 6).padding(.vertical, 2).background(.regularMaterial, in: Capsule()).padding(5).padding(.trailing, 22) }
+            }
             .overlay(alignment: .bottomTrailing) {
                 if let symbol = status.symbol { Image(systemName: symbol).symbolRenderingMode(.palette).foregroundStyle(.white, status.color).font(.system(size: 13)).padding(5).shadow(radius: 1) }
             }
             .contentShape(Rectangle())
-            .accessibilityLabel(photo.name)
+            .accessibilityLabel(name ?? photo.name)
             .accessibilityValue(status.title)
             .help(status.title.isEmpty ? photo.name : "\(photo.name)\n\(status.title)")
-            .task {
-                image = await withCheckedContinuation { done in
+            .task(id: photo.id) { // Keeps the old picture until the new one is there
+                let new = await withCheckedContinuation { done in
                     Self.queue.addOperation { [photo, longestSide] in done.resume(returning: photo.thumbnail(longestSide: longestSide)) }
                 }
+                if !Task.isCancelled { image = new }
             }
     }
 }
@@ -266,7 +316,7 @@ private struct Sidebar: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             switch session.phase {
-            case .choosing: choosing
+            case .choosing: if let movies = session.movies { choosingClip(movies) } else { choosing }
             case .working: working
             case .finished: finished
             case .failed(let message): failed(message)
@@ -304,6 +354,50 @@ private struct Sidebar: View {
             wide("Remove All") { session.startOver() }.disabled(session.isReading)
         }
         .controlSize(.large)
+    }
+
+    @ViewBuilder private func choosingClip(_ movies: MovieSet) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(session.count(movies.movies.count)).font(.title2.weight(.semibold))
+            note("Lined up by \(movies.clock == .sound ? "their sound" : "timecode"). They share \(Self.seconds(movies.length)).")
+            if session.isReading { ReadingProgress(session: session).padding(.top, 8) }
+        }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                slider("Start", $session.clipStart, 0...max(movies.length - 0.5, 0.1), "The pictures below show this moment.")
+                slider("Length", $session.clipLength, Session.clipLengths.lowerBound...min(max(movies.length, 1), Session.clipLengths.upperBound), "Longer takes more memory and time.")
+                choice("Image Size", $session.size, TrainingSize.allCases, session.size.note) { $0.rawValue }
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle("Match Color", isOn: $session.matchesColors).font(.headline)
+                    note("Evens out exposure and white balance between cameras.")
+                }
+                if movies.movies.count < 4 { note("With 4 or more movies, less will be missing or blurry.") }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        let memory = session.clipMemory
+        VStack(alignment: .leading, spacing: 4) {
+            Text(Self.duration(session.estimate)).foregroundStyle(.secondary)
+            if !memory.fits { Text("Needs \(memory.bytes.formatted(.byteCount(style: .memory))) for the frames, too much for this Mac. Choose a shorter length or a smaller image size.").font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+        }
+        VStack(spacing: 8) {
+            wide("Make Moving Splat") { session.start() }.buttonStyle(.borderedProminent).tint(.blue).foregroundStyle(.white).keyboardShortcut(.defaultAction).disabled(session.isReading || !memory.fits)
+            wide("Add Movies…") { session.choosePhotos() }.disabled(session.isReading)
+            wide("Make a Still Splat Instead") { session.useAsPhotos() }.disabled(session.isReading)
+            wide("Remove All") { session.startOver() }.disabled(session.isReading)
+        }
+        .controlSize(.large)
+    }
+
+    private static func seconds(_ value: Double) -> String { String(format: "%.1f seconds", value) }
+
+    private func slider(_ title: String, _ value: Binding<Double>, _ range: ClosedRange<Double>, _ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack { Text(title).font(.headline); Spacer(); Text(Self.seconds(value.wrappedValue)).monospacedDigit().foregroundStyle(.secondary) }
+            Slider(value: value, in: range).labelsHidden().accessibilityLabel(title)
+            note(text)
+        }
     }
 
     private func choice<Value: Hashable>(_ title: String, _ value: Binding<Value>, _ all: [Value], _ text: String, name: @escaping (Value) -> String) -> some View {
@@ -350,7 +444,7 @@ private struct Sidebar: View {
         Text(message).fixedSize(horizontal: false, vertical: true)
         Spacer()
         VStack(spacing: 8) {
-            wide("Back to Photos") { session.changeSettings() }.buttonStyle(.borderedProminent).tint(.blue).foregroundStyle(.white).keyboardShortcut(.defaultAction)
+            wide(session.movies != nil ? "Back to Movies" : "Back to Photos") { session.changeSettings() }.buttonStyle(.borderedProminent).tint(.blue).foregroundStyle(.white).keyboardShortcut(.defaultAction)
             wide("New Splat") { session.startOver() }
         }
         .controlSize(.large)
@@ -358,12 +452,13 @@ private struct Sidebar: View {
 
     private var steps: some View {
         VStack(alignment: .leading, spacing: 14) {
-            ForEach(SplatStep.allCases, id: \.self) { step in
-                let current = session.progress?.step.rawValue ?? 0, isCurrent = step.rawValue == current, isDone = step.rawValue < current
+            let titles = session.movies != nil ? MovieStep.allCases.map(\.title) : SplatStep.allCases.map(\.title)
+            ForEach(titles.indices, id: \.self) { step in
+                let current = session.progress?.step ?? 0, isCurrent = step == current, isDone = step < current
                 VStack(alignment: .leading, spacing: 5) {
-                    Label(step.title, systemImage: isDone ? "checkmark.circle.fill" : isCurrent ? "circle.dotted" : "circle")
+                    Label(titles[step], systemImage: isDone ? "checkmark.circle.fill" : isCurrent ? "circle.dotted" : "circle")
                         .fontWeight(isCurrent ? .semibold : .regular).foregroundStyle(isCurrent || isDone ? .primary : .secondary)
-                    if isCurrent { ProgressView(value: min(max(session.progress?.fraction ?? 0, 0), 1)).accessibilityLabel(step.title) }
+                    if isCurrent { ProgressView(value: min(max(session.progress?.fraction ?? 0, 0), 1)).accessibilityLabel(titles[step]) }
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityValue(isDone ? "Done" : isCurrent ? "In progress" : "Waiting")
@@ -406,7 +501,7 @@ private struct Sidebar: View {
 
     private func row(_ name: String, _ value: String) -> some View { GridRow { Text(name).foregroundStyle(.secondary); Text(value).monospacedDigit() } }
 
-    private var hint: some View { Text("Click a photo or camera to look through it. Drag to turn, pinch to zoom, scroll with two fingers to move.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+    private var hint: some View { Text("Click a \(session.movies != nil ? "movie" : "photo") or camera to look through it. Drag to turn, pinch to zoom, scroll with two fingers to move.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
 
     private func wide(_ title: String, _ action: @escaping () -> Void) -> some View { Button(action: action) { Text(title).frame(maxWidth: .infinity) } }
 
@@ -434,6 +529,10 @@ private struct NameList: View {
             .foregroundStyle(.secondary)
         }
     }
+}
+
+private extension MovieStep {
+    var title: String { switch self { case .findingCameras: "Finding cameras"; case .preparing: "Reading frames"; case .training: "Training" } }
 }
 
 private extension SplatStep {

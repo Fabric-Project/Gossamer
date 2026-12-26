@@ -1,0 +1,124 @@
+# 4D splats: research
+
+How to turn a few synchronized movies of one event into a splat that moves. Research only: no 4D code lives in Gossamer. Our
+experiments are in `SplatTrainer/tools/gossamer4d`, which has its own copy of the trainer. Last checked on 2026-12-25.
+
+Numbers are the authors' own, on NVIDIA GPUs, unless it says that we measured them. Papers use different scenes, cameras and
+splits, so compare numbers only within one paper.
+
+## Plan
+
+1. **Many cameras first.** Get the whole path working in the best case: train, write a `.trigsbin`, play it. In progress, see
+   [below](#what-we-measured).
+2. **Then remove cameras.** From 22 to 12, 8, 6 and 4, always scored on the same 5 held-out cameras. This shows where it breaks, and how.
+3. **Then add ideas from the papers**, one at a time, at the camera count where it breaks. The order is [below](#what-to-try-in-order).
+
+## Few cameras
+
+| | Cameras | Splats | What it adds | Needs | Code |
+|---|---|---|---|---|---|
+| [4C4D](https://arxiv.org/abs/2604.04063) (CVPR 2026) | 4 | 4D Gaussians | A small network that fades opacity during training, so that the splats' shape has to do more of the work | Cameras; MASt3R for starting points. No depth loss | [MIT](https://github.com/yangzf-1023/4C4D), but it includes the original 3DGS code under its own license |
+| [D²-4DGS](https://arxiv.org/abs/2608.01588) | 2, 3, 4 | 4D Gaussians | Depth from one view, corrected by depth from several, used to add, remove and train splats | Cameras, Depth Anything V2, COLMAP stereo | None found |
+| [Spatiotemporal priors and generative assistance](https://arxiv.org/abs/2610.04606) (SIGGRAPH Asia 2026 workshop; abstract reports first place in the challenge's sparse-view track) | 6 | Position, moment, lifetime and velocity, **as ours** | Dense matches to start from, performers and background treated apart, background depth, optical flow, in-between frames, and views invented by a diffusion model | Cameras and 7 networks: YOLO11, SAM 2, Depth Anything V2, RoMa, RIFE, VideoFlow, ArtiFixer | None found |
+
+All three papers were read in full, but not the supplement of D²-4DGS. All three assume known cameras. None gives its training time.
+
+### 4C4D: fade the opacity
+
+With few cameras, splats can match every photo with the right colors in the wrong places. 4C4D multiplies the opacity of visible splats
+by a factor below 1 that a network picks, and that of the others by 0.999. It starts after 500 iterations.
+
+| Its ablation, one set of Neural3DV data | PSNR |
+|---|---|
+| No learned fading | 22.60 |
+| The same factor everywhere, 0.9 | 24.31 |
+| Learned network | 24.68 |
+
+**A constant gets 1.7 of the 2.1 dB.** So try the constant, and skip the network. Gossamer already lowers all opacities by 0.9 at
+iterations 250, 450 and 650, so part of this gain may already be ours.
+
+Over all of Neural3DV with 4 cameras it reaches 22.29 dB, against 20.82 for the best other method. On Mobile-Stage, whose 4 cameras
+overlap a lot, it gains only 0.2 dB.
+
+### D²-4DGS: check the depth before trusting it
+
+Depth from a single view is complete, but has no scale and can be wrong. Depth from stereo is right where it exists, but has holes.
+The paper fits the first to the second in every view, and trusts what agrees.
+
+| Its ablation, 1 scene, 4 cameras | PSNR |
+|---|---|
+| No depth | 25.40 |
+| Single-view depth only | 25.92 |
+| Stereo depth only | 25.62 |
+| Both, but not checked against each other | 26.12 |
+| Everything | 27.23 |
+| Everything, without adding splats from depth | 26.04 |
+| Everything, without the depth loss | 26.45 |
+| Everything, without removing splats that contradict depth | 26.52 |
+
+**Adding splats where depth says something is missing matters most.** The loss alone is not enough. Average over Neural3DV: 24.95 dB with
+4 cameras, 22.76 with 3, 21.47 with 2. The weights and thresholds are in the supplement.
+
+### Spatiotemporal priors: closest to our trainer
+
+It uses the same kind of splat as our experiment, so its parts carry over most directly.
+
+| Its ablation, 6 cameras, 8 held out | Full frame | Performers |
+|---|---|---|
+| Base method, at its better full-frame setting | 28.08 | 26.63 |
+| All but the invented views | 28.63 | 27.90 |
+| Without background depth | 26.52 | 27.48 |
+| Without optical flow | 28.46 | 27.64 |
+| Without in-between frames | 28.49 | 27.68 |
+| Without starting performers from masks | 28.64 | 27.68 |
+| With invented views | 29.75 | 27.96 |
+
+- **Depth on the background is worth 2.1 dB**, by far the most.
+- Flow and in-between frames bring 0.1 to 0.3 dB each. That is little for two more networks.
+- Invented views add 1.1 dB to the full frame but 0.06 dB to the performers, and SSIM falls slightly.
+- Performers start at every frame with a lifetime of 0.01 s, the background every 10 frames with 1 s.
+- Its validation scores appear to come from a single scene.
+
+## What we measured
+
+apt-dance-01 from Open4DGS at 1920×1080 and 30 frames a second, on an M1 Max. 22 cameras to learn from and 5 held out, with cameras
+solved from all 27. This is the best case, not the goal. One run each.
+
+Each moving splat has a velocity, a moment and a lifetime. The rest is InstantGS as in Gossamer. Performers start from the space that
+the cameras' silhouettes have in common, and the background from COLMAP's points.
+
+| 2 s, 60 frames | Training | Held out, full frame | Held out, performers |
+|---|---|---|---|
+| 1,000 iterations | 24 s | 25.07 | 27.31 |
+| 1,000 iterations, velocity off | 23 s | 24.82 | 27.37 |
+| 3,000 iterations | 69 s | 25.70 | 29.03 |
+| 3,000 iterations, velocity off | 69 s | 25.90 | 29.08 |
+| Only the scored frame, 1,000 iterations | 22 s | 26.26 | 31.07 |
+
+Performers are scored at one moment, halfway between two starting moments. Full frame is the mean of 10 moments, except in the last row.
+
+- **It works from end to end.** For a 1 s clip, Splat Loader's own reader and motion shader give the same picture: its scores are
+  within 0.02 dB of ours.
+- **Motion brings nothing yet.** With and without velocity score the same. The splats learned to blink instead of moving: their median
+  lifetime shrank from 0.13 s to 0.05 s, about 1.5 frames. So each moment is mostly learned on its own.
+- A clip is still 2 dB behind a splat of one frame. That is the gap to close before removing cameras.
+
+## What to try, in order
+
+| | Idea | From | Why |
+|---|---|---|---|
+| 1 | Make splats move: start with velocities from tracked points or matches between moments, and keep lifetimes from shrinking | our numbers | Velocities start at zero, and blinking is the easier way out |
+| 2 | Constant opacity fading | 4C4D | A few lines, no network |
+| 3 | Depth loss, on the background first | all but 4C4D | The largest gain in the 6-camera paper |
+| 4 | New splats where checked depth finds a hole | D²-4DGS | The largest single part of its gain |
+| 5 | Invented views | the 6-camera paper | Last: a large network, and it hardly helps performers |
+
+For 3 and 4 we have FlashDepth on MPSGraph, and stereo depth would be new.
+
+## To read next
+
+- [Yang et al.](https://arxiv.org/abs/2604.09473), the method that the 6-camera paper builds on. Not read.
+- [FreeTimeGS](https://arxiv.org/abs/2506.05348), where position, moment, lifetime and velocity come from. Parts read. It reports that
+  starting without its 4D points costs 1.4 dB, and 3.7 dB in the fastest frames.
+- [InstantGS](https://arxiv.org/abs/2612.29510) reports updating a splat from frame to frame in 24 ms, with about 20 cameras. Seen only in
+  a summary, so check the table.

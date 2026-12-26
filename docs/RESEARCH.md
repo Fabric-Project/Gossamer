@@ -1,7 +1,8 @@
 # Research docket
 
 Papers and code to look at later, and what came of those we tried. Numbers are the authors' own, on NVIDIA GPUs, unless it says that
-we measured them. How Gossamer works today is in [Development](DEVELOPMENT.md). Last checked on 2026-12-25, after 0.1.
+we measured them. How Gossamer works today is in [Development](DEVELOPMENT.md). Splats that move have
+[their own page](4DGS.md). Last checked on 2026-12-25, after 0.1.
 
 ## Goal
 

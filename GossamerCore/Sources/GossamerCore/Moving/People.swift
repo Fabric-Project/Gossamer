@@ -147,6 +147,7 @@ final class People {
     }
 
     private func submit(_ encode: (MPSCommandBuffer) throws -> Void) throws -> MPSCommandBuffer {
+        try Interruption.check()
         let commands = MPSCommandBuffer(from: queue)
         try encode(commands)
         commands.commit()

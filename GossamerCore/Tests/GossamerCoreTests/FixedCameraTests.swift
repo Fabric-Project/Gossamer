@@ -62,7 +62,7 @@ import simd
             }
             return all
         }
-        var refiner = FixedCameraRefiner([guess], features: moments)
+        var refiner = try FixedCameraRefiner([guess], features: moments, gpu: GPU(device: MTLCreateSystemDefaultDevice()!))
         let found = try refiner.refine(), compared = PoseComparison(estimated: found.cameras, reference: truth)
         #expect(compared.rotationErrors.max()! < 0.3 && compared.positionErrors.max()! < 0.01, "\(compared)")
         #expect(abs(compared.focalRatio - 1) < 0.01)

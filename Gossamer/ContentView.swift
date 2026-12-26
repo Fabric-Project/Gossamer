@@ -51,12 +51,18 @@ private struct EmptyScreen: View {
 /// The scene above, its photos below, and what to do on the right.
 private struct MainScreen: View {
     let session: Session
+    @State private var skimmer = Skimmer()
 
     var body: some View {
         HStack(spacing: 0) {
             VSplitView {
-                SceneArea(session: session).frame(maxWidth: .infinity, minHeight: 200, idealHeight: 560, maxHeight: .infinity)
-                PhotoArea(session: session).frame(maxWidth: .infinity, minHeight: 150, idealHeight: 270, maxHeight: .infinity)
+                SceneArea(session: session)
+                    .overlay(alignment: .bottomLeading) { GeometryReader { area in Loupe(skimmer: skimmer, frames: session.movieFrames, width: area.size.width).frame(maxHeight: .infinity, alignment: .bottomLeading) } }
+                    .frame(maxWidth: .infinity, minHeight: 200, idealHeight: 560, maxHeight: .infinity)
+                Group {
+                    if let movies = session.movies { MovieTimeline(session: session, movies: movies, skimmer: skimmer, frames: session.movieFrames).id(movies.movies) } else { PhotoArea(session: session) }
+                }
+                .frame(maxWidth: .infinity, minHeight: 150, idealHeight: 330, maxHeight: .infinity)
             }
             Divider()
             Sidebar(session: session).frame(width: 270)
@@ -174,7 +180,7 @@ private struct ReadingProgress: View {
     }
 }
 
-private extension PhotoStatus {
+extension PhotoStatus {
     var symbol: String? {
         switch self {
         case .waiting: nil
@@ -236,11 +242,10 @@ private struct PhotoArea: View {
             Divider()
             ScrollViewReader { reader in
                 ScrollView {
-                    let widths = session.movies != nil ? (180.0, 320.0) : (96, 140)
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: widths.0, maximum: widths.1), spacing: 6)], spacing: 6) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 96, maximum: 140), spacing: 6)], spacing: 6) {
                         ForEach(shown, id: \.self) { i in
                             let photo = session.photos[i]
-                            Button { session.select(i) } label: { Thumbnail(photo: photo, status: session.status(i), isSelected: session.selection == i, name: session.movies != nil ? session.name(of: photo) : nil) }
+                            Button { session.select(i) } label: { Thumbnail(photo: photo, status: session.status(i), isSelected: session.selection == i) }
                                 .buttonStyle(.plain).id(i)
                         }
                     }
@@ -268,8 +273,6 @@ private struct Thumbnail: View {
     let status: PhotoStatus
     let isSelected: Bool
     var longestSide = 320
-    /// Written on the picture, if there is one.
-    var name: String?
     @State private var image: CGImage?
 
     /// Reading blocks, so it stays away from Swift's own threads.
@@ -291,14 +294,11 @@ private struct Thumbnail: View {
                 if isSelected { RoundedRectangle(cornerRadius: 6).strokeBorder(.blue, lineWidth: 3) }
                 else if status.symbol != nil { RoundedRectangle(cornerRadius: 6).strokeBorder(status.color, lineWidth: status.needsAttention ? 2 : 1) }
             }
-            .overlay(alignment: .bottomLeading) {
-                if let name { Text(name).font(.caption).lineLimit(1).truncationMode(.head).padding(.horizontal, 6).padding(.vertical, 2).background(.regularMaterial, in: Capsule()).padding(5).padding(.trailing, 22) }
-            }
             .overlay(alignment: .bottomTrailing) {
                 if let symbol = status.symbol { Image(systemName: symbol).symbolRenderingMode(.palette).foregroundStyle(.white, status.color).font(.system(size: 13)).padding(5).shadow(radius: 1) }
             }
             .contentShape(Rectangle())
-            .accessibilityLabel(name ?? photo.name)
+            .accessibilityLabel(photo.name)
             .accessibilityValue(status.title)
             .help(status.title.isEmpty ? photo.name : "\(photo.name)\n\(status.title)")
             .task(id: photo.id) { // Keeps the old picture until the new one is there
@@ -364,7 +364,7 @@ private struct Sidebar: View {
         }
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                slider("Start", $session.clipStart, 0...max(movies.length - 0.5, 0.1), "The pictures below show this moment.")
+                slider("Start", $session.clipStart, 0...max(movies.length - 0.5, 0.1), "Or drag the yellow part below.")
                 slider("Length", $session.clipLength, Session.clipLengths.lowerBound...min(max(movies.length, 1), Session.clipLengths.upperBound), "Longer takes more memory and time.")
                 choice("Image Size", $session.size, TrainingSize.allCases, session.size.note) { $0.rawValue }
                 VStack(alignment: .leading, spacing: 4) {

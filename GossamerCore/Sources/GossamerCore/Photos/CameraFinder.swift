@@ -160,6 +160,7 @@ public final class CameraFinder {
         }
         lap("read photos")
         let core = min(settings.core ?? VGGTMu.typicalCount, n), chosen = (0..<core).map { $0 * n / core }
+        try Interruption.check()
         let (predictions, embeddings) = try running!.predict(images, chosen: chosen) { try guessing(0.1 + 0.9 * $0) }
         for part in running!.timings { add(part.part, part.seconds) }
         running = nil
@@ -223,7 +224,7 @@ public final class CameraFinder {
         try progress(0.4)
         let sizes = all.map { photos.size($0, longestSide: size) }
         let starts = candidates.map { cameras in zip(cameras, sizes).map { $0.resized(width: $1.width, height: $1.height) } }
-        var solver = FixedCameraRefiner(starts, features: features)
+        var solver = try FixedCameraRefiner(starts, features: features, gpu: gpu)
         defer {
             let still = features[0].map { "\($0.count)" }, moving = all.map { i in "\(features.dropFirst().map { $0[i].count }.reduce(0, +))" }
             log = ["features: " + still.joined(separator: " ") + ", moving: " + moving.joined(separator: " ")] + solver.log

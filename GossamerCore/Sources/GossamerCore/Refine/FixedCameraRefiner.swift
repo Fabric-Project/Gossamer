@@ -1,5 +1,6 @@
 import Accelerate
 import Foundation
+import Metal
 import simd
 
 /// Makes approximate cameras exact where there are only a few, far apart, that all look at the same place.
@@ -9,7 +10,7 @@ import simd
 ///
 /// Most of what matches lies on the floor, and a single plane says little about lenses. So its flatness is used as well, and whoever moves
 /// about above it is matched at several moments. Off the floor a third camera must agree, for about half of those matches are wrong.
-struct FixedCameraRefiner {
+struct FixedCameraRefiner: @unchecked Sendable { // Its Metal objects never change.
     /// Two features of one moment. The first moment is the empty room.
     struct Match: Hashable { var moment, a, b: Int }
     struct Result {
@@ -43,10 +44,26 @@ struct FixedCameraRefiner {
     private let pixels: [[[SIMD2<Double>]]] // Per moment and camera
     private(set) var log: [String] = []
 
+    /// Match `Search` and `Match` in Matching.metal.
+    private struct Search { var a, b, count, index: UInt32; var low, width: SIMD2<Float>; var band, similarity: Float }
+    private static let strips = 64
+    private struct Found { var index: UInt32; var best, second: Float }
+    private let gpu: GPU, alongLines: MTLComputePipelineState, descriptors: MTLBuffer
+    /// Where the features of each moment and camera start among all, and then how many there are
+    private let offsets: [[Int]]
+
     /// Every one of the `guesses` has all cameras, in pixels of the photos in which the features were found. Features are listed per moment
     /// and camera.
-    init(_ guesses: [[Camera]], features: [[Features]]) {
-        (candidates, self.features) = (guesses, features)
+    init(_ guesses: [[Camera]], features: [[Features]], gpu: GPU) throws {
+        (candidates, self.features, self.gpu) = (guesses, features, gpu)
+        alongLines = try gpu.pipeline("alongLines", in: "Matching")
+        var total = 0
+        offsets = features.map { $0.map { one in defer { total += one.count }; return total } } + [[total]]
+        guard let buffer = gpu.device.makeBuffer(length: max(total, 1) * Features.descriptorSize, options: .storageModeShared) else { throw GossamerError.gpu("not enough memory for the features") }
+        for (own, starts) in zip(features, offsets) { for (one, start) in zip(own, starts) {
+            one.descriptors.withUnsafeBytes { if $0.count > 0 { (buffer.contents() + start * Features.descriptorSize).copyMemory(from: $0.baseAddress!, byteCount: $0.count) } }
+        } }
+        descriptors = buffer
         pixels = features.map { $0.map { $0.positions.map { SIMD2<Double>($0) } } }
     }
 
@@ -74,13 +91,16 @@ struct FixedCameraRefiner {
             try progress(0.5 * Double(i) / Double(candidates.count))
             begin(candidates[i])
             do { tried.append((i, try refine(quick: true).count)) } catch { failure = error }
+            try Interruption.check()
         }
         log.append("guesses tried: " + tried.map { "\($0.guess): \($0.count)" }.joined(separator: ", ") + " matches off the floor")
         var best: (result: Result, count: Int)?
         for (k, (i, _)) in tried.sorted(by: { ($0.count, $1.guess) > ($1.count, $0.guess) }).prefix(3).enumerated() {
             try progress(0.5 + 0.5 * Double(k) / 3)
             begin(candidates[i])
-            guard let now = try? refine(quick: false) else { continue }
+            let found = try? refine(quick: false)
+            try Interruption.check()
+            guard let now = found else { continue }
             log.append("guess \(i): \(now.count) matches off the floor")
             if now.count > best?.count ?? -1 { best = now }
         }
@@ -103,16 +123,15 @@ struct FixedCameraRefiner {
             let now = lenses(x), isLate = k >= Self.early.count
             if k == 1 { plane = floor(now, matches) }
             if isLate {
-                let all = try moments.map { try match(now, moment: $0, band: band) }
-                matches = try confirm(now, pairs.indices.map { k in all.flatMap { $0[k] } }, plane: plane, within: max(band / 2, 3))
+                matches = try confirm(now, match(now, moments: moments, band: band), plane: plane, within: max(band / 2, 3))
             } else {
-                matches = try match(now, moment: 0, band: band)
+                matches = try match(now, moments: [0], band: band)
             }
             guard matches.map(\.count).reduce(0, +) >= 50 else { throw GossamerError.scene("Gossamer couldn't work out where these cameras stood. Each needs to show much of what the others do") }
             // The focal length stays about where it started until there is more than the floor.
             var from = x
             if let plane { from += [plane.x, plane.y, plane.z] }
-            let solved = solve(from, matches, scale: scale, flat: plane != nil, focalDoubt: isLate ? Self.commonDoubts[0] : 0.005)
+            let solved = try solve(from, matches, scale: scale, flat: plane != nil, focalDoubt: isLate ? Self.commonDoubts[0] : 0.005)
             x = Array(solved.prefix(shared + Self.common))
             if plane != nil { plane = SIMD3(solved[shared + 3], solved[shared + 4], solved[shared + 5]) }
             let floor = plane.map { onFloor(lenses(x), matches, $0, within: 6).joined().count { $0 } } ?? 0, moving = matches.joined().count { $0.moment > 0 }
@@ -173,7 +192,7 @@ struct FixedCameraRefiner {
     }
 
     /// Levenberg-Marquardt with a Cauchy loss. If `flat`, the last three values of `from` are the floor.
-    private func solve(_ from: [Double], _ matches: [[Match]], scale: Double, flat: Bool = false, focalDoubt: Double) -> [Double] {
+    private func solve(_ from: [Double], _ matches: [[Match]], scale: Double, flat: Bool, focalDoubt: Double) throws -> [Double] {
         let n = from.count, count = start.count, shared = count * Self.own
         var doubts = (0..<n).map { $0 < shared ? Self.doubts[$0 % Self.own] : $0 < shared + Self.common ? Self.commonDoubts[$0 - shared] : 1e3 }
         doubts[shared] = focalDoubt
@@ -197,6 +216,7 @@ struct FixedCameraRefiner {
         func all(_ x: [Double]) -> [[Double]] { try! concurrentMap(pairs.count) { residuals(x, $0) } }
         var x = from, r = all(x), best = cost(r, x), damping = 1e-3
         for _ in 0..<60 {
+            try Interruption.check()
             let now = (x, r), h = 1e-6
             // Each pair depends on its two cameras, and on what all share.
             let parts = try! concurrentMap(pairs.count) { k -> (used: [Int], a: [Double], b: [Double]) in
@@ -252,39 +272,82 @@ struct FixedCameraRefiner {
         return x
     }
 
-    /// Details that are each other's most similar one among those near their line.
-    private func match(_ lenses: [Lens], moment: Int, band: Double) throws -> [[Match]] {
-        let features = features[moment], pixels = pixels[moment], rays = try concurrentMap(lenses.count) { i in pixels[i].map { Self.ray(lenses[i], $0) } }
-        return try pairs.map { i, j in
-            let (a, b) = (lenses[i], lenses[j]), e = Self.essential(a, b), size = Features.descriptorSize
+    /// Details that are each other's most similar one among those near their line, per pair of cameras.
+    private func match(_ lenses: [Lens], moments: [Int], band: Double) throws -> [[Match]] {
+        let cameras = start.count, jobs = moments.flatMap { t in pairs.map { (moment: t, a: $0.0, b: $0.1) } }.filter { !pixels[$0.moment][$0.a].isEmpty && !pixels[$0.moment][$0.b].isEmpty }
+        guard !jobs.isEmpty else { return pairs.map { _ in [] } }
+        let seen = try concurrentMap(moments.count * cameras) { n in pixels[moments[n / cameras]][n % cameras].map { Self.ray(lenses[n % cameras], $0) } }
+        let row = Dictionary(uniqueKeysWithValues: moments.enumerated().map { ($1, $0) })
+        @Sendable func rays(_ moment: Int, _ camera: Int) -> [SIMD3<Double>] { seen[row[moment]! * cameras + camera] }
+
+        // The GPU compares each detail with all that lie near its line.
+        var total = 0
+        let places = jobs.map { job in defer { total += pixels[job.moment][job.a].count }; return total }
+        let all = offsets.last!.last!, strips = Self.strips
+        let there = try gpu.buffer("lines.there", length: all * 2 * 16), starts = try gpu.buffer("lines.starts", length: moments.count * cameras * 2 * (strips + 1) * 4)
+        let lines = try gpu.buffer("lines.lines", length: total * 16), output = try gpu.buffer("lines.found", length: total * MemoryLayout<Found>.stride)
+        nonisolated(unsafe) let placed = there.contents().assumingMemoryBound(to: SIMD4<Float>.self), firsts = starts.contents().assumingMemoryBound(to: UInt32.self)
+        nonisolated(unsafe) let drawn = lines.contents().assumingMemoryBound(to: SIMD4<Float>.self)
+        // Every photo is cut into upright strips with its details from top to bottom, and into level ones with them from left to right. So what
+        // is near a line lies together in each strip.
+        let areas = try concurrentMap(moments.count * cameras) { n -> (low: SIMD2<Float>, width: SIMD2<Float>) in
+            let t = moments[n / cameras], c = n % cameras
             // In pixels without distortion
-            let there = rays[j].map { SIMD2($0.x, $0.y) * b.focal }
-            let forward = try concurrentMap(rays[i].count) { k -> (b: Int, best: Float, second: Float) in
-                let l = e * rays[i][k], side = SIMD2(l.x, l.y) / b.focal, length = simd_length(side), normal = side / length, offset = l.z / length
-                var near: [(Int, Float)] = [], best = (-1, Float(-1))
-                features[i].descriptors.withUnsafeBufferPointer { p in features[j].descriptors.withUnsafeBufferPointer { q in
-                    for m in there.indices where abs(simd_dot(normal, there[m]) + offset) < band {
-                        let value = Self.similarity(p.baseAddress! + k * size, q.baseAddress! + m * size)
-                        near.append((m, value))
-                        if value > best.1 { best = (m, value) }
-                    }
-                } }
-                guard best.0 >= 0 else { return (-1, -1, -1) }
-                // The same detail is often found twice in one place.
-                let second = near.reduce(Float(-1)) { $1.1 > $0 && simd_distance_squared(there[$1.0], there[best.0]) > 64 ? $1.1 : $0 }
-                return (best.0, best.1, second)
+            let places = seen[n].map { SIMD2<Float>(SIMD2($0.x, $0.y) * lenses[c].focal) }
+            guard let one = places.first else { return (.zero, .one) }
+            let low = places.reduce(one, simd_min), width = simd_max((places.reduce(one, simd_max) - low) / Float(strips) * 1.0001, SIMD2(repeating: 1e-3))
+            for way in 0..<2 {
+                let strip = places.map { min(Int(($0[way] - low[way]) / width[way]), strips - 1) }
+                let order = places.indices.sorted { (strip[$0], places[$0][1 - way], $0) < (strip[$1], places[$1][1 - way], $1) }
+                let to = placed + (way * all + offsets[t][c]), first = firsts + (n * 2 + way) * (strips + 1)
+                var next = 0
+                for (i, k) in order.enumerated() {
+                    while next <= strip[k] { first[next] = UInt32(i); next += 1 }
+                    to[i] = SIMD4(places[k].x, places[k].y, Float(bitPattern: UInt32(k)), 0)
+                }
+                while next <= strips { first[next] = UInt32(order.count); next += 1 }
             }
-            var back = [(a: Int, best: Float)](repeating: (-1, -1), count: there.count)
-            for (k, f) in forward.enumerated() where f.b >= 0 && f.best > back[f.b].best { back[f.b] = (k, f.best) }
-            var used = Set<SIMD4<Int32>>()
-            return forward.indices.compactMap { k -> Match? in
-                let f = forward[k]
-                guard f.b >= 0, f.best > Self.similarity, back[f.b].a == k, (2 - 2 * f.best).squareRoot() < Self.ratio * (2 - 2 * f.second).squareRoot(),
-                      Self.isInFront(a, b, rays[i][k], rays[j][f.b]) else { return nil }
-                let place = SIMD4<Int32>(SIMD4(lowHalf: pixels[i][k], highHalf: pixels[j][f.b]) / 3)
-                return used.insert(place).inserted ? Match(moment: moment, a: k, b: f.b) : nil
+            return (low, width)
+        }
+        _ = try concurrentMap(jobs.count) { n in
+            let job = jobs[n], b = lenses[job.b], e = Self.essential(lenses[job.a], b)
+            for (k, r) in rays(job.moment, job.a).enumerated() {
+                let l = e * r, side = SIMD2(l.x, l.y) / b.focal, length = simd_length(side)
+                drawn[places[n] + k] = SIMD4<Float>(SIMD4(side.x / length, side.y / length, l.z / length, 0))
             }
         }
+        try gpu.run("match along lines") { commands in
+            try commands.compute { encoder in
+                encoder.set(alongLines, [0: descriptors, 1: there, 2: lines, 3: output, 5: starts])
+                encoder.setValue(all, index: 6)
+                for (job, place) in zip(jobs, places) {
+                    var search = Search(a: UInt32(offsets[job.moment][job.a]), b: UInt32(offsets[job.moment][job.b]), count: UInt32(pixels[job.moment][job.b].count),
+                                        index: UInt32(row[job.moment]! * cameras + job.b), low: areas[row[job.moment]! * cameras + job.b].low,
+                                        width: areas[row[job.moment]! * cameras + job.b].width, band: Float(band), similarity: Self.similarity)
+                    encoder.setBytes(&search, length: MemoryLayout<Search>.stride, index: 4)
+                    encoder.setBufferOffset(place * 16, index: 2)
+                    encoder.setBufferOffset(place * MemoryLayout<Found>.stride, index: 3)
+                    encoder.dispatch(threads: pixels[job.moment][job.a].count)
+                }
+            }
+        }
+
+        nonisolated(unsafe) let records = output.contents().assumingMemoryBound(to: Found.self)
+        let lists = try concurrentMap(jobs.count) { n -> [Match] in
+            let job = jobs[n], own = rays(job.moment, job.a), other = rays(job.moment, job.b), at = pixels[job.moment]
+            let forward = UnsafeBufferPointer(start: records + places[n], count: own.count)
+            var back = [(a: Int, best: Float)](repeating: (-1, -1), count: other.count)
+            for (k, f) in forward.enumerated() where f.best > back[Int(f.index)].best { back[Int(f.index)] = (k, f.best) }
+            var used = Set<SIMD4<Int32>>()
+            return forward.indices.compactMap { k -> Match? in
+                let f = forward[k], b = Int(f.index)
+                guard f.best > Self.similarity, back[b].a == k, (2 - 2 * f.best).squareRoot() < Self.ratio * (2 - 2 * f.second).squareRoot(),
+                      Self.isInFront(lenses[job.a], lenses[job.b], own[k], other[b]) else { return nil }
+                let place = SIMD4<Int32>(SIMD4(lowHalf: at[job.a][k], highHalf: at[job.b][b]) / 3)
+                return used.insert(place).inserted ? Match(moment: job.moment, a: k, b: b) : nil
+            }
+        }
+        return pairs.map { pair in zip(jobs, lists).flatMap { ($0.a, $0.b) == pair ? $1 : [] } }
     }
 
     // MARK: The floor and the third camera

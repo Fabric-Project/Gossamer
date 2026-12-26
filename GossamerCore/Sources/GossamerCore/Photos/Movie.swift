@@ -166,8 +166,17 @@ enum Movie {
         (generator.requestedTimeToleranceBefore, generator.requestedTimeToleranceAfter) = (tolerance, tolerance)
         generator.dynamicRangePolicy = .forceSDR
         if let longestSide { generator.maximumSize = CGSize(width: longestSide, height: longestSide) }
-        nonisolated(unsafe) var images: [(CGImage, Double)] = []
-        try? wait { for time in times { let found = try await generator.image(at: time); images.append((found.image, found.actualTime.seconds)) } }
+        nonisolated(unsafe) var found: [CMTime: (CGImage, Double)] = [:]
+        let check = Interruption.check
+        // All at once, so that the next frame decodes while this one is handed over
+        try wait {
+            for await result in generator.images(for: Array(Set(times)).sorted()) {
+                try check()
+                guard case .success(let asked, let image, let actual) = result else { return }
+                found[asked] = (image, actual.seconds)
+            }
+        }
+        let images = times.compactMap { found[$0] }
         guard images.count == times.count else { throw GossamerError.scene("\(url.lastPathComponent) can't be read") }
         return images
     }
@@ -183,5 +192,62 @@ enum Movie {
         }
         done.wait()
         if let error = failure.withLock({ $0 }) { throw error }
+    }
+}
+
+/// Reads the frames of one stretch of a movie in a single pass, a few at a time. `Movie.timedFrames` starts over at the last key frame with every
+/// call, and copies each frame through a `CGImage`.
+final class FrameReader: @unchecked Sendable { // Used by one thread at a time
+    private let url: URL, info: PhotoInfo, device: MTLDevice
+    private var reader: AVAssetReader?, output: AVAssetReaderTrackOutput?
+    private var current: CMSampleBuffer?, upcoming: CMSampleBuffer?
+
+    /// `info` is any frame of this movie.
+    init(_ info: PhotoInfo, from start: CMTime, to end: CMTime, device: MTLDevice) {
+        (url, self.info, self.device) = (info.url, info, device)
+        let asset = AVURLAsset(url: url)
+        nonisolated(unsafe) var found: (track: AVAssetTrack, turn: CGAffineTransform, format: CMFormatDescription?)?
+        try? Movie.wait {
+            guard let track = try await asset.loadTracks(withMediaType: .video).first else { return }
+            found = (track, try await track.load(.preferredTransform), try await track.load(.formatDescriptions).first)
+        }
+        // Frames that need turning or a smaller range of brightness are left to `Movie`.
+        guard let (track, turn, format) = found, turn.isIdentity, let format, let reader = try? AVAssetReader(asset: asset) else { return }
+        let curve = CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_TransferFunction) as? String
+        guard curve != kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ as String, curve != kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG as String else { return }
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+        output.alwaysCopiesSampleData = false
+        guard reader.canAdd(output) else { return }
+        reader.add(output)
+        let margin = CMTime(value: 1, timescale: 5)
+        reader.timeRange = CMTimeRange(start: max(start - margin, .zero), end: end + margin)
+        guard reader.startReading() else { return }
+        (self.reader, self.output) = (reader, output)
+        upcoming = output.copyNextSampleBuffer()
+    }
+
+    deinit { reader?.cancelReading() }
+
+    /// False if it falls back to `Movie.timedFrames`.
+    var readsStraight: Bool { output != nil }
+
+    /// The frames that show at `times`, which only ever go forward, and the seconds at which each really starts.
+    func next(_ times: [CMTime]) throws -> [(photo: DecodedPhoto, start: Double)] {
+        guard let output else { return try whole(times) }
+        var result: [(photo: DecodedPhoto, start: Double)] = []
+        for (k, time) in times.enumerated() {
+            try Interruption.check()
+            while let next = upcoming, CMSampleBufferGetPresentationTimeStamp(next) <= time { (current, upcoming) = (next, output.copyNextSampleBuffer()) }
+            guard let current, let pixels = CMSampleBufferGetImageBuffer(current), let photo = try DecodedPhoto(pixels, info, device: device) else {
+                self.output = nil
+                return try result + whole(Array(times[k...]))
+            }
+            result.append((photo, CMSampleBufferGetPresentationTimeStamp(current).seconds))
+        }
+        return result
+    }
+
+    private func whole(_ times: [CMTime]) throws -> [(photo: DecodedPhoto, start: Double)] {
+        try Movie.timedFrames(url, times).map { (try DecodedPhoto($0.image, info, device: device), $0.start) }
     }
 }

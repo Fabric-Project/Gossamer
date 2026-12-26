@@ -57,7 +57,11 @@ enum PhotoStatus: Equatable {
     var retries = 1
     var matchesColors = true
     /// Movies of the same moment, for a splat that moves. Then `photos` has one frame of each.
-    private(set) var movies: MovieSet?
+    private(set) var movies: MovieSet? {
+        didSet { movieFrames = movies.map { set in set.movies.indices.map { MovieFrames(set.movies[$0], start: set.starts[$0], length: set.lengths[$0]) } } ?? [] }
+    }
+    /// Small pictures of each movie
+    private(set) var movieFrames: [MovieFrames] = []
     /// The part of the movies to use, in seconds since the last of them starts.
     var clipStart = 0.0 { didSet { if clipStart != oldValue { showStills() } } }
     var clipLength = 2.0

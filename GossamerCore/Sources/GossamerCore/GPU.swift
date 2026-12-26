@@ -72,6 +72,7 @@ final class GPU {
 
     /// Encodes one stage. Unless deferred, also waits for it and records its GPU time.
     func run(_ stage: String, _ encode: (MTLCommandBuffer) throws -> Void) throws {
+        try Interruption.check()
         if isDeferred {
             let commands = try open ?? makeCommands()
             open = commands

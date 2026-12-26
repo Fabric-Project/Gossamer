@@ -85,6 +85,25 @@ import simd
     }
 
     /// iPhones put a short movie next to every Live Photo.
+    /// Reading straight through gives the same frames as asking for each, in the same colors.
+    @Test func readsStraightThrough() throws {
+        let given = ProcessInfo.processInfo.environment["GOSSAMER_MOVIE"].map { URL(fileURLWithPath: $0) }, url = try given ?? Self.movie((0..<20).map { ($0, false) })
+        defer { if given == nil { try? FileManager.default.removeItem(at: url) } }
+        let device = MTLCreateSystemDefaultDevice()!, times = [3, 4, 5, 5, 8, 14].map { CMTime(seconds: (Double($0) + 0.5) / 30, preferredTimescale: 600_000) }
+        let asked = try Movie.timedFrames(url, times), info = PhotoInfo(movie: url, time: times[0], width: asked[0].image.width, height: asked[0].image.height)
+        let reader = FrameReader(info, from: times[0], to: times[5], device: device), read = try reader.next(Array(times[..<3])) + reader.next(Array(times[3...]))
+        #expect(reader.readsStraight)
+        for (one, other) in zip(read, asked) {
+            let a = one.photo, b = try DecodedPhoto(other.image, info, device: device), count = a.width * a.height * 4
+            #expect(abs(one.start - other.start) < 1e-4)
+            #expect(a.space.map { ColorTable.make(from: $0) } == b.space.map { ColorTable.make(from: $0) }, "\(a.space.debugDescription) \(b.space.debugDescription)")
+            let p = a.pixels.array(of: UInt8.self, count: count), q = b.pixels.array(of: UInt8.self, count: count)
+            var sum = 0, most = 0
+            for i in 0..<count where i % 4 != 3 { let d = abs(Int(p[i]) - Int(q[i])); sum += d; most = max(most, d) }
+            #expect(Double(sum) / Double(count) < 0.6 && most < 12, "mean \(Double(sum) / Double(count)), most \(most)")
+        }
+    }
+
     @Test func foldersOfPhotosIgnoreTheirMovies() throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "gossamer-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

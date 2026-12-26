@@ -11,6 +11,8 @@ public struct MovieSet: Sendable {
     public let movies: [URL]
     /// Seconds into each movie at which the last of them starts.
     public let starts: [Double]
+    /// Seconds that each movie lasts.
+    public let lengths: [Double]
     /// Seconds that all movies show.
     public let length: Double
     public let frameRates: [Double]
@@ -34,7 +36,7 @@ public struct MovieSet: Sendable {
         }
         let length = zip(tracks, starts).map { $0.length - $1 }.min()!
         guard length > 0 else { throw GossamerError.scene("these movies don't show the same moment") }
-        self.length = length
+        (self.length, lengths) = (length, tracks.map(\.length))
     }
 
     /// Turns the time of day at which each started into seconds until the last one did.
@@ -206,9 +208,10 @@ public struct MovieSet: Sendable {
 
     /// What all cameras saw at `count` moments, spread evenly.
     func moments(_ count: Int, like rooms: [PhotoInfo], device: MTLDevice) throws -> [[DecodedPhoto]] {
+        let check = Interruption.check
         let all = try concurrentMap(movies.count) { i in
             let times = (0..<count).map { frameTime(i, (Double($0) + 0.5) * length / Double(count)) }
-            return try Movie.frames(movies[i], times).map { try DecodedPhoto($0, rooms[i], device: device) }
+            return try Interruption.$check.withValue(check) { try Movie.frames(movies[i], times) }.map { try DecodedPhoto($0, rooms[i], device: device) }
         }
         return (0..<count).map { k in all.map { $0[k] } }
     }

@@ -57,7 +57,7 @@ public final class MovieJob {
 
     private static func estimate(_ movies: MovieSet, _ settings: MovieSettings) -> Estimate {
         let photos = Double(frames(movies, settings).count * movies.movies.count), count = Double(movies.movies.count)
-        return Estimate(planned: [1.5 * count + 3.2 * count * (count - 1), 8 + 0.06 * photos, 72]) // Each camera is compared with each other one
+        return Estimate(planned: [1.5 * count + 1.9 * count * (count - 1), 8 + 0.06 * photos, 72]) // Each camera is compared with each other one
     }
 
     /// Seconds the whole job will take, before it starts.
@@ -114,7 +114,7 @@ public final class MovieJob {
         var photos: [TrainingPhoto] = [], held: [HeldOutFrame] = [], silhouettes = [[VisualHull.Silhouette]](repeating: [], count: keys.count)
         let ranges = stride(from: 0, to: frameCount, by: atOnce).map { $0..<min($0 + atOnce, frameCount) }
         nonisolated(unsafe) let device = gpu.device
-        let movies = movies, rooms = rooms, begin = settings.start, frameRate = frameRate, shots = found.shots
+        let movies = movies, rooms = rooms, begin = settings.start, duration = Double(frameCount) / frameRate, frameRate = frameRate, shots = found.shots
         let smallRooms = try shots.indices.map { try corrected($0, [rooms[shots[$0].photo].photo], size($0, VisualHull.longestSide), filter: .triangle)[0] }
         // Animals and machines only show in how they differ from the room.
         let findsPeople = rooms.count { $0.hasPeople } * 2 > rooms.count
@@ -126,13 +126,19 @@ public final class MovieJob {
         func depth(_ views: [(picture: PixelImage, camera: Camera)]) throws -> [DepthMap] {
             zip(views, try network.predict(views)).map { DepthMap(camera: $0.camera, values: $1) }
         }
+        let readers = try concurrentMap(shots.count) { i in
+            let movie = shots[i].photo
+            return FrameReader(rooms[movie].info, from: movies.frameTime(movie, begin), to: movies.frameTime(movie, begin + duration), device: device)
+        }
+        let check = Interruption.check
         for (done, range) in ranges.enumerated() {
             try self.report(.preparing, 0.8 * Double(done) / Double(ranges.count), to: report)
             try autoreleasepool {
                 let read = try concurrentMap(shots.count) { i -> [(photo: DecodedPhoto, time: Double)] in
                     let movie = shots[i].photo, from = movies.starts[movie] + begin
-                    let images = try Movie.timedFrames(movies.movies[movie], range.map { movies.frameTime(movie, begin + Double($0) / frameRate) })
-                    return try images.map { (try DecodedPhoto($0.image, rooms[movie].info, device: device), $0.start - from) }
+                    return try Interruption.$check.withValue(check) {
+                        try readers[i].next(range.map { movies.frameTime(movie, begin + Double($0) / frameRate) }).map { ($0.photo, $0.start - from) }
+                    }
                 }
                 let chosen = range.filter { $0 % every == 0 }
                 var unused: [(image: PixelImage, camera: Camera)] = []

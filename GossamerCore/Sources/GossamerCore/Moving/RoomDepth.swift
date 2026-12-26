@@ -21,6 +21,7 @@ final class RoomDepth {
     func predict(_ views: [(picture: PixelImage, camera: Camera)]) throws -> [[Float]] {
         var result = [[Float]](repeating: [], count: views.count)
         for (shape, group) in Dictionary(grouping: views.indices, by: { SIMD2(views[$0].picture.width, views[$0].picture.height) }).sorted(by: { $0.value[0] < $1.value[0] }) {
+            try Interruption.check()
             try autoreleasepool {
                 let key = SIMD3(group.count, shape.x, shape.y)
                 let model = try models[key] ?? DepthAnything3MPSGraph(variant: variant, viewCount: key.x, inputWidth: key.y, inputHeight: key.z, usesKnownCameras: true, commandQueue: queue)

@@ -36,7 +36,9 @@ final class SplatEngine: @unchecked Sendable {
 
     private struct Stopped: Error {}
 
-    private let queue = DispatchQueue(label: "local.gossamer.engine", qos: .userInitiated)
+    /// Of all jobs, so that a new one only starts once the one that was stopped has let go of the GPU and its memory.
+    private static let queue = DispatchQueue(label: "local.gossamer.engine", qos: .userInitiated)
+    private var queue: DispatchQueue { Self.queue }
     private let isStopped = Atomic(false)
     private let viewport: Viewport
     private var trainer: Trainer? // Only used on `queue`
@@ -52,11 +54,13 @@ final class SplatEngine: @unchecked Sendable {
             let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Making a splat")
             defer { ProcessInfo.processInfo.endActivity(activity) }
             do {
-                switch work {
-                case .photos(let photos, let settings): try make(photos, settings, report)
-                case .movies(let movies, let settings): try make(movies, settings, report)
+                try Interruption.$check.withValue({ [self] in try checkStopped() }) {
+                    switch work {
+                    case .photos(let photos, let settings): try make(photos, settings, report)
+                    case .movies(let movies, let settings): try make(movies, settings, report)
+                    }
                 }
-            } catch is Stopped {
+            } catch where isStopped.load(ordering: .relaxed) { // Whatever the error: some parts turn it into their own
                 trainer = nil
                 report(.stopped)
             } catch {

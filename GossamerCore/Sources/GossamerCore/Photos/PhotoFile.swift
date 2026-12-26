@@ -1,3 +1,5 @@
+import Accelerate
+import CoreVideo
 import CoreGraphics
 import CoreMedia
 import Foundation
@@ -111,6 +113,21 @@ struct DecodedPhoto: @unchecked Sendable { // Never written after decoding.
         context.interpolationQuality = .none
         context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
         (pixels, space) = (buffer, own)
+    }
+
+    /// Of a movie's BGRA frame. Nil if its size isn't as expected, or its colors are unknown.
+    init?(_ frame: CVPixelBuffer, _ info: PhotoInfo, device: MTLDevice) throws {
+        (width, height, orientation) = (CVPixelBufferGetWidth(frame), CVPixelBufferGetHeight(frame), .up)
+        guard width == info.width, height == info.height, let space = CVImageBufferGetColorSpace(frame)?.takeUnretainedValue(), space.model == .rgb else { return nil }
+        guard let buffer = device.makeBuffer(length: width * height * 4, options: .storageModeShared) else { throw GossamerError.gpu("not enough memory for the photos") }
+        CVPixelBufferLockBaseAddress(frame, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(frame, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(frame) else { return nil }
+        let size = (height: vImagePixelCount(height), width: vImagePixelCount(width))
+        var from = vImage_Buffer(data: base, height: size.height, width: size.width, rowBytes: CVPixelBufferGetBytesPerRow(frame))
+        var to = vImage_Buffer(data: buffer.contents(), height: size.height, width: size.width, rowBytes: width * 4)
+        guard vImagePermuteChannels_ARGB8888(&from, &to, [2, 1, 0, 3], vImage_Flags(kvImageDoNotTile)) == kvImageNoError else { return nil }
+        (pixels, self.space) = (buffer, space)
     }
 }
 

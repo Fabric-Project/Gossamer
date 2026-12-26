@@ -36,7 +36,7 @@ final class SplatEngine: @unchecked Sendable {
 
     private struct Stopped: Error {}
 
-    /// Of all jobs, so that a new one only starts once the one that was stopped has let go of the GPU and its memory.
+    /// Shared by all jobs, so that a new one only starts once the one that was stopped has let go of the GPU and its memory.
     private static let queue = DispatchQueue(label: "local.gossamer.engine", qos: .userInitiated)
     private var queue: DispatchQueue { Self.queue }
     private let isStopped = Atomic(false)

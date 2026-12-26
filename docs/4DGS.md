@@ -266,24 +266,32 @@ Silhouettes and depth for the starting points still came from the prototype here
 | Prototype's starting points, Gossamer's cameras | 3 | 24.2 | 19.9 |
 | Everything by Gossamer | 3 | 24.6 | 19.1 |
 | Colors of the starting points from well inside the silhouettes | 2 | 24.7 | 19.1 |
-| **People found by [Vision](#telling-people-from-the-room) (now used)** | 3 | **25.6** | **21.6** |
+| People found by [Vision](#telling-people-from-the-room) | 3 | 25.6 | 21.6 |
+| **People found by [RTMDet and EfficientTAM](#telling-people-from-the-room) (now used)** | 3 | **25.3** | **21.8** |
 
 ### Telling people from the room
 
 Until then, whoever moves was where a frame differs from the empty room, and the empty room was the middle of 40 frames. In the dance the
-performers hardly leave their places, so **they became part of the empty room, and only 18% of them was found.** Now macOS's own Vision
-framework finds people, and what they cover doesn't count towards the empty room. Measured against SAM 2, on 19 frames of the dance and 11 of
-spidermen-01:
+performers hardly leave their places, so **they became part of the empty room, and only 18% of them was found.** Now networks
+find people, and what they cover doesn't count towards the empty room. RTMDet (MPS-RTMPose) gives a box per person, and EfficientTAM
+(MPS-EfficientTAM) the pixels that belong to them. Measured against SAM 2, on 19 frames of the dance and 11 of spidermen-01:
 
 | | Dance: found | Overlap (IoU) | spidermen-01: found | Overlap (IoU) |
 |---|---|---|---|---|
 | Differs from the empty room | 18% | 0.17 | 95% | 0.81 |
 | Vision, one mask of everybody | 95% | 0.89 | 86% | 0.84 |
 | Vision, a mask of each | 91% | 0.88 | 96% | 0.95 |
-| **Both of Vision's together (now used)** | **97%** | **0.89** | **100%** | **0.97** |
+| Both of Vision's together (used first) | 97% | 0.89 | 100% | 0.97 |
+| MediaPipe selfie segmentation of the whole picture | 43% | 0.32 | 87% | 0.83 |
+| MediaPipe pose, heavy | 54% | 0.51 | 19% | 0.19 |
+| RTMDet on the whole picture, EfficientTAM | 31% | 0.29 | 97% | 0.95 |
+| **RTMDet on three squares, EfficientTAM (now used)** | **92%** | **0.87** | **97%** | **0.95** |
 
-- It takes about 25 s more for 2 s of 4 movies: 45 ms per frame, and training is slower, starting with three times as many points on people.
-- The empty rooms got twice as many matched points, 3,121 instead of 1,420.
+- **17 ms per frame instead of Vision's 45.** The empty rooms of 4 movies take 8 instead of 13 to 16 s, mostly to read the movies.
+- Performers score 0.3 dB lower than with Vision, and the full frame 0.2 higher.
+- RTMDet misses most dancers when it sees a whole 16:9 picture. MediaPipe's pose detector finds one person at most.
+- The thresholds were chosen on these 30 frames, so expect somewhat less elsewhere.
+- With Vision, the empty rooms got twice as many matched points, 3,121 instead of 1,420.
 - Using only the faster of Vision's two for the empty rooms saved 5 s, and lost up to 1.5 dB.
 - Where nobody is found in most frames, such as with animals or machines, it still goes by the difference from the empty room.
 
@@ -299,7 +307,7 @@ These were tried before, with the difference from the empty room:
 | 5 s, trained twice as long | 24.7 | 19.0 | 190 s | 8.2 GB |
 
 - **5 s are as good as 2 s** where we can compare them, so memory is what limits the length.
-- 2 s took about 105 s on an M1 Max, and take about 130 s now: 45 for the cameras, 12 for the frames, 75 for training.
+- 2 s took about 105 s on an M1 Max, and take about 130 s now: 41 for the cameras, 10 for the frames, 77 for training.
 - Beyond the arc it falls apart, as before: 15.6 to 21.1 dB for performers at cameras 14, 20 and 28.
 - FlashDepth in Swift matches MPS-FlashDepth: on a photo of Truck they differ by at most 0.05, where values go from 0 to 39.
 
@@ -308,17 +316,17 @@ These were tried before, with the difference from the empty room:
 spidermen-01 played no part in any choice above. Cameras 27, 22, 42 and 01 are 37 to 48° apart. We picked them, held-out cameras 12 and 10
 between them, and the 2 s from 15 s on before the first run. The held-out movies helped to find the cameras, but not in training.
 
-| Held out | Performers before (1 run) | Performers now (3 runs) | Full frame before (4 runs) | Full frame now (3 runs) |
-|---|---|---|---|---|
-| Camera 12 | 18.8 | 20.8 | 17.7 | 18.4 |
-| Camera 10 | 15.9 | 17.8 | 17.0 | 17.3 |
+| Held out | Performers: room (1 run) | Vision (3 runs) | Now (3 runs) | Full frame: room (4 runs) | Vision (3 runs) | Now (3 runs) |
+|---|---|---|---|---|---|---|
+| Camera 12 | 18.8 | 20.8 | 18.2 | 17.7 | 18.4 | 17.5 |
+| Camera 10 | 15.9 | 17.8 | 19.0 | 17.0 | 17.3 | 17.9 |
 
-**That is far worse than the dance,** and these are not comparable to the last dB: performers are judged by Gossamer's own silhouettes here. Those changed as well, so before
-and now can only be compared strictly for the full frame.
+**That is far worse than the dance,** and these are not comparable to the last dB: performers are judged by Gossamer's own silhouettes here. Those changed as well, so the
+columns can only be compared strictly for the full frame.
 
 - **Silhouettes were not the main reason.** SAM 2 says that performers really fill 24% of the picture, and most of that was found before.
   What limits this recording is still open.
-- **Cameras are not the main reason with 6 movies:** 0.6 to 2.5% of their distance off, against the reference solved from 37 cameras (before Vision).
+- **Cameras are not the main reason with 6 movies:** 0.6 to 2.5% of their distance off, against the reference solved from 37 cameras (before people were found by networks).
 - **With only the 4 movies, cameras are up to 4.4° off, and Gossamer doesn't warn.** Its warning counts matches, and there were enough of them.
 - 6 movies take 102 s to find the cameras, because each is compared with each other one.
 
@@ -330,12 +338,35 @@ and now can only be compared strictly for the full frame.
 | Done | Silhouettes that don't rely on an empty room | our numbers | [2.5 dB on the full frame, 0.9 on performers](#telling-people-from-the-room) |
 | 1 | Find out what limits spidermen-01 | [our worst result](#another-recording) | Silhouettes and, with 6 movies, cameras are ruled out as the main reason |
 | Done | Background starting points from depth | all but 4C4D | [About 3 dB on the full frame with 4 cameras](#starting-points-from-depth) |
-| 2 | A loss from depth | all but 4C4D | The largest gain in the 6-camera paper, but our depth is 3 to 9% off |
-| 3 | New splats where checked depth finds a hole | D²-4DGS | The largest single part of its gain |
-| 4 | Make splats move: starting velocities from tracked points, and lifetimes that can't shrink | our numbers | For slow motion and frames in between. Not what breaks few cameras |
-| 5 | Invented views | the 6-camera paper | Last: a large network, and it hardly helps performers |
+| 2 | Depth from all cameras together, with [Depth Anything 3](#better-depth) instead of FlashDepth | our numbers | Our depth is 3 to 9% off, and two cameras put the same spot 12% apart. 3 and 4 need better |
+| 3 | A loss from depth | all but 4C4D | The largest gain in the 6-camera paper |
+| 4 | New splats where checked depth finds a hole | D²-4DGS | The largest single part of its gain |
+| 5 | Make splats move: starting velocities from tracked points, and lifetimes that can't shrink | our numbers | For slow motion and frames in between. Not what breaks few cameras |
+| 6 | Invented views | the 6-camera paper | Last: a large network, and it hardly helps performers |
 
-For 2 and 3 we have FlashDepth on MPSGraph, and stereo depth would be new.
+### Better depth
+
+FlashDepth sees one picture at a time, so its depths don't agree between cameras. Numbers and licenses are the authors'. Read on 2026-12-26:
+both READMEs, and MDA's abstract and method. Nothing run yet.
+
+| | What it does | What it could do for Gossamer | Catch |
+|---|---|---|---|
+| [Depth Anything 3](https://github.com/ByteDance-Seed/Depth-Anything-3) ([paper](https://arxiv.org/abs/2511.10647)) | Depth that agrees across any number of pictures, and takes known cameras as input. Also predicts cameras. | Room and performers' depth from all cameras at once, using the cameras Gossamer found. | Small (0.08B parameters, 137 MB) and Base (0.12B, 542 MB) are Apache-2.0. Large (0.35B) and Giant (1.15B) are CC BY-NC 4.0. No masks of people, only of the sky |
+| [MDA](https://github.com/biansy000/MDA) ([paper](https://arxiv.org/abs/2606.02552), ICLR 2027) | Several possible depths per pixel, of which it picks one instead of the average. That removes most points floating between a person and the wall behind. | Cleaner edges around performers, and fewer stray starting points. | Only for DA3 Giant and VGGT-1B: 5.4 and 4.6 GB, perhaps 2.3 to 2.5 GB as 16-bit floats. Weights are marked Apache-2.0, but the DA3 one is fine-tuned from Giant, which is noncommercial |
+
+1. **DA3 Base first,** with Gossamer's cameras as input, on the empty rooms. Compare with FlashDepth on how far two cameras disagree (12% now), the
+   error against known room points (3 to 9%), and the full frame in dB. Try Large if Base isn't enough.
+2. **Then on performers,** at the moments that have starting points. That is where the space all cameras see somebody in is too coarse.
+3. **MDA if edges turn out to matter.** It only changes the last layers, so the backbone's port carries over. A small version would have to be
+   trained: the authors used 10,000 steps on 4 RTX Pro 6000.
+4. **Depth for telling people from the room.** Neither network says who is a person. But whatever stands in front of the empty room's depth isn't the
+   room, animals and props included. RTMDet and EfficientTAM stay until that is shown to be better.
+
+### Which networks we use
+
+Networks we ship ourselves, on MPSGraph, rather than the ones macOS has, such as Vision. Decided on 2026-12-26: we can see inside, adjust them and
+switch quickly, and they stay the same when macOS changes. A few hundred MB more in the app is a fair price. Speed is not the reason: finding people
+is 17 instead of 45 ms per frame, but a whole run takes about as long.
 
 ## To read next
 

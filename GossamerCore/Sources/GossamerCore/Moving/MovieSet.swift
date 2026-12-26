@@ -185,7 +185,7 @@ public struct MovieSet: Sendable {
     }
 
     /// Per pixel, the middle one of frames spread over the whole movie, without those that show people there.
-    func emptyRooms(frames: Int = 40, device: MTLDevice) throws -> [Room] {
+    func emptyRooms(frames: Int = 40, people finder: People, device: MTLDevice) throws -> [Room] {
         try movies.indices.map { i in
             try autoreleasepool {
                 let url = movies[i], step = (starts[i] + length) / Double(frames)
@@ -195,7 +195,7 @@ public struct MovieSet: Sendable {
                 let decoded = try concurrentMap(images.count) { try DecodedPhoto(images[$0], info, device: device) }
                 guard decoded.allSatisfy({ $0.pixels.length == decoded[0].pixels.length }), let result = device.makeBuffer(length: decoded[0].pixels.length, options: .storageModeShared)
                 else { throw GossamerError.gpu("not enough memory for the movies") }
-                let people = try concurrentMap(images.count) { People.mask(images[$0], width: info.width, height: info.height) }
+                let people = try finder.masks(decoded.map { ($0.pixels, $0.width, $0.height) })
                 let hidden = People.remove(people, from: decoded.map(\.pixels))
                 Self.median(decoded.map(\.pixels), into: result)
                 return Room(info: info, photo: DecodedPhoto(pixels: result, width: info.width, height: info.height, space: decoded[0].space),

@@ -31,7 +31,7 @@ public final class MovieJob {
     public let movies: MovieSet, settings: MovieSettings
     /// The moving splat's own frames. Every camera's nearest frames are used.
     public let frameCount: Int, frameRate: Double
-    private let gpu: GPU, processor: ImageProcessor, finder: CameraFinder, depthModel: URL
+    private let gpu: GPU, processor: ImageProcessor, finder: CameraFinder, people: People, depthModel: URL
     private var rooms: [MovieSet.Room] = [], estimate: Estimate
     /// Seconds per part so far, and what was found along the way.
     public private(set) var timings: [(part: String, seconds: Double)] = [], log: [String] = []
@@ -43,6 +43,7 @@ public final class MovieJob {
         gpu = try GPU(device: device)
         processor = try ImageProcessor(gpu: gpu)
         finder = try CameraFinder(device: device, model: cameraModel)
+        people = try People(gpu: gpu)
         (self.movies, self.settings, self.depthModel) = (movies, settings, depthModel)
         (frameCount, frameRate) = Self.frames(movies, settings)
         guard frameCount >= 2 else { throw GossamerError.scene("the movies end before the part that was chosen") }
@@ -77,7 +78,7 @@ public final class MovieJob {
     public func findCameras(_ report: (MovieProgress) throws -> Void = { _ in }) throws -> Reconstruction {
         try self.report(.findingCameras, 0, to: report)
         let start = Date()
-        if rooms.isEmpty { rooms = try movies.emptyRooms(device: gpu.device) }
+        if rooms.isEmpty { rooms = try movies.emptyRooms(people: people, device: gpu.device) }
         timings = [("empty rooms", Date().timeIntervalSince(start))]
         let found = try finder.find(movies, rooms: rooms) { try self.report(.findingCameras, 0.15 + 0.85 * $0, to: report) }
         timings += finder.timings
@@ -95,7 +96,7 @@ public final class MovieJob {
         var clock = Date()
         func lap(_ part: String) { timings.append((part, Date().timeIntervalSince(clock))); clock = Date() }
         try self.report(.preparing, 0, to: report)
-        if rooms.isEmpty { rooms = try movies.emptyRooms(device: gpu.device) }
+        if rooms.isEmpty { rooms = try movies.emptyRooms(people: people, device: gpu.device) }
         let ideal = found.shots.map { $0.distortion.corrected($0.camera) }
         /// Pictures of the camera of one shot, as if its lens was perfect
         func corrected(_ i: Int, _ pictures: [DecodedPhoto], _ size: (width: Int, height: Int), filter: ImageProcessor.Filter = .bicubic) throws -> [PixelImage] {
@@ -140,9 +141,10 @@ public final class MovieJob {
                 let small = try shots.indices.map { i in
                     try corrected(i, chosen.map { read[i][$0 - range.lowerBound].photo }, size(i, VisualHull.longestSide), filter: .triangle)
                 }
-                let made = try concurrentMap(chosen.count * shots.count) { k in
-                    let (i, picture) = (k % shots.count, small[k % shots.count][k / shots.count])
-                    return VisualHull.Silhouette(picture, room: smallRooms[i], people: findsPeople ? People.mask(picture) : nil)
+                let pictures = chosen.indices.flatMap { k in small.map { $0[k] } }
+                let masks = findsPeople ? try people.masks(pictures.map { ($0.pixels, $0.width, $0.height) }) : []
+                let made = try concurrentMap(pictures.count) { k in
+                    VisualHull.Silhouette(pictures[k], room: smallRooms[k % shots.count], people: findsPeople ? masks[k] : nil)
                 }
                 for (k, frame) in chosen.enumerated() {
                     let views = made[k * shots.count..<(k + 1) * shots.count]

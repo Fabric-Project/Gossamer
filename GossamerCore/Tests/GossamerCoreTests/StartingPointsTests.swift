@@ -31,7 +31,7 @@ import simd
         #expect((60 * 80..<72 * 92).contains(mask.count { $0 == 1 }))
     }
 
-    @Test func silhouetteOfPeopleIsWhereTheyAre() {
+    @Test func silhouetteOfPeopleIsWhereTheyAre() throws {
         // They look just like the room, which hid them before.
         let room = picture { x, y in SIMD4(repeating: UInt8(100 + (x + y) % 8)) }
         #expect(!VisualHull.Silhouette(room, room: room).mask.contains(1))
@@ -39,7 +39,17 @@ import simd
         for y in 100..<180 { for x in 200..<260 { people[y * 480 + x] = 1 } }
         let found = VisualHull.Silhouette(room, room: room, people: people)
         #expect(found.mask.count { $0 == 1 } == 64 * 84 && found.core.count { $0 == 1 } == 56 * 76)
-        #expect(People.mask(room) == nil)
+        #expect(try People(gpu: GPU(device: device)).masks([(room.pixels, 480, 270)]) == [nil])
+    }
+
+    @Test func peopleAreLookedForInAllOfThePicture() {
+        let wide = People.views(1920, 1080), tall = People.views(1080, 1920)
+        #expect(wide.count == 3 && wide[0].minX == 0 && abs(wide[2].maxX - 1) < 1e-9 && wide[1].minX < wide[0].maxX && wide.allSatisfy { $0.height == 1 && $0.width == 0.5625 })
+        #expect(tall.count == 3 && tall.allSatisfy { $0.width == 1 && $0.height == 0.5625 })
+        #expect(People.views(800, 800) == [CGRect(x: 0, y: 0, width: 1, height: 1)])
+        // Two views found the first person, and another stands close.
+        let first = CGRect(x: 0.2, y: 0.1, width: 0.2, height: 0.8), again = CGRect(x: 0.21, y: 0.1, width: 0.2, height: 0.8), other = CGRect(x: 0.3, y: 0.1, width: 0.2, height: 0.8)
+        #expect(People.distinct([(again, 0.5), (first, 0.9), (other, 0.4)]) == [first, other])
     }
 
     /// Somebody stands at one place in 7 of 10 frames, and at another in all of them.

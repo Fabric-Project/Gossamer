@@ -26,6 +26,16 @@ Model/flashdepth-s-half.safetensors holds the weights of its small version, conv
 (https://github.com/facebookresearch/dinov2), under the same license. Gossamer implements the network in Swift.
 
 
+RTMDet
+https://github.com/open-mmlab/mmdetection
+By OpenMMLab. Licensed under the Apache License, Version 2.0 (see LICENSE). Used through MPS-RTMPose, which holds the weights.
+
+
+EfficientTAM
+https://github.com/yformer/EfficientTAM
+Licensed under the Apache License, Version 2.0 (see LICENSE). Used through MPS-EfficientTAM, which holds the weights.
+
+
 VGGT-mu
 https://github.com/davnords/VGGT-Mu
 

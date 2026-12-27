@@ -48,23 +48,52 @@ public struct Splat: Equatable, Sendable {
     }
 }
 
+/// How a splat moves and when it shows. The GPU reads and writes the same 5 tightly packed floats, in this order.
+public struct Motion: Equatable, Sendable {
+    public static let floatCount = 5
+    /// Never moves or fades.
+    public static let still = Motion(velocity: .zero, time: 0, logDuration: 100)
+
+    /// World units per second.
+    public var velocity: SIMD3<Float>
+    /// Seconds into the clip at which the splat is at its position and shows most.
+    public var time: Float
+    /// Log of the standard deviation, in seconds, of the Gaussian by which it fades around `time`.
+    public var logDuration: Float
+
+    public init(velocity: SIMD3<Float>, time: Float, logDuration: Float) { (self.velocity, self.time, self.logDuration) = (velocity, time, logDuration) }
+    init(at p: UnsafePointer<Float>) { self.init(velocity: [p[0], p[1], p[2]], time: p[3], logDuration: p[4]) }
+
+    public var isStill: Bool { logDuration > 5 }
+    var floats: [Float] { [velocity.x, velocity.y, velocity.z, time, logDuration] }
+}
+
 /// Every splat of a scene, in GPU buffers.
 final class SplatModel {
     /// Degree 1 to 3 spherical harmonics: 15 coefficients of RGB.
     static let restCount = 45
 
-    var geometry, rest: MTLBuffer
+    var geometry, rest, motion: MTLBuffer
     var count: Int
 
-    init(device: MTLDevice, geometry: [Float], rest: [Float]?) throws {
+    init(device: MTLDevice, geometry: [Float], rest: [Float]?, motion: [Motion]? = nil) throws {
         count = geometry.count / Splat.floatCount
+        precondition(motion == nil || motion!.count == count)
         precondition(rest == nil || rest!.count == count * Self.restCount)
         guard let g = device.makeBuffer(length: max(geometry.count * 4, 4), options: .storageModeShared),
+              let m = device.makeBuffer(length: max(count * Motion.floatCount * 4, 4), options: .storageModeShared),
               let r = device.makeBuffer(length: max(count * Self.restCount * 4, 4), options: .storageModeShared)
         else { throw GossamerError.gpu("cannot allocate \(count) splats") }
         geometry.withUnsafeBytes { if $0.count > 0 { g.contents().copyMemory(from: $0.baseAddress!, byteCount: $0.count) } }
         rest?.withUnsafeBytes { if $0.count > 0 { r.contents().copyMemory(from: $0.baseAddress!, byteCount: $0.count) } }
-        (self.geometry, self.rest) = (g, r)
+        let floats = m.contents().assumingMemoryBound(to: Float.self)
+        for i in 0..<count { for (k, value) in (motion?[i] ?? .still).floats.enumerated() { floats[i * Motion.floatCount + k] = value } }
+        (self.geometry, self.rest, self.motion) = (g, r, m)
+    }
+
+    var paths: [Motion] {
+        let floats = motion.contents().assumingMemoryBound(to: Float.self)
+        return (0..<count).map { Motion(at: floats + $0 * Motion.floatCount) }
     }
 }
 
@@ -77,6 +106,8 @@ public struct Camera: Sendable {
     public var center: SIMD2<Float>
     public var width: Int
     public var height: Int
+    /// Seconds into the clip.
+    public var time: Float = 0
 
     public init(rotation: (SIMD3<Float>, SIMD3<Float>, SIMD3<Float>) = ([1, 0, 0], [0, 1, 0], [0, 0, 1]),
                 translation: SIMD3<Float> = .zero, focal: SIMD2<Float>, center: SIMD2<Float>,
@@ -92,7 +123,9 @@ public struct Camera: Sendable {
     /// The same view at another image size.
     public func resized(width: Int, height: Int) -> Camera {
         let scale = SIMD2(Float(width) / Float(self.width), Float(height) / Float(self.height))
-        return Camera(rotation: rotation, translation: translation, focal: focal * scale, center: center * scale, width: width, height: height)
+        var result = Camera(rotation: rotation, translation: translation, focal: focal * scale, center: center * scale, width: width, height: height)
+        result.time = time
+        return result
     }
 
     /// Where a point of the world appears in the image. Nil behind the camera.
@@ -119,6 +152,8 @@ public struct RenderSettings: Sendable {
 
     /// Tiles with more splats than this are worked on in parallel slices. Only affects speed.
     var sliceLength = 512
+    /// Above 0, shows this divided by depth in red, instead of colors.
+    var nearness: Float = 0
 
     public init() {}
 }

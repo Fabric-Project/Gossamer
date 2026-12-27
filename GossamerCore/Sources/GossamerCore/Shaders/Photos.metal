@@ -12,6 +12,7 @@ struct Resample {
     float3x3 side;
     // Where a fisheye photo shows something: center and radius
     float4 circle;
+    uint rowLength, isBlueFirst; // A row is as long as `stored` if 0.
 };
 
 static float cubic(float x) {
@@ -39,6 +40,7 @@ static uchar4 sampled(constant Resample& u, device const uchar4* source, device 
     float2 support = stretch * (u.isBicubic ? 2.0f : 1.0f);
     int2 first = clamp(int2(floor(center - support + 0.5f)), int2(0), int2(u.stored) - 1);
     int2 end = clamp(int2(floor(center + support + 0.5f)), first + 1, int2(u.stored));
+    int rowLength = u.rowLength > 0 ? int(u.rowLength) : int(u.stored.x);
     float4 sum = 0;
     float total = 0;
     for (int y = first.y; y < end.y; y++) {
@@ -46,12 +48,12 @@ static uchar4 sampled(constant Resample& u, device const uchar4* source, device 
         if (wy == 0) continue;
         for (int x = first.x; x < end.x; x++) {
             float dx = (float(x) + 0.5f - center.x) / stretch.x, w = wy * (u.isBicubic ? cubic(dx) : max(0.0f, 1 - abs(dx)));
-            sum += w * float4(source[y * int(u.stored.x) + x]);
+            sum += w * float4(source[y * rowLength + x]);
             total += w;
         }
     }
     float4 mean = total > 1e-6f ? clamp(sum / total, 0.0f, 255.0f) : 0;
-    float3 color = mean.rgb;
+    float3 color = u.isBlueFirst ? mean.bgr : mean.rgb;
     if (u.tableSize > 0) color = clamp(convert(color / 255, table, u.tableSize), 0.0f, 1.0f) * 255;
     return uchar4(uchar3(color + 0.5f), u.keepsMask && mean.a < 254.5f ? 0 : 255);
 }
@@ -102,6 +104,7 @@ kernel void unroll(constant Resample& u [[buffer(0)]], device const uchar4* sour
     support.x = min(support.x, float(u.stored.x) / 2);
     int2 first = int2(floor(center - support + 0.5f)), end = max(int2(floor(center + support + 0.5f)), first + 1);
     int w = int(u.stored.x), h = int(u.stored.y);
+    int rowLength = u.rowLength > 0 ? int(u.rowLength) : int(u.stored.x);
     float3 sum = 0;
     float total = 0;
     for (int y = max(first.y, 0); y < min(end.y, h); y++) {
@@ -109,11 +112,12 @@ kernel void unroll(constant Resample& u [[buffer(0)]], device const uchar4* sour
         if (wy == 0) continue;
         for (int x = first.x; x < end.x; x++) {
             float dx = (float(x) + 0.5f - center.x) / stretch.x, weight = wy * (u.isBicubic ? cubic(dx) : max(0.0f, 1 - abs(dx)));
-            sum += weight * float3(source[y * w + (x % w + w) % w].rgb); // Around the back, the left edge follows the right one
+            sum += weight * float3(source[y * rowLength + (x % w + w) % w].rgb); // Around the back, the left edge follows the right one
             total += weight;
         }
     }
     float3 color = total > 1e-6f ? clamp(sum / total, 0.0f, 255.0f) : 0;
+    if (u.isBlueFirst) color = color.bgr;
     if (u.tableSize > 0) color = clamp(convert(color / 255, table, u.tableSize), 0.0f, 1.0f) * 255;
     output[id.y * u.output.x + id.x] = uchar4(uchar3(color + 0.5f), 255);
 }

@@ -1,3 +1,4 @@
+import CoreVideo
 import CoreGraphics
 import CoreMedia
 import Foundation
@@ -129,15 +130,21 @@ struct DecodedPhoto: @unchecked Sendable { // Never written after decoding.
     let orientation: CGImagePropertyOrientation
     /// Nil if the pixels are sRGB already.
     let space: CGColorSpace?
-
-    /// Upright sRGB pixels
-    init(pixels: MTLBuffer, width: Int, height: Int) { (self.pixels, self.width, self.height, orientation, space) = (pixels, width, height, .up, nil) }
+    /// Pixels from one row to the next
+    let rowLength: Int
+    /// Movies decode to blue, green, red. All else is red first.
+    var isBlueFirst = false
 
     init(_ info: PhotoInfo, device: MTLDevice) throws {
         guard let source = CGImageSourceCreateWithURL(info.url as CFURL, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCache: false] as CFDictionary)
         else { throw GossamerError.scene("\(info.name) can't be read") }
         try self.init(image, info, device: device)
+    }
+
+    /// Upright pixels, sRGB without a `space`
+    init(pixels: MTLBuffer, width: Int, height: Int, space: CGColorSpace? = nil) {
+        (self.pixels, self.width, self.height, orientation, self.space, rowLength) = (pixels, width, height, .up, space, width)
     }
 
     init(_ image: CGImage, _ info: PhotoInfo, device: MTLDevice) throws {
@@ -153,7 +160,26 @@ struct DecodedPhoto: @unchecked Sendable { // Never written after decoding.
         context.setBlendMode(.copy)
         context.interpolationQuality = .none
         context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-        (pixels, space) = (buffer, own)
+        (pixels, space, rowLength) = (buffer, own, width)
+    }
+
+    /// Whether a movie's frame can be used as it is.
+    static func canRead(_ frame: CVPixelBuffer, _ info: PhotoInfo) -> Bool {
+        CVPixelBufferGetWidth(frame) == info.width && CVPixelBufferGetHeight(frame) == info.height && CVPixelBufferGetPixelFormatType(frame) == kCVPixelFormatType_32BGRA
+            && CVPixelBufferGetIOSurface(frame) != nil && CVImageBufferGetColorSpace(frame)?.takeUnretainedValue().model == .rgb
+    }
+
+    /// The very memory that the decoder wrote to, without a copy. `canRead` must be true.
+    init(_ frame: CVPixelBuffer, device: MTLDevice) throws {
+        (width, height, orientation, space) = (CVPixelBufferGetWidth(frame), CVPixelBufferGetHeight(frame), .up, CVImageBufferGetColorSpace(frame)?.takeUnretainedValue())
+        let row = CVPixelBufferGetBytesPerRow(frame), page = Int(getpagesize()), length = (row * height + page - 1) / page * page
+        CVPixelBufferLockBaseAddress(frame, .readOnly)
+        nonisolated(unsafe) let frame = frame
+        let close: @Sendable () -> Void = { CVPixelBufferUnlockBaseAddress(frame, .readOnly) } // Also keeps it
+        guard let base = CVPixelBufferGetBaseAddress(frame), Int(bitPattern: base) % page == 0, row % 4 == 0, row * height <= IOSurfaceGetAllocSize(CVPixelBufferGetIOSurface(frame)!.takeUnretainedValue()), // Which is mapped in whole pages
+              let buffer = device.makeBuffer(bytesNoCopy: base, length: length, options: .storageModeShared, deallocator: { _, _ in close() })
+        else { close(); throw GossamerError.gpu("the GPU can't read the movie's frames") }
+        (pixels, rowLength, isBlueFirst) = (buffer, row / 4, true)
     }
 
     /// Whether 8 bits per color can hold this space. Not extended ones, as in EXR files, and of linear light, the dark parts would be lost.
@@ -196,15 +222,7 @@ extension PhotoInfo {
     /// come with one each. Other files are ignored too; `unreadable` names files that are damaged or show things in a way that
     /// Gossamer doesn't know. `progress` may throw to stop.
     public static func collect(_ items: [URL], adding known: [PhotoInfo] = [], lens: LensKind = .automatic, frames: Int? = nil, progress: (Double) throws -> Void) rethrows -> (photos: [PhotoInfo], unreadable: [String]) {
-        func isA(_ type: UTType) -> (URL) -> Bool { { UTType(filenameExtension: $0.pathExtension)?.conforms(to: type) ?? false } }
-        var files: [URL] = [], movies: [URL] = []
-        for item in items {
-            if (try? item.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
-                let inside = FileManager.default.enumerator(at: item, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles, .skipsPackageDescendants])?.allObjects as? [URL] ?? []
-                let images = inside.filter(isA(.image))
-                if images.isEmpty { movies += inside.filter(isA(.movie)) } else { files += images }
-            } else if isA(.image)(item) { files.append(item) } else if isA(.movie)(item) { movies.append(item) }
-        }
+        var (files, movies) = files(in: items)
         var seen = Set(known.map(\.url.standardizedFileURL.path))
         files = files.filter { seen.insert($0.standardizedFileURL.path).inserted }
         movies = movies.filter { seen.insert($0.standardizedFileURL.path).inserted }
@@ -230,6 +248,20 @@ extension PhotoInfo {
             let (a, b) = ($0.time ?? .zero, $1.time ?? .zero)
             return a == b ? $0.cut?.side.rawValue ?? 0 < $1.cut?.side.rawValue ?? 0 : a < b
         }
+    }
+
+    /// The photos and movies among files and in folders. Movies in folders only count if there are no photos.
+    public static func files(in items: [URL]) -> (photos: [URL], movies: [URL]) {
+        func isA(_ type: UTType) -> (URL) -> Bool { { UTType(filenameExtension: $0.pathExtension)?.conforms(to: type) ?? false } }
+        var photos: [URL] = [], movies: [URL] = []
+        for item in items {
+            if (try? item.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
+                let inside = FileManager.default.enumerator(at: item, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles, .skipsPackageDescendants])?.allObjects as? [URL] ?? []
+                let images = inside.filter(isA(.image))
+                if images.isEmpty { movies += inside.filter(isA(.movie)) } else { photos += images }
+            } else if isA(.image)(item) { photos.append(item) } else if isA(.movie)(item) { movies.append(item) }
+        }
+        return (photos, movies)
     }
 
     public static func collect(_ items: [URL], adding known: [PhotoInfo] = [], lens: LensKind = .automatic, frames: Int? = nil) -> (photos: [PhotoInfo], unreadable: [String]) {

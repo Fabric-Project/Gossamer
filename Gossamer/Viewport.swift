@@ -14,7 +14,19 @@ final class Viewport: @unchecked Sendable {
 
     private struct Flight { var from: Orbit, to: Orbit, start: CFTimeInterval }
 
+    /// A moving splat that plays in a loop, or stands still at a moment.
+    private struct Playback {
+        var length: Double, moment = 0.0
+        /// When it began to play from `moment`. Nil while it stands still.
+        var began: CFTimeInterval?
+        /// Whether every new image asks for the next one. Training draws by itself, and has better things to do.
+        var isSmooth = false
+
+        var now: Double { began.map { (moment + CACurrentMediaTime() - $0).truncatingRemainder(dividingBy: length) } ?? moment }
+    }
+
     private struct State: @unchecked Sendable {
+        var playback: Playback?
         var orbit: Orbit?
         var flight: Flight?
         var layer: CAMetalLayer?
@@ -58,8 +70,36 @@ final class Viewport: @unchecked Sendable {
 
     func clear() {
         state.withLock {
-            ($0.orbit, $0.flight, $0.redraw, $0.isTouched, $0.selected, $0.doubtful) = (nil, nil, nil, false, nil, [])
+            ($0.orbit, $0.flight, $0.redraw, $0.isTouched, $0.selected, $0.doubtful, $0.playback) = (nil, nil, nil, false, nil, [], nil)
             ($0.scene, $0.isNewScene) = (PreviewScene(shots: [], points: []), true)
+        }
+        invalidate()
+    }
+
+    /// The splat moves, for `seconds`. Starts playing.
+    func setLength(_ seconds: Double) { state.withLock { $0.playback = Playback(length: seconds, began: CACurrentMediaTime()) }; invalidate() }
+
+    /// Training is over, and all time is for drawing.
+    func playSmoothly() { state.withLock { $0.playback?.isSmooth = true }; invalidate() }
+
+    /// Seconds into the clip
+    var moment: Double { state.withLock { $0.playback?.now ?? 0 } }
+
+    func play(_ plays: Bool) {
+        state.withLock { state in
+            guard var playback = state.playback, plays != (playback.began != nil) else { return }
+            (playback.moment, playback.began) = (playback.now, plays ? CACurrentMediaTime() : nil)
+            state.playback = playback
+        }
+        invalidate()
+    }
+
+    /// Goes to a moment, and plays on from there if it was playing.
+    func seek(_ seconds: Double) {
+        state.withLock { state in
+            guard var playback = state.playback else { return }
+            (playback.moment, playback.began) = (min(max(seconds, 0), playback.length), playback.began.map { _ in CACurrentMediaTime() })
+            state.playback = playback
         }
         invalidate()
     }
@@ -146,14 +186,18 @@ final class Viewport: @unchecked Sendable {
             guard let renderer, let layer = now.layer, now.isVisible, layer.drawableSize.width >= 16, layer.drawableSize.height >= 16 else { return false }
             return try autoreleasepool {
                 guard let drawable = layer.nextDrawable() else { return false }
-                let texture = drawable.texture, camera = (orbit ?? Self.somewhere).camera(width: texture.width, height: texture.height)
+                let texture = drawable.texture
+                var camera = (orbit ?? Self.somewhere).camera(width: texture.width, height: texture.height)
+                camera.time = Float(now.playback?.now ?? 0)
                 if let trainer { try trainer.draw(camera, to: texture) }
                 try renderer.draw(camera, to: texture, overlay: trainer != nil, scale: Float(layer.contentsScale), selected: now.selected) { photo in
                     guard now.showsCameras else { return nil }
                     return photo == now.selected ? [0.3, 0.65, 1, 1] : now.doubtful.contains(photo) ? [1, 0.62, 0.04, 0.9] : [0.3, 0.85, 0.4, 0.75]
                 }
                 drawable.present()
-                if let flight = now.flight, CACurrentMediaTime() - flight.start < Self.flightTime + 0.05 { invalidate() }
+                let isFlying = now.flight.map { CACurrentMediaTime() - $0.start < Self.flightTime + 0.05 } ?? false
+                let isPlaying = trainer != nil && now.playback.map { $0.isSmooth && $0.began != nil } ?? false
+                if isFlying || isPlaying { invalidate() }
                 return true
             }
         }

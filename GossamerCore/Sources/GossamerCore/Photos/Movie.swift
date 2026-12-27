@@ -195,28 +195,54 @@ enum Movie {
     }
 
     /// Whole frames, upright and in SDR. A few seconds of movie per call are quickest.
-    static func frames(_ url: URL, _ times: [CMTime], longestSide: Int? = nil) throws -> [CGImage] {
-        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
-        generator.appliesPreferredTrackTransform = true
-        (generator.requestedTimeToleranceBefore, generator.requestedTimeToleranceAfter) = (.zero, .zero)
-        generator.dynamicRangePolicy = .forceSDR
-        if let longestSide { generator.maximumSize = CGSize(width: longestSide, height: longestSide) }
-        nonisolated(unsafe) var images: [CGImage?] = []
-        try wait { for time in times { images.append(try? await generator.image(at: time).image) } }
-        guard images.allSatisfy({ $0 != nil }) else { throw GossamerError.scene("\(url.lastPathComponent) can't be read") }
-        return images.map { $0! }
+    /// With a `tolerance`, takes frames that are quick to get.
+    static func frames(_ url: URL, _ times: [CMTime], longestSide: Int? = nil, tolerance: CMTime = .zero) throws -> [CGImage] {
+        try timedFrames(url, times, longestSide: longestSide, tolerance: tolerance).map(\.image)
+    }
+
+    /// The same, with the seconds at which each frame really starts.
+    static func timedFrames(_ url: URL, _ times: [CMTime], longestSide: Int? = nil, tolerance: CMTime = .zero) throws -> [(image: CGImage, start: Double)] {
+        try wait { try await read(url, times, longestSide: longestSide, tolerance: tolerance) { $0 } }.map { ($0.value, $0.start) }
+    }
+
+    struct Read<Value: Sendable>: Sendable { var value: Value, start: Double }
+
+    /// Calls `body` with each frame, while the next one is decoded.
+    static func read<Value: Sendable>(_ url: URL, _ times: [CMTime], longestSide: Int? = nil, tolerance: CMTime = .zero, _ body: @Sendable (CGImage) throws -> Value) async throws -> [Read<Value>] {
+        let found = try await Decoders.shared.use {
+            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+            generator.appliesPreferredTrackTransform = true
+            (generator.requestedTimeToleranceBefore, generator.requestedTimeToleranceAfter) = (tolerance, tolerance)
+            generator.dynamicRangePolicy = .forceSDR
+            if let longestSide { generator.maximumSize = CGSize(width: longestSide, height: longestSide) }
+            var found: [CMTime: Read<Value>] = [:]
+            // It leaves out times that come twice, and may answer in another order.
+            for await result in generator.images(for: Array(Set(times)).sorted()) {
+                try Interruption.check()
+                guard case .success(let asked, let image, let actual) = result else { break }
+                found[asked] = Read(value: try body(image), start: actual.seconds)
+            }
+            return found
+        }
+        let result = times.compactMap { found[$0] }
+        guard result.count == times.count else { throw GossamerError.scene("\(url.lastPathComponent) can't be read") }
+        return result
     }
 
     /// AVFoundation only answers asynchronously. Call from threads that may block.
-    static func wait(_ body: @escaping () async throws -> Void) throws {
-        struct Work: @unchecked Sendable { let run: () async throws -> Void } // The caller waits, so nothing runs at the same time
-        let work = Work(run: body)
-        let done = DispatchSemaphore(value: 0), failure = Mutex<(any Error)?>(nil)
-        Task.detached {
-            do { try await work.run() } catch { failure.withLock { $0 = error } }
+    @discardableResult static func wait<Value>(_ body: @escaping () async throws -> Value) throws -> Value {
+        // The caller waits, so nothing runs at the same time.
+        let work = Handed(body), answer = Handed<Result<Value, any Error>?>(nil), done = DispatchSemaphore(value: 0)
+        Task {
+            do { answer.value = .success(try await work.value()) } catch { answer.value = .failure(error) }
             done.signal()
         }
         done.wait()
-        if let error = failure.withLock({ $0 }) { throw error }
+        return try answer.value!.get()
     }
+}
+
+private final class Handed<Value>: @unchecked Sendable {
+    var value: Value
+    init(_ value: Value) { self.value = value }
 }

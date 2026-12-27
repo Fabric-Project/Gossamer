@@ -63,6 +63,7 @@ final class FrameScorer {
 
     private func submit() throws {
         guard !next.isEmpty else { return }
+        try Interruption.check()
         if batches.count == Self.waiting { try collect() }
         let commands = try gpu.makeCommands(), first = count
         var kept: [CVMetalTexture] = []

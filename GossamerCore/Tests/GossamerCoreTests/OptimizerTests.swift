@@ -44,7 +44,7 @@ import Testing
                     try! loss.encodeGradient(image: gpu.upload(image, as: "a"), target: gpu.upload(target.rgba, as: "b"),
                                              width: 43, height: 35, weights: weights).array(of: SIMD4<Float>.self, count: 43 * 35)
                 }
-                for k in one.indices { gradient[k] += Double(one[k]) }
+                for (k, value) in withoutMotion(one).enumerated() { gradient[k] += Double(value) }
             }
 
             var passes = try Self.cameras.enumerated().map {
@@ -57,7 +57,7 @@ import Testing
                 _ = try rasterizer.encodeBackward(passes[i], image: image, imageGradient: pixels, slots: 2, statistics: true)
             }
             let rates = LearningRates(position: 1e-3, scale: 0.04, rotation: 0.004, opacity: 0.05, dc: 0.0025, rest: 6.5e-4)
-            let penalties = Penalties(scale: 1e-3, entropy: 0.03)
+            let penalties = Penalties(scale: 1e-3, entropy: 0.03, fade: 0.99)
             try optimizer.encodeStep(state, passes: passes, rasterizer: rasterizer, step: step, rates: rates, penalties: penalties,
                                      collectsStatistics: true)
 
@@ -78,6 +78,8 @@ import Testing
                 let p = 1 / (1 + exp(-old[10]))
                 // Each view contributes weight / (visible splats in that view). All but splat 3 are visible in both.
                 apply(10, rates.opacity, square: square(10), penalty: 0.03 * 2 / Double(n - 1) * p * (1 - p) * -old[10])
+                let faded = 0.99 * 0.99 / (1 + exp(-parameters[i * width + 10])) // Two views see it
+                parameters[i * width + 10] = log(faded / (1 - faded))
                 for k in 11..<width { // One second moment per color
                     let first = 11 + (k - 11) / 3 * 3
                     apply(k, k < 14 ? rates.dc : rates.rest, square: (square(first) + square(first + 1) + square(first + 2)) / 3)

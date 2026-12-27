@@ -82,3 +82,83 @@ kernel void bestInColumn(device const packed_half4 *first [[buffer(0)]], // 32 p
     float runnerUp = simd_max(match.index == index && match.best == best ? match.second : match.best);
     if (lane == 0) { columns[row] = {index, best, runnerUp}; }
 }
+
+// Along lines, for cameras that are about known: where in the other photo a feature must be is then a line.
+
+constant uint strips = 64;
+
+struct Search {
+    uint a, b;  // Where the features of both photos start
+    uint count; // Features of the second photo
+    uint index; // Of the second photo's strips
+    float2 low, width; // Where its strips start, and how wide they are: upright ones and level ones
+    float band; // Largest distance from the line
+    float similarity;
+};
+
+/// For each feature, the most similar one near its line, and the runner-up at another place. The second photo is cut into strips, whose
+/// features are sorted along them. So the line only passes a short part of each strip.
+kernel void alongLines(device const uchar4 *descriptors [[buffer(0)]], // 32 per feature
+                       device const float4 *places [[buffer(1)]],      // Of all in upright strips, then of all in level ones; z is which feature
+                       device const float4 *lines [[buffer(2)]],
+                       device Match *matches [[buffer(3)]],
+                       constant Search &search [[buffer(4)]],
+                       device const uint *starts [[buffer(5)]],
+                       constant uint &all [[buffer(6)]],
+                       uint turn [[thread_position_in_grid]]) {
+    // From place to place in the first photo, so that threads that run together need about the same features of the second
+    uint id = as_type<uint>(places[all + search.a + turn].z);
+    float3 line = lines[id].xyz;
+    device const uchar4 *first = descriptors + (search.a + id) * 32, *second = descriptors + search.b * 32;
+    // Upright strips for lines that are more level than upright
+    uint way = abs(line.x) > abs(line.y);
+    device const float4 *there = places + way * all + search.b;
+    device const uint *start = starts + (search.index * 2 + way) * (strips + 1);
+    float across = line[way], along = line[1 - way], width = search.width[way];
+    float reach = (search.band + abs(across) * width / 2) / abs(along);
+
+    Match match = {0, -1, -1};
+    float2 best = 0;
+    // The second round is for the runner-up, which only matters to good matches.
+    for (uint round = 0; round < 2; round++) {
+        uint strip = 0, i = 0, end = 0;
+        float last = 0;
+        while (true) {
+            // Every thread looks for its next feature before any compares, as comparing takes longest.
+            bool isNear = false;
+            while (!isNear) {
+                if (i >= end) {
+                    if (strip == strips) { break; }
+                    float middle = -(line.z + across * (search.low[way] + (strip + 0.5f) * width)) / along;
+                    i = start[strip];
+                    end = start[++strip];
+                    for (uint high = end; i < high;) {
+                        uint half_ = (i + high) / 2;
+                        if (there[half_][1 - way] < middle - reach) { i = half_ + 1; } else { high = half_; }
+                    }
+                    last = middle + reach;
+                    continue;
+                }
+                float2 at = there[i].xy;
+                if (at[1 - way] > last) { i = end; continue; }
+                isNear = abs(dot(line.xy, at) + line.z) < search.band && (round == 0 || distance_squared(at, best) > 64);
+                if (!isNear) { i++; }
+            }
+            if (!isNear) { break; }
+            uint index = as_type<uint>(there[i].z);
+            device const uchar4 *other = second + index * 32;
+            float similarity = 0; // Exact, being a sum of whole numbers
+            for (uint k = 0; k < 32; k++) { similarity += dot(float4(first[k]), float4(other[k])); }
+            similarity /= 262144;
+            if (round == 1) { match.second = max(match.second, similarity); }
+            else if (similarity > match.best || (similarity == match.best && index < match.index)) {
+                match.best = similarity;
+                match.index = index;
+                best = there[i].xy;
+            }
+            i++;
+        }
+        if (match.best <= search.similarity) { break; }
+    }
+    matches[id] = match;
+}

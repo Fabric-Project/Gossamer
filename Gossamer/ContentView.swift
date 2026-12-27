@@ -31,6 +31,12 @@ private struct EmptyScreen: View {
             Text("Drop photos or a movie here").font(.title2.weight(.semibold))
             Text("Use 50 or more photos of one place or thing, taken from all around it, that overlap a lot. Or walk around it slowly with a movie camera.")
                 .foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 380)
+            Text("For a splat that moves, drop 3 or more movies of the same moment, from cameras that stand still. Leave their sound on.")
+                .foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 380)
+            if let problem = session.movieProblem {
+                Text(problem).foregroundStyle(.red).multilineTextAlignment(.center).frame(maxWidth: 380)
+                Button("Make a Still Splat of Them Instead") { session.useAsPhotos() }.disabled(session.isReading)
+            }
             if session.isReading {
                 ReadingProgress(session: session).frame(width: 260)
             } else {
@@ -46,12 +52,18 @@ private struct EmptyScreen: View {
 /// The scene above, its photos below, and what to do on the right.
 private struct MainScreen: View {
     let session: Session
+    @State private var skimmer = Skimmer()
 
     var body: some View {
         HStack(spacing: 0) {
             VSplitView {
-                SceneArea(session: session).frame(maxWidth: .infinity, minHeight: 200, idealHeight: 560, maxHeight: .infinity)
-                PhotoArea(session: session).frame(maxWidth: .infinity, minHeight: 150, idealHeight: 270, maxHeight: .infinity)
+                SceneArea(session: session)
+                    .overlay(alignment: .bottomLeading) { GeometryReader { area in Loupe(skimmer: skimmer, frames: session.movieFrames, width: area.size.width).frame(maxHeight: .infinity, alignment: .bottomLeading) } }
+                    .frame(maxWidth: .infinity, minHeight: 200, idealHeight: 560, maxHeight: .infinity)
+                Group {
+                    if let movies = session.movies { MovieTimeline(session: session, movies: movies, skimmer: skimmer, frames: session.movieFrames).id(movies.movies) } else { PhotoArea(session: session) }
+                }
+                .frame(maxWidth: .infinity, minHeight: 150, idealHeight: 330, maxHeight: .infinity)
             }
             Divider()
             Sidebar(session: session).frame(width: 270)
@@ -82,7 +94,40 @@ private struct SceneArea: View {
                     .padding(6).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8)).padding(10)
                 }
             }
-            .overlay(alignment: .bottomLeading) { if let photo = session.selection { PhotoCard(session: session, index: photo).padding(10) } }
+            .overlay(alignment: .bottom) { if session.hasClip { Player(session: session).padding(10) } }
+            .overlay(alignment: .topLeading) { if let photo = session.selection { PhotoCard(session: session, index: photo).padding(10) } }
+    }
+}
+
+/// Plays a moving splat, and shows where in it the view is.
+private struct Player: View {
+    @Bindable var session: Session
+
+    var body: some View {
+        let length = session.playLength
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: !session.isPlaying)) { _ in
+            let moment = session.viewport.moment
+            HStack(spacing: 10) {
+                Button(session.isPlaying ? "Pause" : "Play", systemImage: session.isPlaying ? "pause.fill" : "play.fill") { session.isPlaying.toggle() }
+                    .labelStyle(.iconOnly).buttonStyle(.borderless).frame(width: 18).help("Play or pause (Space)")
+                Scrubber(length: length, viewport: session.viewport, moment: moment)
+                Text(String(format: "%.1f of %.1f s", moment, length)).font(.callout).monospacedDigit().foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 7).frame(maxWidth: 460).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+    }
+}
+
+private struct Scrubber: View {
+    let length: Double
+    let viewport: Viewport
+    let moment: Double
+    /// Where the pointer holds it
+    @State private var held: Double?
+
+    var body: some View {
+        Slider(value: Binding(get: { held ?? moment }, set: { held = $0; viewport.seek($0) }), in: 0...length) { isHeld in if !isHeld { held = nil } }
+            .labelsHidden().accessibilityLabel("Moment")
     }
 }
 
@@ -97,7 +142,7 @@ private struct PhotoCard: View {
             HStack(spacing: 6) {
                 Button("Previous Photo", systemImage: "chevron.left") { session.step(-1) }.help("Previous photo (⌘←)")
                 Button("Next Photo", systemImage: "chevron.right") { session.step(1) }.help("Next photo (⌘→)")
-                Text(photo.name).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.middle)
+                Text(session.name(of: photo)).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 4)
                 Button("Close", systemImage: "xmark") { session.select(nil) }.keyboardShortcut(session.isWorking ? nil : .cancelAction).help("Close")
             }
@@ -106,16 +151,20 @@ private struct PhotoCard: View {
             if let symbol = status.symbol {
                 Label(status.title, systemImage: symbol).font(.callout.weight(.semibold)).foregroundStyle(status.color)
             }
-            if let advice = status.advice { Text(advice).font(.callout).fixedSize(horizontal: false, vertical: true) }
+            if let advice = session.movies != nil && status == .doubtful(.fewPoints) ? Self.movieAdvice : status.advice { Text(advice).font(.callout).fixedSize(horizontal: false, vertical: true) }
             if let shot {
                 let change = simd_reduce_max(simd_max(shot.gain, 1 / shot.gain)) - 1
-                Text("Held in place by \(shot.support.formatted()) points" + (change > 0.02 ? ", colors evened out by up to \(Int((change * 100).rounded()))%" : ""))
+                Text("Held in place by \(shot.support.formatted()) \(session.movies != nil ? "matches" : "points")" + (change > 0.02 ? ", colors evened out by up to \(Int((change * 100).rounded()))%" : ""))
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             PhotoDetails(photo: photo).id(photo.id)
         }
         .padding(10).frame(width: 250).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
     }
+}
+
+private extension PhotoCard {
+    static let movieAdvice = "It has little in common with the other movies, so its camera may be in the wrong place, which blurs the splat. Put the cameras closer together, and let each see the floor and the same things in the room."
 }
 
 /// What the file says about the photo, on demand.
@@ -156,8 +205,8 @@ private struct ReadingProgress: View {
     }
 }
 
-/// The same in one line, for the bar above the photos.
-private struct ReadingBar: View {
+/// The same in one line, for the bar above the photos or movies.
+struct ReadingBar: View {
     let session: Session
 
     var body: some View {
@@ -174,7 +223,7 @@ private struct ReadingBar: View {
     }
 }
 
-private extension PhotoStatus {
+extension PhotoStatus {
     var symbol: String? {
         switch self {
         case .waiting: nil
@@ -212,6 +261,20 @@ private extension PhotoStatus {
     }
 }
 
+/// To put in more pictures or take them out, in the bar above them.
+struct AddRemoveButtons: View {
+    let session: Session
+
+    var body: some View {
+        let what = session.movies == nil ? "photos" : "movies"
+        HStack(spacing: 6) {
+            Button("Add…", systemImage: "plus") { session.choosePhotos() }.help(session.movies == nil ? "Add photos or a movie (⌘O)" : "Add movies of the same moment (⌘O)")
+            Button("Remove All", systemImage: "trash") { session.startOver() }.help("Remove all \(what)")
+        }
+        .controlSize(.small).disabled(session.isReading)
+    }
+}
+
 /// All photos in the order they were taken, marked by what became of them.
 private struct PhotoArea: View {
     @Bindable var session: Session
@@ -224,11 +287,7 @@ private struct PhotoArea: View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 if case .choosing = session.phase {
-                    HStack(spacing: 6) {
-                        Button("Add…", systemImage: "plus") { session.choosePhotos() }.help("Add photos or a movie (⌘O)")
-                        Button("Remove All", systemImage: "trash") { session.startOver() }.help("Remove all photos")
-                    }
-                    .controlSize(.small).disabled(session.isReading)
+                    AddRemoveButtons(session: session)
                 } else if session.found != nil {
                     Picker("Show", selection: $session.showsProblems) {
                         Text("All \(session.photos.count.formatted())").tag(false)
@@ -327,10 +386,11 @@ private struct Thumbnail: View {
             .accessibilityLabel(photo.name)
             .accessibilityValue(status.title)
             .help(status.title.isEmpty ? photo.name : "\(photo.name)\n\(status.title)")
-            .task {
-                image = await withCheckedContinuation { done in
+            .task(id: photo.id) { // Keeps the old picture until the new one is there
+                let new = await withCheckedContinuation { done in
                     Self.queue.addOperation { [photo, longestSide] in done.resume(returning: photo.thumbnail(longestSide: longestSide)) }
                 }
+                if !Task.isCancelled { image = new }
             }
     }
 }
@@ -389,7 +449,7 @@ private struct Sidebar: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             switch session.phase {
-            case .choosing: choosing
+            case .choosing: if let movies = session.movies { choosingClip(movies) } else { choosing }
             case .working: working
             case .finished: finished
             case .failed(let message): failed(message)
@@ -413,18 +473,14 @@ private struct Sidebar: View {
                            "How many frames to take of each movie, the sharpest ones, evenly along the camera's way. More can fill gaps, but finding the cameras takes longer. A short or still movie may give fewer. A 360° frame becomes six pictures, so there are 200 at most.") { $0.map { "\($0)" } ?? "Auto" }
                         .disabled(session.isReading)
                 }
-                choice("Image Size", $session.size, TrainingSize.allCases, session.size.note,
-                       "How large the pictures are that the splat learns from. Larger ones show finer detail, but take longer and need more memory. Finding the cameras does not depend on it.") { $0.rawValue }
+                imageSize
                 choice("Pose Match Count", $session.matches, MatchCount.allCases, session.matches.note,
                        "To find where each picture was taken, Gossamer looks for the same details in several of them. This is how many it compares. More can help if pictures overlap little.") { $0.title }
                 choice("Pose Retry", $session.retries, [0, 1, 2], session.retries == 0 ? "Pictures that don't fit at first are left out." : "Tries again to place pictures that don't fit at first.",
                        "Some pictures can't be tied to the rest at first. This is how often Gossamer tries again once it knows more. It takes no time if all of them fit.") { "\($0)" }
-                amount("Training Steps", $session.stepsPerPhoto, session.stepsRange, usual: TrainingOptions.usualStepsPerPhoto, stepsNote,
-                       "How long the splat learns from the pictures. Auto takes 4 steps per picture, and at least 1,000, so that a large set gets as much attention as a small one. More brings out detail, but the time grows with it. With few pictures, more makes other views worse, so the slider stops before that.")
-                choice("Color Detail (SH)", $session.degree, [0, 1, 2, 3], Self.degreeNote(session.degree),
-                       "How much a color may change with the direction you look from, as on shiny things. This is the degree of the spherical harmonics. Lower ones make smaller files.") { "\($0)" }
-                amount("Splat Density", $session.density, 0...1, usual: 0.5, densityNote,
-                       "How many splats to make, compared with what the scene asks for. That is known once part of the training is done. Fewer go where they are needed most, and make a smaller file. More take longer and need more memory, and don't always look better.")
+                steps("Auto takes 4 steps per picture, and at least 1,000, so that a large set gets as much attention as a small one. More brings out detail, but the time grows with it. With few pictures, more makes other views worse, so the slider stops before that.",
+                      $session.stepsPerPhoto, usual: TrainingOptions.usualStepsPerPhoto)
+                splatSettings
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -437,14 +493,75 @@ private struct Sidebar: View {
         }
     }
 
+    private var imageSize: some View {
+        choice("Image Size", $session.size, TrainingSize.allCases, session.size.note,
+               "How large the pictures are that the splat learns from. Larger ones show finer detail, but take longer and need more memory. Finding the cameras does not depend on it.") { $0.rawValue }
+    }
+
+    /// `rest` goes on about how many there are.
+    private func steps(_ rest: String, _ value: Binding<Double>, usual: Double) -> some View {
+        amount("Training Steps", value, session.stepsRange, usual: usual, stepsNote, "How long the splat learns from the pictures. " + rest)
+    }
+
+    @ViewBuilder private var splatSettings: some View {
+        choice("Color Detail (SH)", $session.degree, [0, 1, 2, 3], Self.degreeNote(session.degree),
+               "How much a color may change with the direction you look from, as on shiny things. This is the degree of the spherical harmonics. Lower ones make smaller files.") { "\($0)" }
+        amount("Splat Density", $session.density, 0...1, usual: 0.5, densityNote,
+               "How many splats to make, compared with what the scene asks for. That is known once part of the training is done. Fewer go where they are needed most, and make a smaller file. More take longer and need more memory, and don't always look better.")
+    }
+
+    @ViewBuilder private func choosingClip(_ movies: MovieSet) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                moment("Start", $session.clipStart, 0...max(movies.length - 0.5, 0.1), "Or drag the yellow part below.",
+                       "Where the moving splat begins, counted from when the last movie starts. The movies are lined up by \(movies.clock == .sound ? "their sound" : "timecode"), and share \(Self.seconds(movies.length)).")
+                moment("Length", $session.clipLength, Session.clipLengths.lowerBound...min(max(movies.length, 1), Session.clipLengths.upperBound), "Of the \(Self.seconds(movies.length)) that all movies share.",
+                       "How long the moving splat plays. All its frames are in memory while it trains, so time and memory grow with the length. 2 seconds are a good first try.")
+                Divider()
+                imageSize
+                steps("Auto takes 12.5 steps per frame, which is 3,000 for 2 seconds of 4 cameras, and at least 1,000. More brings out detail, but the time grows with it.",
+                      $session.stepsPerFrame, usual: MovieSettings.usualStepsPerFrame)
+                splatSettings
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        let memory = session.clipMemory
+        VStack(spacing: 8) {
+            if movies.movies.count < 4 { note("With 4 or more movies, less will be missing or blurry.").padding(.bottom, 4) }
+            if !memory.fits { Text("Needs \(memory.bytes.formatted(.byteCount(style: .memory))) for the frames, too much for this Mac. Choose a shorter length or a smaller image size.").font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true).padding(.bottom, 4) }
+            wide("Make Moving Splat") { session.start() }.buttonStyle(.borderedProminent).tint(.blue).foregroundStyle(.white).controlSize(.large).keyboardShortcut(.defaultAction).disabled(session.isReading || !memory.fits)
+            note(Self.duration(session.estimate))
+            Button("Make a Still Splat Instead") { session.useAsPhotos() }.buttonStyle(.link).font(.caption).disabled(session.isReading).help("Treats the movies as one walk around something that stands still")
+        }
+    }
+
+    private static func seconds(_ value: Double) -> String { String(format: "%.1f seconds", value) }
+
+    private func moment(_ title: String, _ value: Binding<Double>, _ range: ClosedRange<Double>, _ text: String, _ about: String) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Text(title).font(.sectionTitle)
+                Spacer()
+                Text(Self.seconds(value.wrappedValue)).font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                InfoButton(title: title, text: about)
+            }
+            Slider(value: value, in: range).labelsHidden().controlSize(.small).accessibilityLabel(title)
+            note(text)
+        }
+    }
+
     private var stepsNote: String {
-        guard !session.photos.isEmpty else { return "Depends on how many pictures there are." }
-        let looks = Int(TrainingOptions.looks(steps: session.steps, photos: session.photos.count).rounded())
-        return "\(session.steps.formatted()) steps for \(session.count(session.photos.count)). Sees each \(looks == 1 ? "once" : "about \(looks) times")."
+        let count = session.pictureCount
+        guard count > 0 else { return "Depends on how many pictures there are." }
+        let looks = Int(TrainingOptions.looks(steps: session.steps, photos: count).rounded())
+        return "\(session.steps.formatted()) steps for \(session.movies == nil ? session.count(count) : "\(count.formatted()) frames"). Sees each \(looks == 1 ? "once" : "about \(looks) times")."
     }
 
     private var densityNote: String {
         let share = TrainingOptions.splatShare(density: session.density)
+        // Splats that move also fade where few cameras ask for them, so there is no telling how many are left.
+        if session.movies != nil, share != 1 { return share < 1 ? "Fewer splats than the scene asks for." : "More splats than the scene asks for, up to about twice as many." }
         return share == 1 ? "As many splats as the scene asks for." : "About \(share.formatted(.number.precision(.significantDigits(2))))× as many splats as the scene asks for."
     }
 
@@ -546,7 +663,7 @@ private struct Sidebar: View {
         Text(message).fixedSize(horizontal: false, vertical: true)
         Spacer()
         VStack(spacing: 8) {
-            wide("Back to Photos") { session.changeSettings() }.buttonStyle(.borderedProminent).tint(.blue).foregroundStyle(.white).keyboardShortcut(.defaultAction)
+            wide(session.movies != nil ? "Back to Movies" : "Back to Photos") { session.changeSettings() }.buttonStyle(.borderedProminent).tint(.blue).foregroundStyle(.white).keyboardShortcut(.defaultAction)
             wide("New Splat") { session.startOver() }
         }
         .controlSize(.large)
@@ -554,12 +671,13 @@ private struct Sidebar: View {
 
     private var steps: some View {
         VStack(alignment: .leading, spacing: 14) {
-            ForEach(SplatStep.allCases, id: \.self) { step in
-                let current = session.progress?.step.rawValue ?? 0, isCurrent = step.rawValue == current, isDone = step.rawValue < current
+            let titles = session.movies != nil ? MovieStep.allCases.map(\.title) : SplatStep.allCases.map(\.title)
+            ForEach(titles.indices, id: \.self) { step in
+                let current = session.progress?.step ?? 0, isCurrent = step == current, isDone = step < current
                 VStack(alignment: .leading, spacing: 5) {
-                    Label(step.title, systemImage: isDone ? "checkmark.circle.fill" : isCurrent ? "circle.dotted" : "circle")
+                    Label(titles[step], systemImage: isDone ? "checkmark.circle.fill" : isCurrent ? "circle.dotted" : "circle")
                         .fontWeight(isCurrent ? .semibold : .regular).foregroundStyle(isCurrent || isDone ? .primary : .secondary)
-                    if isCurrent { ProgressView(value: min(max(session.progress?.fraction ?? 0, 0), 1)).accessibilityLabel(step.title) }
+                    if isCurrent { ProgressView(value: min(max(session.progress?.fraction ?? 0, 0), 1)).accessibilityLabel(titles[step]) }
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityValue(isDone ? "Done" : isCurrent ? "In progress" : "Waiting")
@@ -605,7 +723,7 @@ private struct Sidebar: View {
 
     private func row(_ name: String, _ value: String) -> some View { GridRow { Text(name).foregroundStyle(.secondary); Text(value).monospacedDigit() } }
 
-    private var hint: some View { Text("Click a photo or camera to look through it. Drag to turn, pinch to zoom, scroll with two fingers to move.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+    private var hint: some View { Text("Click a \(session.movies != nil ? "movie" : "photo") or camera to look through it. Drag to turn, pinch to zoom, scroll with two fingers to move.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
 
     private func wide(_ title: String, _ action: @escaping () -> Void) -> some View { Button(action: action) { Text(title).frame(maxWidth: .infinity) } }
 
@@ -631,6 +749,10 @@ private struct UnreadableButton: View {
                     .frame(width: 260).frame(maxHeight: 200)
             }
     }
+}
+
+private extension MovieStep {
+    var title: String { switch self { case .findingCameras: "Finding cameras"; case .preparing: "Reading frames"; case .training: "Training" } }
 }
 
 private extension SplatStep {

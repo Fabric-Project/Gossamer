@@ -19,6 +19,7 @@ usage: gossamer <photos, movies or folders> --model model [--size 1600|full] [--
 --frames is how many to take of a movie, --degree how much colors may depend on the direction, --splats how many to aim for,
 and --density 0 to 1 a quarter to four times as many as the photos ask for.
 --lens tells what took the photos, if Gossamer doesn't see it itself. --colors off doesn't correct exposure, white balance, vignetting and tone curve.
+"gossamer moving" makes a moving splat from a few movies of the same moment.
 """
 var arguments = Array(CommandLine.arguments.dropFirst())
 if arguments.first == "dump-network" { // For Scripts/check-vggt-mu.py
@@ -27,6 +28,10 @@ if arguments.first == "dump-network" { // For Scripts/check-vggt-mu.py
         let device = MTLCreateSystemDefaultDevice()!, photos = try PhotoSet(arguments[4...].map { try PhotoInfo(URL(fileURLWithPath: $0)) }, device: device)
         try VGGTMu.dump(photos, device: device, weights: URL(fileURLWithPath: arguments[1]), precision: arguments[3] == "full" ? .full : .half, to: URL(fileURLWithPath: arguments[2]))
     } catch { fail("\(error)") }
+    exit(0)
+}
+if arguments.first == "moving" {
+    do { try makeMovingSplat(Array(arguments.dropFirst())) } catch { fail("\(error)") }
     exit(0)
 }
 var values: [String: String] = [:], inputs: [URL] = []

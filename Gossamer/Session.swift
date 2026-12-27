@@ -94,7 +94,24 @@ enum PhotoStatus: Equatable {
         get { Preset.allCases.first { $0.values == (size, matches, retries, stepsPerPhoto) } }
         set { if let newValue { (size, matches, retries, stepsPerPhoto) = newValue.values } }
     }
-    private(set) var progress: SplatProgress?
+    /// Movies of the same moment, for a splat that moves. Then `photos` has one frame of each.
+    private(set) var movies: MovieSet? {
+        didSet { movieFrames = movies.map { set in set.movies.indices.map { MovieFrames(set.movies[$0], start: set.starts[$0], length: set.lengths[$0]) } } ?? [] }
+    }
+    /// Small pictures of each movie
+    private(set) var movieFrames: [MovieFrames] = []
+    /// The part of the movies to use, in seconds since the last of them starts.
+    var clipStart = 0.0 { didSet { if clipStart != oldValue { showStills() } } }
+    var clipLength = 2.0
+    /// Why the movies that were dropped can't make a splat that moves.
+    private(set) var movieProblem: String?
+    private(set) var problemMovies: [URL] = []
+    /// Whether there is a moving splat to play, and whether it plays.
+    private(set) var hasClip = false
+    var isPlaying = true { didSet { viewport.play(isPlaying) } }
+    /// The same as `stepsPerPhoto` for the frames of a moving splat
+    var stepsPerFrame = MovieSettings.usualStepsPerFrame
+    private(set) var progress: SplatEngine.Progress?
     private(set) var splatCount = 0
     /// Known once the photos are placed.
     private(set) var found: Reconstruction?
@@ -121,6 +138,7 @@ enum PhotoStatus: Equatable {
     let viewport = Viewport()
     @ObservationIgnored private var engine: SplatEngine?
     @ObservationIgnored private var reading: Task<Void, Never>?
+    @ObservationIgnored private var stills: Task<Void, Never>?
     /// When the splat was started.
     private(set) var began = Date()
 
@@ -130,7 +148,7 @@ enum PhotoStatus: Equatable {
 
     /// What to call the pictures: "photos", or "frames" if all come from movies.
     func count(_ n: Int) -> String {
-        let noun = !photos.isEmpty && photos.allSatisfy { $0.time != nil } ? "frame" : "photo"
+        let noun = movies != nil ? "movie" : !photos.isEmpty && photos.allSatisfy { $0.time != nil } ? "frame" : "photo"
         return "\(n.formatted()) \(noun)\(n == 1 ? "" : "s")"
     }
 
@@ -141,14 +159,46 @@ enum PhotoStatus: Equatable {
         return settings
     }
 
-    var steps: Int { TrainingOptions.steps(photos: photos.count, perPhoto: stepsPerPhoto) }
+    var movieSettings: MovieSettings {
+        var settings = MovieSettings()
+        (settings.start, settings.length, settings.longestSide) = (clipStart, clipLength, size.longestSide)
+        (settings.training.steps, settings.training.degree, settings.training.density) = (steps, degree, density)
+        return settings
+    }
+
+    /// How many pictures training learns from: the photos, or the frames of all movies in the chosen part.
+    var pictureCount: Int {
+        guard let movies else { return photos.count }
+        var part = MovieSettings()
+        (part.start, part.length) = (clipStart, clipLength)
+        return MovieJob.frameCount(movies: movies, settings: part)
+    }
+
+    var steps: Int { TrainingOptions.steps(photos: pictureCount, perPhoto: movies == nil ? stepsPerPhoto : stepsPerFrame) }
     /// The steps per photo that make a difference: fewer or more would hit the limits. Nil if none do.
     var stepsRange: ClosedRange<Double>? {
-        let n = Double(max(photos.count, 1)), least = max(1000 / n, 1), most = min(10_000 / n, TrainingOptions.mostStepsPerPhoto)
+        let n = Double(max(pictureCount, 1)), least = max(1000 / n, 1), most = min(10_000 / n, movies == nil ? TrainingOptions.mostStepsPerPhoto : MovieSettings.mostStepsPerFrame)
         return photos.isEmpty || most < 1.05 * least ? nil : least...most
     }
 
-    var estimate: Double { SplatJob.estimate(photos: photos, settings: settings) }
+    var estimate: Double { movies.map { MovieJob.estimate(movies: $0, settings: movieSettings) } ?? SplatJob.estimate(photos: photos, settings: settings) }
+    /// Seconds that the moving splat lasts. The movies may end before the chosen length.
+    var playLength: Double { movies.map { min(clipLength, $0.length - clipStart) } ?? 0 }
+    static let clipLengths = 0.5...10.0
+
+    /// Bytes that the frames of a moving splat take, and whether this Mac has room for them.
+    var clipMemory: (bytes: Int, fits: Bool) {
+        guard let movies, let largest = photos.max(by: { $0.width * $0.height < $1.width * $1.height }) else { return (0, true) }
+        let bytes = MovieJob.memory(movies: movies, settings: movieSettings, still: largest)
+        return (bytes, Double(bytes) < 0.5 * Double(ProcessInfo.processInfo.physicalMemory))
+    }
+
+    /// The photo's name. Movies from cameras often have the same one, and then the folder tells which is which.
+    func name(of photo: PhotoInfo) -> String {
+        guard movies != nil else { return photo.name }
+        let isUnique = photos.count { $0.url.lastPathComponent == photo.url.lastPathComponent } == 1
+        return isUnique ? photo.url.lastPathComponent : photo.url.deletingLastPathComponent().lastPathComponent + "/" + photo.url.lastPathComponent
+    }
 
     var problems: [Int] { statuses.indices.filter { statuses[$0].needsAttention } }
     var leftOutCount: Int { found?.leftOut.count ?? 0 }
@@ -180,7 +230,7 @@ enum PhotoStatus: Equatable {
     private func forgetResult() {
         viewport.clear()
         viewport.showCameras(showsCameras)
-        (losses, finalLoss) = ([], nil)
+        (losses, finalLoss, hasClip, isPlaying) = ([], nil, false, true)
         (progress, found, statuses, hasCameras, selection, showsProblems, splatCount, photoMatch) = (nil, nil, [], false, nil, false, 0, nil)
     }
 
@@ -191,7 +241,7 @@ enum PhotoStatus: Equatable {
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = true
         panel.allowedContentTypes = [.image, .movie, .folder]
-        panel.message = "Choose photos, a folder of photos, or a movie."
+        panel.message = "Choose photos, a folder of photos, or a movie. Or at least 3 movies of the same moment, for a splat that moves."
         if panel.runModal() == .OK { add(panel.urls) }
     }
 
@@ -202,10 +252,55 @@ enum PhotoStatus: Equatable {
             if wouldLoseWork && !confirmLosingWork(action: "Start Over") { return }
             reset()
         }
+        (movieProblem, problemMovies) = (nil, [])
+        // A few movies and nothing else are cameras that filmed the same moment.
+        let files = PhotoInfo.files(in: urls), all = (movies?.movies ?? []) + files.movies
+        if files.photos.isEmpty, photos.isEmpty || movies != nil, all.count >= 3 { return lineUp(all) }
+        if movies != nil { return }
         read(urls, adding: photos)
     }
 
-    var hasMovies: Bool { photos.contains { $0.time != nil } }
+    /// Makes a still splat of the movies after all.
+    func useAsPhotos() {
+        let urls = movies?.movies ?? problemMovies
+        guard !isWorking, !isReading, !urls.isEmpty else { return }
+        reset()
+        read(urls, adding: [])
+    }
+
+    private func lineUp(_ urls: [URL]) {
+        var seen = Set<String>()
+        (isReading, readProgress) = (true, 0)
+        let urls = urls.filter { seen.insert($0.standardizedFileURL.path).inserted }
+        reading = Task {
+            let work = Task.detached { () -> (MovieSet, [PhotoInfo]) in
+                let set = try MovieSet(urls)
+                return (set, try set.stills(at: 0))
+            }
+            let result = await work.result
+            isReading = false
+            guard !Task.isCancelled else { return }
+            switch result {
+            case .success(let (set, stills)):
+                (movies, photos, selection) = (set, stills, nil)
+                (clipStart, clipLength) = (0, min(2, max(set.length, 0.1)))
+            case .failure(let error): (movies, photos, movieProblem, problemMovies) = (nil, [], error.localizedDescription, urls)
+            }
+        }
+    }
+
+    /// Shows each movie where the chosen part starts, once nobody has moved that for a moment.
+    private func showStills() {
+        stills?.cancel()
+        stills = Task {
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled, let movies, !isWorking else { return }
+            photos = movies.stills(at: clipStart, like: photos)
+        }
+    }
+
+    /// Whether some photos are frames that were picked from movies.
+    var hasMovies: Bool { movies == nil && photos.contains { $0.time != nil } }
 
     /// Picks the frames of all movies again.
     private func pickFrames() {
@@ -256,7 +351,8 @@ enum PhotoStatus: Equatable {
         engine?.stop()
         engine = nil
         forgetResult()
-        (phase, photos, unreadable, isSaved) = (.choosing, [], [], false)
+        stills?.cancel()
+        (phase, photos, unreadable, isSaved, movies, movieProblem, problemMovies) = (.choosing, [], [], false, nil, nil, [])
         lens = .automatic
     }
 
@@ -269,7 +365,7 @@ enum PhotoStatus: Equatable {
         (phase, isSaved, began) = (.working, false, Date())
         let engine = SplatEngine(viewport: viewport)
         self.engine = engine
-        engine.start(photos, settings) { [weak self] event in
+        engine.start(movies.map { .movies($0, movieSettings) } ?? .photos(photos, settings)) { [weak self] event in
             Task { @MainActor in
                 guard let self, self.engine === engine else { return }
                 switch event {
@@ -277,7 +373,10 @@ enum PhotoStatus: Equatable {
                 case .locating(let known):
                     self.statuses = self.photos.indices.map { known.contains($0) ? .used : .waiting }
                     self.hasCameras = true
-                case .placed(let found): self.placed(found)
+                case .placed(let found):
+                    self.placed(found)
+                    self.hasCameras = true
+                case .playing: self.hasClip = true
                 case .training(let count, let loss, let share):
                     self.splatCount = count
                     self.losses.append((share, loss))
@@ -315,9 +414,12 @@ enum PhotoStatus: Equatable {
     func export() {
         guard isFinished, !isExporting, let engine else { return }
         let panel = NSSavePanel()
-        panel.allowedContentTypes = [UTType(filenameExtension: "ply") ?? .data]
-        let first = photos.first, name = first?.time != nil ? first?.url.deletingPathExtension() : first?.url.deletingLastPathComponent()
-        panel.nameFieldStringValue = "\(name?.lastPathComponent ?? "Splat").ply"
+        let type = movies == nil ? "ply" : "trigsbin", first = photos.first
+        panel.allowedContentTypes = [UTType(filenameExtension: type) ?? .data]
+        var name = first?.time != nil && movies == nil ? first?.url.deletingPathExtension() : first?.url.deletingLastPathComponent()
+        // Each camera's movies may have a folder of their own.
+        if movies != nil, Set(photos.map { $0.url.deletingLastPathComponent() }).count > 1 { name?.deleteLastPathComponent() }
+        panel.nameFieldStringValue = "\(name?.lastPathComponent ?? "Splat").\(type)"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         isExporting = true
         engine.export(to: url) { [weak self] error in

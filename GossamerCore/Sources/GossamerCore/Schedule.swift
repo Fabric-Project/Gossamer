@@ -47,7 +47,8 @@ struct Schedule: Sendable {
         let t = Float(i) / Float(iterations)
         func decay(_ from: Float, _ to: Float) -> Float { from * pow(to / from, t) }
         return LearningRates(position: decay(1.6e-4, 5e-6) * radius, scale: decay(0.04, 0.01), rotation: decay(0.004, 0.002),
-                             opacity: 0.05, dc: 0.0025, rest: 6.5e-4)
+                             opacity: 0.05, dc: 0.0025, rest: 6.5e-4,
+                             velocity: decay(1.6e-3, 5e-5) * radius, time: decay(2e-3, 2e-4), duration: decay(0.02, 0.005))
     }
 
     /// For PPISP. The first photos are too rough to tell what a camera did, and near the end everything should settle.
@@ -55,6 +56,9 @@ struct Schedule: Sendable {
         let t = Double(i) / Double(iterations)
         return 0.01 * min(1, 0.01 + t * 60) * pow(0.01, t)
     }
+
+    /// Whether splats that no photo asks for fade by now, see `TrainingOptions.fade`.
+    func fades(_ i: Int) -> Bool { i * 1000 > 50 * iterations }
 
     func penalties(_ i: Int) -> Penalties {
         let step = usual(i - 1) + 1, afterStructure = step > 200 && step <= 700 ? (step - 1) % 200 + 1 : 0

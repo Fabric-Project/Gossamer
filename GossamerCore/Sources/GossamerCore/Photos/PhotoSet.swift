@@ -25,6 +25,12 @@ public final class PhotoSet {
         }
     }
 
+    /// Photos that are in no file.
+    init(_ infos: [PhotoInfo], decoded: [DecodedPhoto], processor: ImageProcessor) {
+        (self.infos, self.processor, room, sources) = (infos, processor, 0, Array(infos.indices))
+        kept = Dictionary(uniqueKeysWithValues: zip(infos.indices, decoded))
+    }
+
     /// The photo's size with its longest side at most `limit`. Never larger than the photo. All parts of one photo shrink alike.
     func size(_ i: Int, longestSide limit: Int?) -> (width: Int, height: Int) {
         let (w, h) = (infos[i].width, infos[i].height)

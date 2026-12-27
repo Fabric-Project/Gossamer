@@ -5,11 +5,12 @@ repository's root. Those with benchmark scenes expect them in `../Data`.
 
 ## Layout
 
-- `GossamerCore/`: Swift package with the trainer, VGGT-μ, camera refinement, `gossamer`, `gossamer-train`, `gossamer-bench`
-  and tests
+- `GossamerCore/`: Swift package with the trainer, VGGT-μ, camera refinement, `gossamer`, `gossamer-train`, `gossamer-bench` and
+  tests
 - `Gossamer/`, `Gossamer.xcodeproj`: Gossamer.app
-- `Model/`: VGGT-μ's weights, in Git LFS
-- `docs/`: this file, and [Research](RESEARCH.md): what we tried, and what to try next
+- `Model/`: the weights of VGGT-μ, in Git LFS. Those of Depth Anything 3 are in MPS-DepthAnything3
+- `docs/`: this file, and [Research](RESEARCH.md): what we tried, and what to try next. For splats that move: [design](4DGS-DESIGN.md) and
+  [research](4DGS.md)
 
 ## Build the app
 
@@ -127,6 +128,17 @@ Raw files of 360° cameras (`.insv`, `.360`) are not supported yet.
 
 **Known issue:** photos can settle into slightly bent camera paths that still fit well. Of eight versions of one test movie, one, at
 8 Mbit/s, still ends up with cameras 17% of the scene's radius off. That was measured before photo centers were solved for.
+
+## Splats that move
+
+`gossamer moving` runs what the app runs when 3 or more movies are dropped in:
+
+```bash
+cd GossamerCore && swift run -c release gossamer moving one.mp4 two.mp4 three.mp4 four.mp4 --model ../Model/vggt-mu-half.safetensors --start 15 --length 2 --output moving.trigsbin
+```
+
+`--hold-out 5,6` leaves the 5th and 6th movie out of training and compares them with renders. They still help to find the cameras. How it
+works is in the [design](4DGS-DESIGN.md), and what it reaches in the [research](4DGS.md#from-movies-alone).
 
 ## Settings
 

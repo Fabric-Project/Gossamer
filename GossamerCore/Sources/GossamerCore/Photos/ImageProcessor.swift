@@ -74,6 +74,7 @@ private struct ResampleUniforms {
     var isBicubic: UInt32, correctsLens: UInt32 = 0, tableSize: UInt32 = 0, keepsMask: UInt32 = 0
     var side = matrix_identity_float3x3
     var circle = SIMD4<Float>.zero
+    var rowLength: UInt32 = 0, isBlueFirst: UInt32 = 0 // A row is as long as `stored` if 0.
 }
 
 /// Everything that happens to a photo's pixels, in one pass on the GPU.
@@ -122,6 +123,7 @@ final class ImageProcessor {
                         (u.cropSize, u.circle) = ([Float(lens.width), Float(lens.height)], [lens.middle.x, lens.middle.y, min(lens.radius, 1e9), 0])
                     }
                 }
+                (u.rowLength, u.isBlueFirst) = (UInt32(photo.rowLength), photo.isBlueFirst ? 1 : 0)
                 let colors = try photo.space.flatMap { try table(for: $0) }
                 if colors != nil { u.tableSize = UInt32(ColorTable.size) }
                 results.append(try encode(commands, &u, photo.pixels, colors, width, height, kernel))

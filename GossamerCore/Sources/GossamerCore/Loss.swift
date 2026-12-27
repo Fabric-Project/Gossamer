@@ -12,7 +12,7 @@ final class Loss {
     }
 
     private let gpu: GPU
-    private let windows, gradient: MTLComputePipelineState
+    private let windows, gradient, depth: MTLComputePipelineState
     /// Parts of the sum of all losses
     private let totals: MTLBuffer
     private static let totalCount = 4096
@@ -24,6 +24,20 @@ final class Loss {
         memset(totals.contents(), 0, totals.length)
         windows = try gpu.pipeline("lossWindows", in: "Loss")
         gradient = try gpu.pipeline("lossGradient", in: "Loss")
+        depth = try gpu.pipeline("depthLossGradient", in: "Loss")
+    }
+
+    /// For a picture made with `RenderSettings.nearness`. `target` holds two halves per pixel: the right nearness, and 0 if that is unknown, 1 for the room or 2 for people.
+    func encodeDepthGradient(image: MTLBuffer, target: MTLBuffer, pixels: Int, weight: Float) throws -> MTLBuffer {
+        var uniforms = SIMD2(weight / Float(pixels), 0.01), output = try gpu.buffer("lossGradient", length: pixels * 16)
+        try gpu.run("loss") {
+            try $0.compute { encoder in
+                encoder.setBytes(&uniforms, length: 8, index: 0)
+                encoder.set(depth, [1: image, 2: target, 3: output])
+                encoder.dispatch(threads: pixels)
+            }
+        }
+        return output
     }
 
     /// The sum of the losses of all images since this was last asked. The GPU must be idle.

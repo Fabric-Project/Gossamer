@@ -1,7 +1,8 @@
 # Research docket
 
 Papers and code to look at later, and what came of those we tried. Numbers are the authors' own, on NVIDIA GPUs, unless it says that
-we measured them. How Gossamer works today is in [Development](DEVELOPMENT.md). Last checked on 2026-12-25, after 0.1.
+we measured them. How Gossamer works today is in [Development](DEVELOPMENT.md). Splats that move have
+[their own page](4DGS.md). Last checked on 2026-12-25, after 0.1.
 
 ## Goal
 
@@ -23,6 +24,7 @@ we measured them. How Gossamer works today is in [Development](DEVELOPMENT.md). 
 | [MVDG](https://arxiv.org/abs/2610.01098) | Tells look-alike sides of a thing apart from VGGT's features, for all photos at once. | Truck's two sides looked alike to us too. | Needs features of VGGT-1B, which we no longer have. Our own checks now place all of Truck. | Abstract read |
 | [ZIPP](https://github.com/xth430/zipp) ([paper](https://arxiv.org/abs/2612.33552), code MIT, weights CC BY-NC 4.0) | Refines a network's cameras to pixel precision. A small CNN runs once per photo, sampled points are aligned around where they should appear, then bundle adjustment. | Replace finding and matching details. ETH3D, pose AUC at 1°: 23.3 to 87.1 from VGGT-Ω. | Starts from a camera and depth for every photo, or from a COLMAP model with points. VGGT-μ gives only cameras. Noncommercial weights, though training takes the authors 74 minutes on one GPU. | README and file formats read |
 | [DMap](https://github.com/cvg/dmap) ([paper](https://arxiv.org/abs/2612.35478), code Apache-2.0, weights noncommercial) | Matches every pixel to 8 to 16 other photos, then solves for cameras and depth together. | Better cameras where there is little texture, and dense points to start training from. | Its matchers are trained on VGGT-Ω, Pi4 or LoopMap, not VGGT-μ. Several networks to port. | README and paper summary read |
+| [Depth Anything 3](https://github.com/ByteDance-Seed/Depth-Anything-3), [MDA](https://github.com/biansy000/MDA) | Cameras and depth from any number of pictures. MDA adds clean edges. | Depth for [splats that move](4DGS.md#better-depth), where they come first. Also the depth that ZIPP needs. | See there. | READMEs read |
 | [VGGT-Ω](https://github.com/facebookresearch/vggt-omega) (noncommercial research license) | Successor of VGGT-1B, with depth. | What ZIPP and DMap start from. | VGGT-μ's authors report better cameras than its, for far less work. Its license rules out commercial use, and its weights need an access request. | License read |
 
 ### VGGT-μ

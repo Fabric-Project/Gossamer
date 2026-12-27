@@ -10,6 +10,8 @@ struct ViewUniforms {
     var minAlpha, stopTransmittance, coverage: Float
     var splatCount, pairCount, degree: UInt32
     var sliceLength: UInt32
+    var time: Float
+    var nearness: Float
 
     init(_ camera: Camera, settings: RenderSettings, splatCount: Int, degree: Int) {
         (row0, row1, row2) = (SIMD4(camera.rotation.0, camera.translation.x), SIMD4(camera.rotation.1, camera.translation.y),
@@ -20,6 +22,7 @@ struct ViewUniforms {
         (background, eye) = (SIMD4(settings.background, 0), SIMD4(camera.position, 0))
         (minAlpha, stopTransmittance, coverage) = (settings.minAlpha, settings.stopTransmittance, settings.coverage)
         sliceLength = UInt32(settings.sliceLength)
+        (time, nearness) = (camera.time, settings.nearness)
         (self.splatCount, pairCount, self.degree) = (UInt32(splatCount), 0, UInt32(degree))
     }
 
@@ -86,18 +89,18 @@ public final class Rasterizer {
 
     /// Row-major pixels: RGB, and the transmittance left over for the background in w.
     /// `rest` holds 15 RGB harmonics coefficients per splat, or nil for colors that do not depend on direction.
-    public func render(_ splats: [Splat], rest: [Float]? = nil, camera: Camera, settings: RenderSettings) throws -> [SIMD4<Float>] {
-        let model = try SplatModel(device: gpu.device, geometry: splats.flatMap(\.floats), rest: rest)
+    public func render(_ splats: [Splat], rest: [Float]? = nil, motion: [Motion]? = nil, camera: Camera, settings: RenderSettings) throws -> [SIMD4<Float>] {
+        let model = try SplatModel(device: gpu.device, geometry: splats.flatMap(\.floats), rest: rest, motion: motion)
         gpu.resetTimings()
         let (_, image) = try render(model, camera: camera, degree: rest == nil ? 0 : 3, settings: settings)
         return image.array(of: SIMD4<Float>.self, count: camera.width * camera.height)
     }
 
-    /// Gradient of a loss for every splat parameter: 14 floats like `Splat.floats`, then 45 harmonics coefficients.
+    /// Gradient of a loss for every splat parameter: 14 floats like `Splat.floats`, 45 harmonics coefficients, then 5 of `Motion`.
     /// `imageGradient` turns the rendered image into dL/dRGB per pixel.
-    public func gradients(_ splats: [Splat], rest: [Float]? = nil, camera: Camera, settings: RenderSettings,
+    public func gradients(_ splats: [Splat], rest: [Float]? = nil, motion: [Motion]? = nil, camera: Camera, settings: RenderSettings,
                           imageGradient: ([SIMD4<Float>]) -> [SIMD4<Float>]) throws -> [Float] {
-        let model = try SplatModel(device: gpu.device, geometry: splats.flatMap(\.floats), rest: rest)
+        let model = try SplatModel(device: gpu.device, geometry: splats.flatMap(\.floats), rest: rest, motion: motion)
         gpu.resetTimings()
         let (pass, image) = try render(model, camera: camera, degree: rest == nil ? 0 : 3, settings: settings)
         let pixels = camera.width * camera.height
@@ -105,12 +108,12 @@ public final class Rasterizer {
         precondition(pixelGradient.count == pixels, "imageGradient must return one value per pixel")
         let sums = try encodeBackward(pass, image: image, imageGradient: gpu.upload(pixelGradient, as: "imageGradient"),
                                       slots: 1, statistics: false)
-        let floats = splats.count * (Splat.floatCount + SplatModel.restCount)
+        let floats = splats.count * (Splat.floatCount + SplatModel.restCount + Motion.floatCount)
         let output = try gpu.buffer("gradients", length: floats * 4)
         var uniforms = pass.uniforms
         try gpu.run("write gradients") {
             try $0.compute { encoder in
-                encoder.set(writeGradients, [1: model.geometry, 2: model.rest, 3: try projected(pass), 4: sums, 5: output])
+                encoder.set(writeGradients, [1: model.geometry, 2: model.rest, 3: try projected(pass), 4: sums, 5: output, 6: model.motion])
                 encoder.setBytes(&uniforms, length: MemoryLayout<ViewUniforms>.stride, index: 0)
                 encoder.dispatch(threads: splats.count)
             }
@@ -154,7 +157,7 @@ public final class Rasterizer {
         try gpu.run("project") {
             try $0.clear(visible, length: 4)
             try $0.compute { encoder in
-                encoder.set(project, [1: model.geometry, 2: projected, 3: tileCounts, 4: depths, 5: order, 6: model.rest, 7: visible],
+                encoder.set(project, [1: model.geometry, 2: projected, 3: tileCounts, 4: depths, 5: order, 6: model.rest, 7: visible, 8: model.motion],
                             offsets: [2: pass.projectedOffset()])
                 bind(encoder)
                 encoder.dispatch(threads: n)

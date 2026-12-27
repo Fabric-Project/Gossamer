@@ -15,7 +15,7 @@ public struct Reconstruction: Sendable {
         public var fisheye: Fisheye?
         /// What to multiply the photo's light by to match the exposure and white balance of the others.
         public var gain = SIMD3<Float>.one
-        /// How many points hold the photo in place.
+        /// How many points hold the photo in place. For movies, how many matches with the others.
         public var support = 0
     }
 
@@ -25,6 +25,8 @@ public struct Reconstruction: Sendable {
     public var leftOut: [LeftOut]
     /// Median distance in pixels between a detail and where its point projects, in photos of at most 1600 pixels.
     public var medianError: Float
+    /// With less support than this, a camera is in doubt.
+    var leastSupport = 30
 
     /// How much the photos' brightness was evened out at most, as a share. 0 if they agreed already.
     public var largestColorChange: Float { shots.map { simd_reduce_max(simd_max($0.gain, 1 / $0.gain)) - 1 }.max() ?? 0 }
@@ -38,7 +40,7 @@ public struct Reconstruction: Sendable {
 
     public func doubt(_ shot: Shot) -> Doubt? {
         let usual = shots.map(\.support).sorted()[shots.count / 2]
-        if shot.support < max(usual / 5, 30) { return .fewPoints }
+        if shot.support < max(usual / 5, leastSupport) { return .fewPoints }
         return simd_reduce_max(simd_max(shot.gain, 1 / shot.gain)) > 2 ? .exposure : nil
     }
 
@@ -102,49 +104,18 @@ public final class CameraFinder {
     /// that improves.
     public func find(_ photos: PhotoSet, guessing: @escaping (Double) throws -> Void = { _ in }, placing: @escaping (Double) throws -> Void = { _ in },
                      watch: ((PreviewScene) -> Void)? = nil) throws -> Reconstruction {
-        let infos = photos.infos, n = infos.count, all = Array(infos.indices)
-        guard n >= 3 else { throw GossamerError.scene("Gossamer needs at least 3 photos") }
+        let infos = photos.infos, all = Array(infos.indices)
+        guard infos.count >= 3 else { throw GossamerError.scene("Gossamer needs at least 3 photos") }
         (timings, log) = ([], [])
-        var clock = Date()
-        func lap(_ part: String) { timings.append((part, Date().timeIntervalSince(clock))); clock = Date() }
-
-        // The network sees all photos in the most common shape. Others lose their outer parts.
-        let able = all.filter { infos[$0].cut.map { $0.side == .front } ?? true }
-        let shapes = Dictionary(grouping: able.map { infos[$0] }) { SIMD2($0.width, $0.height) }
-        let common = shapes.max { ($0.value.count, $0.key.x) < ($1.value.count, $1.key.x) }!.key
-        var running = Optional(try network ?? load())
-        network = nil
-        let input = running!.inputSize(width: common.x, height: common.y), limits = VGGTMu.shapes
-        let shape = min(max(Double(common.y) / Double(common.x), limits.lowerBound), limits.upperBound)
-        let crops = infos.map { VGGTMu.crop(width: $0.width, height: $0.height, to: input, shape: shape) }
-        var images: [PixelImage] = []
-        try photos.process(all, { (.crop(origin: crops[$0].origin, size: crops[$0].size), input.width, input.height) }) { batch in
-            try guessing(0.1 * Double(images.count) / Double(n))
-            images += batch.map(\.image)
-        }
-        lap("read photos")
+        let (chosen, embeddings) = try guess(photos, guessing)
+        let sizes = all.map { photos.size($0, longestSide: settings.matchingSize) } // At which details are matched
+        func scale(_ i: Int) -> Float { min(1, Float(settings.matchingSize) / Float(infos[i].cut?.largest ?? 1)) } // Of parts
         // Of a panorama or fisheye photo, the network places the front. The other sides follow from it.
         var rigs: [String: Int] = [:]
         let rigOf = infos.map { info -> Int? in
             guard info.cut != nil else { return nil }
             rigs[info.source] = rigs[info.source] ?? rigs.count
             return rigs[info.source]
-        }
-        let core = min(settings.core ?? VGGTMu.typicalCount, able.count), chosen = (0..<core).map { able[$0 * able.count / core] }
-        let (predictions, embeddings) = try running!.predict(images, chosen: chosen) { try guessing(0.1 + 0.9 * $0) }
-        timings += running!.timings
-        running = nil
-        images = []
-        clock = Date()
-
-        // From the network's image to the whole photo, then to the size where details are matched.
-        let sizes = all.map { photos.size($0, longestSide: settings.matchingSize) }
-        func scale(_ i: Int) -> Float { min(1, Float(settings.matchingSize) / Float(infos[i].cut?.largest ?? 1)) } // Of parts
-        guesses = zip(chosen, predictions).map { i, p in
-            let info = infos[i]
-            return (i, Camera(rotation: p.camera.rotation, translation: p.camera.translation,
-                              focal: p.camera.focal * crops[i].size / SIMD2(Float(input.width), Float(input.height)),
-                              center: [Float(info.width) / 2, Float(info.height) / 2], width: info.width, height: info.height))
         }
         let (lenses, focals) = Self.lenses(infos, guesses)
         var shots = all.map { i -> CameraRefiner.Shot in
@@ -181,6 +152,135 @@ public final class CameraFinder {
         }
         let points = found.points.map { point in var p = point; p.position = level.applied(to: p.position); return p }
         return Reconstruction(shots: result, points: points, leftOut: found.leftOut, medianError: found.medianError)
+    }
+
+    private func add(_ part: String, _ seconds: Double) {
+        if let i = timings.firstIndex(where: { $0.part == part }) { timings[i].seconds += seconds } else { timings.append((part, seconds)) }
+    }
+
+    /// Asks the network for the cameras of some photos, which go to `guesses`, and for what each photo looks like.
+    private func guess(_ photos: PhotoSet, _ guessing: @escaping (Double) throws -> Void) throws -> (chosen: [Int], embeddings: [[Float]]) {
+        let infos = photos.infos, n = infos.count, all = Array(infos.indices)
+        // Of a panorama or fisheye photo, only the front
+        let able = all.filter { infos[$0].cut.map { $0.side == .front } ?? true }
+        var clock = Date()
+        func lap(_ part: String) { add(part, Date().timeIntervalSince(clock)); clock = Date() }
+
+        // The network sees all photos in the most common shape. Others lose their outer parts.
+        let shapes = Dictionary(grouping: able.map { infos[$0] }) { SIMD2($0.width, $0.height) }
+        let common = shapes.max { ($0.value.count, $0.key.x) < ($1.value.count, $1.key.x) }!.key
+        var running = Optional(try network ?? load())
+        network = nil
+        let input = running!.inputSize(width: common.x, height: common.y), limits = VGGTMu.shapes
+        let shape = min(max(Double(common.y) / Double(common.x), limits.lowerBound), limits.upperBound)
+        let crops = infos.map { VGGTMu.crop(width: $0.width, height: $0.height, to: input, shape: shape) }
+        var images: [PixelImage] = []
+        try photos.process(all, { (.crop(origin: crops[$0].origin, size: crops[$0].size), input.width, input.height) }) { batch in
+            try guessing(0.1 * Double(images.count) / Double(n))
+            images += batch.map(\.image)
+        }
+        lap("read photos")
+        let core = min(settings.core ?? VGGTMu.typicalCount, able.count), chosen = (0..<core).map { able[$0 * able.count / core] }
+        try Interruption.check()
+        let (predictions, embeddings) = try running!.predict(images, chosen: chosen) { try guessing(0.1 + 0.9 * $0) }
+        for part in running!.timings { add(part.part, part.seconds) }
+        running = nil
+        images = []
+
+        // From the network's image to the whole photo
+        guesses = zip(chosen, predictions).map { i, p in
+            let info = infos[i]
+            return (i, Camera(rotation: p.camera.rotation, translation: p.camera.translation,
+                              focal: p.camera.focal * crops[i].size / SIMD2(Float(input.width), Float(input.height)),
+                              center: [Float(info.width) / 2, Float(info.height) / 2], width: info.width, height: info.height))
+        }
+        return (chosen, embeddings)
+    }
+
+    /// How often whoever moves is matched between movies
+    private static let moments = 16
+
+    /// In 9 sets of 4 cameras of one dance, all that were more than 4 px off had less than 1300 matches, and all others more than 1500.
+    private static let enoughMatches = 1400
+
+    /// Finds the cameras of movies of the same moment. They must stand still, and may be few and far apart. What they see without whoever
+    /// moves holds them together. In the result, photos are movies.
+    public func find(_ movies: MovieSet) throws -> Reconstruction {
+        try find(movies, rooms: movies.emptyRooms(people: People(gpu: refiner.gpu), MovingGPU(gpu: refiner.gpu)))
+    }
+
+    /// `progress` runs from 0 to 1.
+    func find(_ movies: MovieSet, rooms: [MovieSet.Room], _ progress: (Double) throws -> Void = { _ in }) throws -> Reconstruction {
+        guard movies.movies.count >= 3 else { throw GossamerError.scene("Gossamer needs at least 3 movies") }
+        (timings, log) = ([], [])
+        var clock = Date()
+        func lap(_ part: String) { add(part, Date().timeIntervalSince(clock)); clock = Date() }
+        let gpu = refiner.gpu, infos = rooms.map(\.info), all = Array(infos.indices)
+        let photos = PhotoSet(infos, decoded: rooms.map(\.photo), processor: try ImageProcessor(gpu: gpu))
+        let seen = try movies.moments(Self.moments, like: infos, device: gpu.device)
+        lap("moments")
+        try progress(0.15)
+        // The network's guesses differ from moment to moment, and now and then one is far off.
+        _ = try guess(photos) { _ in }
+        var candidates: [[Camera]] = [guesses.map(\.camera)]
+        for moment in stride(from: 0, to: seen.count, by: 2).map({ seen[$0] }) {
+            _ = try guess(PhotoSet(infos, decoded: moment, processor: photos.processor)) { _ in }
+            candidates.append(guesses.map(\.camera))
+        }
+        clock = Date()
+
+        let size = settings.matchingSize, finder = try FeatureFinder(gpu: gpu)
+        let contrast: Float = 0.0015 // An empty room has little noise, being the middle of many frames
+        var empty: [PixelImage] = []
+        try photos.resized(all, longestSide: size) { empty += $0.map(\.image) }
+        var features = [try finder.find(empty, limit: 16384, contrast: contrast, slanted: true)]
+        // Whoever moves is where a moment differs from the empty room.
+        for moment in seen {
+            var images: [PixelImage] = []
+            try PhotoSet(infos, decoded: moment, processor: photos.processor).resized(all, longestSide: size) { images += $0.map(\.image) }
+            features.append(try finder.find(images, limit: 16384, contrast: contrast, slanted: true) { images[$0].differs(from: empty[$0], at: $1) })
+        }
+        gpu.forget()
+        lap("features")
+        try progress(0.4)
+        let sizes = all.map { photos.size($0, longestSide: size) }
+        let starts = candidates.map { cameras in zip(cameras, sizes).map { $0.resized(width: $1.width, height: $1.height) } }
+        var solver = try FixedCameraRefiner(starts, features: features, gpu: gpu)
+        defer {
+            let still = features[0].map { "\($0.count)" }, moving = all.map { i in "\(features.dropFirst().map { $0[i].count }.reduce(0, +))" }
+            log = ["features: " + still.joined(separator: " ") + ", moving: " + moving.joined(separator: " ")] + solver.log
+        }
+        let found = try solver.refine { try progress(0.4 + 0.6 * $0) }
+        lap("cameras")
+
+        // Points without distortion, from what two or more cameras see
+        let room = features[0]
+        let ideal = all.map { i in
+            let c = found.cameras[i], bend = found.distortions[i]
+            return room[i].positions.map { bend.undo(($0 - c.center) / c.focal) * c.focal + c.center }
+        }
+        let still = found.matches.map { $0.filter { $0.moment == 0 }.map { FeatureMatcher.Match(a: $0.a, b: $0.b, angle: 0) } }
+        let tracks = try CameraRefiner.triangulate(CameraRefiner.tracks(room, ideal, found.pairs, still), found.cameras, limit: 2).compactMap { $0 }
+        guard tracks.count >= 20 else { throw GossamerError.scene("Gossamer couldn't work out where these cameras stood") }
+        let support = all.map { i in zip(found.pairs, found.matches).reduce(0) { $0 + ($1.0.0 == i || $1.0.1 == i ? $1.1.count : 0) } }
+        var errors: [Float] = [], depths: [Float] = []
+        var points = tracks.map { track, position in
+            var color = SIMD3<Float>.zero
+            for o in track.observations {
+                let c = found.cameras[o.photo]
+                errors.append(CameraRefiner.error(c, position, o.position))
+                depths.append(simd_dot(c.rotation.2, position) + c.translation.z)
+                color += SIMD3<Float>(o.color)
+            }
+            return ColmapScene.Point(position: position, color: SIMD3<UInt8>(color / Float(track.observations.count)))
+        }
+        let gains = ColorMatch.gains(all.count, tracks.map(\.0))
+        let scale = 5 / PoseComparison.median(depths), level = Self.leveling(found.cameras, points.map(\.position))
+        let place = Similarity(scale: scale, rotation: level.rotation, translation: level.translation * scale)
+        for i in points.indices { points[i].position = place.applied(to: points[i].position) }
+        return Reconstruction(shots: all.map { i in
+            .init(photo: i, camera: place.applied(to: found.cameras[i]).resized(width: infos[i].width, height: infos[i].height), distortion: found.distortions[i], gain: gains[i], support: support[i])
+        }, points: points, leftOut: [], medianError: PoseComparison.median(errors), leastSupport: Self.enoughMatches)
     }
 
     /// Upright, and about where and as large as the result will be, so that the view stays steady while it is worked on.

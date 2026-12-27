@@ -99,7 +99,7 @@ struct DecodedPhoto: @unchecked Sendable { // Never written after decoding.
             throw GossamerError.gpu("not enough memory for the photos")
         }
         // Drawing in the image's own color space copies the stored values. Others, such as gray or HDR, are converted here.
-        let own = image.colorSpace.flatMap { $0.model == .rgb && !CGColorSpaceUsesITUR_2100TF($0) ? $0 : nil }
+        let own = image.colorSpace.flatMap { Self.fitsBytes($0) ? $0 : nil }
         guard let context = CGContext(data: buffer.contents(), width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
                                       space: own ?? CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
         else { throw GossamerError.scene("\(info.name) can't be read") }
@@ -107,6 +107,11 @@ struct DecodedPhoto: @unchecked Sendable { // Never written after decoding.
         context.interpolationQuality = .none
         context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
         (pixels, space) = (buffer, own)
+    }
+
+    /// Whether 8 bits per color can hold this space. Not extended ones, as in EXR files, and of linear light, the dark parts would be lost.
+    private static func fitsBytes(_ space: CGColorSpace) -> Bool {
+        space.model == .rgb && !CGColorSpaceUsesITUR_2100TF(space) && !CGColorSpaceUsesExtendedRange(space) && CGColorSpaceCreateLinearized(space) != space
     }
 }
 

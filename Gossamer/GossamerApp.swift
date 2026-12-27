@@ -1,9 +1,11 @@
+import Sparkle
 import SwiftUI
 
 @main
 struct GossamerApp: App {
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
     @State private var session = Session()
+    private let updates = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
 
     var body: some Scene {
         Window("Gossamer", id: "main") {
@@ -12,6 +14,7 @@ struct GossamerApp: App {
         }
         .defaultSize(width: 1240, height: 860)
         .commands {
+            CommandGroup(after: .appInfo) { CheckForUpdates(updates.updater) }
             CommandGroup(replacing: .newItem) {
                 Button("Open Photos or Movie…") { session.choosePhotos() }.keyboardShortcut("o").disabled(session.isWorking)
                 Button("Export Splat…") { session.export() }.keyboardShortcut("e").disabled(!session.isFinished)

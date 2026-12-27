@@ -17,6 +17,19 @@ repository's root. Those with benchmark scenes expect them in `../Data`.
 xcodebuild -project Gossamer.xcodeproj -scheme Gossamer -configuration Release -derivedDataPath build build
 ```
 
+## Release an update
+
+Gossamer looks for updates with [Sparkle](https://sparkle-project.org), signed with the same key as Fabric's.
+
+1. Raise `CURRENT_PROJECT_VERSION`, which Sparkle compares, and `MARKETING_VERSION`, which people see.
+2. Archive, sign with Developer ID, notarize and staple the app, and zip it.
+3. Put the zip in `gossamer/sparkle` of
+   [fabric-project.github.io](https://github.com/Fabric-Project/fabric-project.github.io), and run Sparkle's
+   `generate_appcast` on that folder. It signs the zip and writes `appcast.xml`.
+4. Push the website.
+
+Version 0.1 has no Sparkle, so its users have to download the next version by hand.
+
 ## Benchmarks
 
 One run each, on an M1 Max. Every 8th photo is held out of training and compared with a render from the same camera. LPIPS is not

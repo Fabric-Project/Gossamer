@@ -4,7 +4,7 @@ import Metal
 
 private let movingUsage = """
 usage: gossamer moving <movies> --model model [--start 0] [--length 2] [--rate 30] [--size 1920|full] [--output splats.trigsbin]
-            [--stretch 3] [--fade 0.997] [--depth 0.5] [--seed 0] [--colors off] [--cameras cameras.json] [--hold-out n,...] [--score clip folder] [--train off]
+            [--steps 3000] [--density 0.5] [--degree 0-3] [--fade 0.997] [--depth 0.5] [--seed 0] [--colors off] [--cameras cameras.json] [--hold-out n,...] [--score clip folder] [--train off]
 Makes a moving splat of at least 3 movies of the same moment, whose cameras stand still. --start and --length are in seconds, from when
 the last movie starts. --cameras saves the cameras. --hold-out leaves the nth movies out of training and compares them with renders;
 they still help to find the cameras. --score compares renders with cameras that were held out.
@@ -71,7 +71,7 @@ func makeMovingSplat(_ arguments: [String]) throws {
     while let argument = arguments.first {
         arguments.removeFirst()
         if argument.hasPrefix("--") {
-            guard ["--model", "--depth", "--start", "--length", "--rate", "--size", "--output", "--stretch", "--fade", "--seed", "--colors", "--cameras", "--hold-out", "--score", "--train"].contains(argument),
+            guard ["--model", "--depth", "--start", "--length", "--rate", "--size", "--output", "--steps", "--density", "--degree", "--fade", "--seed", "--colors", "--cameras", "--hold-out", "--score", "--train"].contains(argument),
                   let value = arguments.first else { fail(movingUsage) }
             arguments.removeFirst()
             values[argument] = value
@@ -83,11 +83,13 @@ func makeMovingSplat(_ arguments: [String]) throws {
     if let length = values["--length"].flatMap(Double.init) { settings.length = length }
     if let rate = values["--rate"].flatMap(Double.init) { settings.frameRate = rate }
     if let size = values["--size"] { settings.longestSide = size == "full" ? nil : Int(size) }
-    if let stretch = values["--stretch"].flatMap(Int.init) { settings.training.stretch = stretch }
+    if let steps = values["--steps"].flatMap(Int.init) { settings.training.steps = steps }
+    if let density = values["--density"].flatMap(Double.init) { settings.training.density = density }
+    if let degree = values["--degree"].flatMap(Int.init) { settings.training.degree = degree }
     if let fade = values["--fade"].flatMap(Float.init) { settings.training.fade = fade }
     if let depth = values["--depth"].flatMap(Float.init) { settings.training.depth = depth }
     if let seed = values["--seed"].flatMap(UInt64.init) { settings.training.seed = seed }
-    if values["--colors"] == "off" { settings.matchesColors = false }
+    if values["--colors"] == "off" { settings.training.learnsCameras = false }
 
     let device = MTLCreateSystemDefaultDevice()!, start = Date(), movies = try MovieSet(inputs)
     print(String(format: "\(movies.movies.count) movies share %.1f s, lined up by \(movies.clock) in %.1f s: ", movies.length, Date().timeIntervalSince(start))

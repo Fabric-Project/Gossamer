@@ -35,9 +35,9 @@ With Pose Match Count at Fast. Rotation errors are against COLMAP's cameras:
 
 | Scene | Photos placed | Largest rotation error | Cameras | Training | PSNR | SSIM |
 |---|---|---|---|---|---|---|
-| Truck | 251 of 251 | 0.57° | 37 s | 19 s | 25.80 | 0.902 |
-| Stump | 125 of 125 | 0.37° | 20 s | 34 s | 27.81 | 0.822 |
-| Bonsai | 292 of 292 | 0.58° | 81 s | 28 s | 31.76 | 0.952 |
+| Truck | 251 of 251 | 0.57° | 34 s | 20 s | 27.18 | 0.906 |
+| Stump | 125 of 125 | 0.37° | 20 s | 35 s | 28.10 | 0.824 |
+| Bonsai | 292 of 292 | 0.58° | 89 s | 31 s | 32.89 | 0.953 |
 
 Training used up to 6.2 GB of GPU memory (Stump).
 
@@ -103,6 +103,29 @@ details seen in only two of them hold the scene together, so the solver uses tho
 Of a movie, Gossamer takes frames evenly spaced along the camera's way rather than in time, so pauses add nothing. In a folder with
 photos, movies are ignored, because every Live Photo comes with one.
 
+**360° pictures** (equirectangular, twice as wide as high) are recognized by their label, or else by how their edges fit together. Each becomes the six sides of a cube, which
+count as six photos. Their lens is known exactly, and the solver moves them as one, so sides without any detail, such as the sky, are placed too.
+VGGT-μ only places the fronts. Of a movie, only frames that can be read by themselves are looked at, about one per second, and at most about 100 are used.
+From a 4 minute 8K drone movie, 92 frames (552 sides) were all placed, with a median error of 0.5 px, and took 2:40 minutes to a splat on an M1 Max.
+Held-out sides that face the horizon reach 24.4 dB. Things close to the camera's way are blurry where it moved fast.
+
+**Fisheye photos** become up to five flat pictures, like the sides of a cube, that leave out what the lens didn't see. The solver sees the whole photo
+instead, where a detail's distance from the center tells its angle (COLMAP's `RADIAL_FISHEYE` model). It finds focal length, center and bend. Training
+then cuts the pictures again with the solved lens, and ignores pixels without a picture. Vignetting is learned on the whole photo.
+Circles on black, and lenses with "fisheye" in their name, are recognized. Others, such as those of action cameras, need **Lens: Fisheye** (`--lens fisheye`).
+Tested with 60 photos cut from the drone movie as if by a known lens: a 190° circle, and one of 2560 x 1440 pixels that sees 150° across its diagonal.
+
+| Lens | Focal length, solved | k1, solved | Views placed | Held-out views |
+| --- | --- | --- | --- | --- |
+| Circle | 860, 859.8 | -0.040, -0.040 | 300 of 300 | 25.9 dB |
+| Full frame | 1204, 1204.6 | -0.040, -0.040 | 180 of 180 | 23.9 dB |
+
+As a normal lens, held-out photos of the second reach 17.5 dB. No photos of a real fisheye lens were tried yet.
+
+**What files say** (`Projection.swift`): Google's Spherical Video tags, versions 1 and 2, which macOS ignores; its Photo Sphere tags in photos; and Apple's projection
+and stereo tags. Cube maps, half panoramas (VR180) and pictures for two eyes are turned down. Of movies, camera, lens and focal length are read too.
+Raw files of 360° cameras (`.insv`, `.360`) are not supported yet.
+
 **Known issue:** photos can settle into slightly bent camera paths that still fit well. Of eight versions of one test movie, one, at
 8 Mbit/s, still ends up with cameras 17% of the scene's radius off. That was measured before photo centers were solved for.
 
@@ -120,13 +143,47 @@ works is in the [design](4DGS-DESIGN.md), and what it reaches in the [research](
 ## Settings
 
 - **Image Size:** train on photos of up to 1000 pixels (Fast), 1600 (Balanced) or their full size.
+- **Lens:** what took the photos, if Gossamer doesn't see it itself.
 - **Pose Match Count:** compare up to 8,192 (Fast), 12,288 (Balanced) or 16,384 (High) details per photo to find the cameras. Fast
   placed as many photos as Balanced, or more, on all scenes tried.
 - **Pose Retry:** how often to try again with photos that could not be tied to the rest. It takes no time if there are none.
-- **Match Color:** even out exposure and white balance, judging by the details that photos share.
 
 **Photo match** in the result is how close the splat comes to the photos it learned from, in dB. That is higher than for held-out
 photos, and only compares splats of the same photos.
+
+## What cameras do to light
+
+Exposure and white balance change between photos, lenses darken the corners, and cameras apply a tone curve. Left alone, the splats try to
+explain all that. [PPISP](https://arxiv.org/abs/2601.18336) learns it together with them instead, from the same photos:
+
+- **Per photo:** exposure and color.
+- **Per lens:** vignetting and tone curve.
+- **Controller:** a small network per lens that predicts exposure and color for views without a photo. Only used to compare with
+  held-out photos.
+
+The splat then shows the scene evenly lit, without dark corners. The .ply can't hold a tone curve, so that goes into the splats' colors.
+
+Different from the authors' version: training is 30 times shorter, so the learning rate is 5 times higher. The controller sees 90 x 90
+pixels, and learns after the splats rather than during the last fifth of training. Where values are cut off, gradients still pass if they lead back.
+
+Training sees each photo only a few times, too few to find a large difference in exposure. So exposure and white balance start from what the
+details that photos share say about them, measured while finding the cameras.
+
+PSNR of held-out photos in dB, one run each. In the last two columns, each render's colors are fitted to the photo first, which leaves
+vignetting and detail:
+
+| Scene | Off | PPISP | Off, fitted | PPISP, fitted |
+|---|---|---|---|---|
+| Truck | 25.78 | **27.15** | 26.00 | **27.23** |
+| Bonsai | 31.87 | **32.89** | 32.56 | **33.34** |
+| iPhone movie | 22.70 | 22.85 | 22.95 | 23.08 |
+| Truck, training photos made up to 1 stop brighter or darker | 23.61 | 23.37 | 24.47 | **26.87** |
+
+The iPhone already corrects its lens, so little is left to learn. In the last row, the controller can't predict random exposures.
+Evening out the photos before training instead, as Gossamer did before, came out no better than Off, fitted: 26.00 on Truck, 32.56 on Bonsai and
+23.02 on the movie.
+
+It adds 0.3 s to Truck's 19.4 s of training, and 1.4 s to Bonsai's 28.4 s. The controller takes another 11 s, which the app doesn't need.
 
 ## The model
 
@@ -169,7 +226,7 @@ The camera tests take far more than 10 minutes in this unoptimized build, and ab
 cd GossamerCore && swift test -c release -Xswiftc -enable-testing --filter "Refine|Placement|Photo|Movie|SplatJob|VGGT|PoseAveraging"
 ```
 
-The loss, detail and optimizer tests crash when optimized, for a reason not found yet; they pass unoptimized. This runs
+The loss, detail, optimizer and PPISP tests crash when optimized, for a reason not found yet; they pass unoptimized. This runs
 everything but the camera tests, in seconds:
 
 ```bash

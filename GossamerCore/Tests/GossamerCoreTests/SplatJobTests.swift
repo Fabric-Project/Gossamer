@@ -55,6 +55,13 @@ import simd
 }
 
 @Suite struct EstimateTests {
+    @Test func longerTrainingTakesLonger() {
+        var training = TrainingOptions()
+        training.steps = 3000
+        let normal = Estimate(photos: [], longestSide: 1000), long = Estimate(photos: [], longestSide: 1000, training: training)
+        #expect(long.planned[2] == 3 * normal.planned[2] && long.planned[..<2] == normal.planned[..<2])
+    }
+
     @Test func learnsFromTheTimeSpent() {
         var estimate = Estimate(photos: [], longestSide: 1000)
         let start = Date(), total = estimate.total
@@ -135,7 +142,7 @@ import simd
         #expect(mean > 90 && mean < 230, "the preview shows something: \(mean)") // Alpha alone gives 64
         let quality = ImageQuality(try trainer.render(held[0].camera), held[0].image.photo)
         #expect(quality.psnr > 19, "\(quality)")
-        #expect(abs(try trainer.psnr(held[0].image.pixels, held[0].camera) - quality.psnr) < 0.001)
+        #expect(abs(try trainer.psnr(held[0].image.pixels, held[0].camera, trainer.cameras?.look) - quality.psnr) < 0.001)
         #expect(try trainer.photoMatch() > quality.psnr, "photos it learned from match better")
     }
 }

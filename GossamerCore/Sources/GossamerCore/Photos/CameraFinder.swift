@@ -11,6 +11,8 @@ public struct Reconstruction: Sendable {
         /// In pixels of the full upright photo. The lens bends light by `distortion` on top.
         public var camera: Camera
         public var distortion: Distortion
+        /// The lens that took the whole photo, if this is a flat part of a fisheye photo. `distortion` is none then.
+        public var fisheye: Fisheye?
         /// What to multiply the photo's light by to match the exposure and white balance of the others.
         public var gain = SIMD3<Float>.one
         /// How many points hold the photo in place. For movies, how many matches with the others.
@@ -107,20 +109,36 @@ public final class CameraFinder {
         (timings, log) = ([], [])
         let (chosen, embeddings) = try guess(photos, guessing)
         let sizes = all.map { photos.size($0, longestSide: settings.matchingSize) } // At which details are matched
+        func scale(_ i: Int) -> Float { min(1, Float(settings.matchingSize) / Float(infos[i].cut?.largest ?? 1)) } // Of parts
+        // Of a panorama or fisheye photo, the network places the front. The other sides follow from it.
+        var rigs: [String: Int] = [:]
+        let rigOf = infos.map { info -> Int? in
+            guard info.cut != nil else { return nil }
+            rigs[info.source] = rigs[info.source] ?? rigs.count
+            return rigs[info.source]
+        }
         let (lenses, focals) = Self.lenses(infos, guesses)
         var shots = all.map { i -> CameraRefiner.Shot in
             let (w, h) = (infos[i].width, infos[i].height)
-            let whole = Camera(focal: focals[i], center: [Float(w) / 2, Float(h) / 2], width: w, height: h)
-            return .init(url: infos[i].url, start: nil, guess: whole.resized(width: sizes[i].width, height: sizes[i].height), lens: lenses[i])
+            let cut = infos[i].cut, whole = Camera(focal: focals[i], center: cut?.center ?? [Float(w) / 2, Float(h) / 2], width: w, height: h)
+            return .init(url: infos[i].url, start: nil, guess: whole.resized(width: sizes[i].width, height: sizes[i].height), lens: lenses[i], rig: rigOf[i],
+                         turn: cut?.side.turn ?? matrix_identity_float3x3, fisheye: cut?.fisheye?.scaled(scale(i)))
         }
         for (i, camera) in guesses { shots[i].start = camera.resized(width: sizes[i].width, height: sizes[i].height) }
+        let fronts = Dictionary(uniqueKeysWithValues: guesses.compactMap { i, _ in rigOf[i].map { ($0, shots[i].start!) } })
+        for i in all { // The front is not turned
+            guard let rig = rigOf[i], let front = fronts[rig] else { continue }
+            let turn = shots[i].turn, rows = (turn * simd_float3x3(rows: [front.rotation.0, front.rotation.1, front.rotation.2])).transpose
+            shots[i].start = Camera(rotation: (rows[0], rows[1], rows[2]), translation: turn * front.translation, focal: shots[i].guess.focal, center: shots[i].guess.center,
+                                    width: shots[i].guess.width, height: shots[i].guess.height)
+        }
 
         func show(_ cameras: [(photo: Int, camera: Camera)], _ points: [ColmapScene.Point]) {
             guard let watch, let scene = Self.preview(cameras, points) else { return }
             watch(scene)
         }
         show(guesses, [])
-        let pairs = CameraRefiner.similar(embeddings, core: chosen, neighbors: settings.neighbors)
+        let pairs = CameraRefiner.similar(embeddings, core: chosen, neighbors: settings.neighbors, apart: rigOf)
         let found = try refiner.refine(shots, pairs: pairs, bends: true, count: settings.matches, retries: settings.retries, progress: placing, watch: { cameras, points in
             show(all.compactMap { i in cameras[i].map { (i, $0) } }, points)
         }) { try photos.resized(all, longestSide: self.settings.matchingSize, $0) }
@@ -129,6 +147,7 @@ public final class CameraFinder {
         let level = Self.leveling(found.views.map(\.camera), found.points.map(\.position))
         let result = found.photos.enumerated().map { k, i -> Reconstruction.Shot in
             .init(photo: i, camera: level.applied(to: found.views[k].camera).resized(width: infos[i].width, height: infos[i].height), distortion: found.distortions[k],
+                  fisheye: found.fisheyes[k].map { var lens = $0.scaled(1 / scale(i)); (lens.width, lens.height) = (infos[i].lens.width, infos[i].lens.height); return lens },
                   gain: found.gains[k], support: found.support[k])
         }
         let points = found.points.map { point in var p = point; p.position = level.applied(to: p.position); return p }
@@ -142,11 +161,13 @@ public final class CameraFinder {
     /// Asks the network for the cameras of some photos, which go to `guesses`, and for what each photo looks like.
     private func guess(_ photos: PhotoSet, _ guessing: @escaping (Double) throws -> Void) throws -> (chosen: [Int], embeddings: [[Float]]) {
         let infos = photos.infos, n = infos.count, all = Array(infos.indices)
+        // Of a panorama or fisheye photo, only the front
+        let able = all.filter { infos[$0].cut.map { $0.side == .front } ?? true }
         var clock = Date()
         func lap(_ part: String) { add(part, Date().timeIntervalSince(clock)); clock = Date() }
 
         // The network sees all photos in the most common shape. Others lose their outer parts.
-        let shapes = Dictionary(grouping: infos) { SIMD2($0.width, $0.height) }
+        let shapes = Dictionary(grouping: able.map { infos[$0] }) { SIMD2($0.width, $0.height) }
         let common = shapes.max { ($0.value.count, $0.key.x) < ($1.value.count, $1.key.x) }!.key
         var running = Optional(try network ?? load())
         network = nil
@@ -159,7 +180,7 @@ public final class CameraFinder {
             images += batch.map(\.image)
         }
         lap("read photos")
-        let core = min(settings.core ?? VGGTMu.typicalCount, n), chosen = (0..<core).map { $0 * n / core }
+        let core = min(settings.core ?? VGGTMu.typicalCount, able.count), chosen = (0..<core).map { able[$0 * able.count / core] }
         try Interruption.check()
         let (predictions, embeddings) = try running!.predict(images, chosen: chosen) { try guessing(0.1 + 0.9 * $0) }
         for part in running!.timings { add(part.part, part.seconds) }
@@ -278,12 +299,7 @@ public final class CameraFinder {
 
     /// A number per photo that says which lens took it, and a guess of its focal lengths in pixels.
     static func lenses(_ infos: [PhotoInfo], _ guesses: [(photo: Int, camera: Camera)]) -> (numbers: [Int], focals: [SIMD2<Float>]) {
-        var known: [PhotoInfo.Lens] = []
-        let numbers = infos.map { info -> Int in
-            if let i = known.firstIndex(of: info.lens) { return i }
-            known.append(info.lens)
-            return known.count - 1
-        }
+        let numbers = PhotoInfo.lenses(infos)
         func diagonal(_ i: Int) -> Float { simd_length(SIMD2(Float(infos[i].width), Float(infos[i].height))) }
         // Focal length over image diagonal, and over what the file says it is for a full-frame camera.
         let relative = guesses.map { ($0.camera.focal.x + $0.camera.focal.y) / 2 / diagonal($0.photo) }
@@ -292,6 +308,7 @@ public final class CameraFinder {
             return stated > 0 ? value / Float(stated) : nil
         }
         let focals = infos.indices.map { i -> SIMD2<Float> in
+            if let cut = infos[i].cut { return SIMD2(repeating: cut.focal) }
             let own = zip(guesses, relative).filter { numbers[$0.0.photo] == numbers[i] }.map(\.1), stated = infos[i].lens.focalLength35
             let value = !own.isEmpty ? PoseComparison.median(own) : stated > 0 && !corrections.isEmpty ? Float(stated) * PoseComparison.median(corrections)
                 : PoseComparison.median(relative)

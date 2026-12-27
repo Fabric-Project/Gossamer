@@ -2,7 +2,7 @@ import CoreGraphics
 import Metal
 import simd
 
-/// Upright sRGB pixels in GPU memory: 8-bit RGBA, row by row. Alpha is unused.
+/// Upright sRGB pixels in GPU memory: 8-bit RGBA, row by row. Alpha is 0 where the photo shows nothing, as around the circle of a fisheye lens.
 public struct PixelImage: @unchecked Sendable { // Never written after processing.
     let pixels: MTLBuffer
     public let width, height: Int
@@ -71,8 +71,9 @@ private struct ResampleUniforms {
     var stored, output: SIMD2<UInt32>
     var cropOrigin, cropSize: SIMD2<Float>
     var focalOut = SIMD2<Float>(1, 1), centerOut = SIMD2<Float>.zero, focalIn = SIMD2<Float>(1, 1), centerIn = SIMD2<Float>.zero, distortion = SIMD2<Float>.zero
-    var isBicubic: UInt32, correctsLens: UInt32 = 0, tableSize: UInt32 = 0, matchesColor: UInt32 = 0
-    var gain = SIMD4<Float>.one
+    var isBicubic: UInt32, correctsLens: UInt32 = 0, tableSize: UInt32 = 0, keepsMask: UInt32 = 0
+    var side = matrix_identity_float3x3
+    var circle = SIMD4<Float>.zero
     var rowLength: UInt32 = 0, isBlueFirst: UInt32 = 0 // A row is as long as `stored` if 0.
 }
 
@@ -84,38 +85,48 @@ final class ImageProcessor {
         case crop(origin: SIMD2<Float>, size: SIMD2<Float>)
         /// What `ideal` would have seen, from a photo that `camera` took through a lens with `distortion`. Both have the photo's upright size.
         case corrected(camera: Camera, distortion: Distortion, ideal: Camera)
+        /// A side of a panorama or of a photo taken with the fisheye `lens`, or part of it, with these focal lengths and center in the output's pixels.
+        case side(Panorama.Side, focal: SIMD2<Float>, center: SIMD2<Float>, lens: Fisheye? = nil)
     }
 
     let gpu: GPU
-    private let resample, show: MTLComputePipelineState
+    private let resample, unroll, unbend, show: MTLComputePipelineState
     private var tables: [(space: CGColorSpace, table: MTLBuffer?)] = []
 
     init(gpu: GPU) throws {
         self.gpu = gpu
         resample = try gpu.pipeline("resample", in: "Photos")
+        unroll = try gpu.pipeline("unroll", in: "Photos")
+        unbend = try gpu.pipeline("unbend", in: "Photos")
         show = try gpu.pipeline("present", in: "Photos")
     }
 
     /// Resizes a view of each photo. All are encoded together.
-    func process(_ photos: [(photo: DecodedPhoto, view: View, width: Int, height: Int)], gains: [SIMD3<Float>]? = nil, filter: Filter = .bicubic) throws -> [PixelImage] {
+    func process(_ photos: [(photo: DecodedPhoto, view: View, width: Int, height: Int)], filter: Filter = .bicubic) throws -> [PixelImage] {
         var results: [PixelImage] = []
         try gpu.run("photos") { commands in
-            for (k, (photo, view, width, height)) in photos.enumerated() {
+            for (photo, view, width, height) in photos {
                 let to = photo.orientation.toStored(width: Float(photo.width), height: Float(photo.height))
                 var u = ResampleUniforms(column0: to.x, column1: to.y, offset: to.offset, stored: [UInt32(photo.width), UInt32(photo.height)],
                                          output: [UInt32(width), UInt32(height)], cropOrigin: .zero, cropSize: .one, isBicubic: filter == .bicubic ? 1 : 0)
+                var kernel = resample
                 switch view {
                 case .crop(let origin, let size): (u.cropOrigin, u.cropSize) = (origin, size)
                 case .corrected(let camera, let distortion, let ideal):
                     let out = ideal.resized(width: width, height: height)
                     (u.focalOut, u.centerOut, u.focalIn, u.centerIn) = (out.focal, out.center, camera.focal, camera.center)
                     (u.distortion, u.correctsLens) = ([distortion.k1, distortion.k2], 1)
+                case .side(let side, let focal, let center, let lens):
+                    (u.focalOut, u.centerOut, u.side, kernel) = (focal, center, side.turn.transpose, unroll)
+                    if let lens {
+                        (u.focalIn, u.centerIn, u.distortion, kernel) = (lens.focal, lens.center, [lens.distortion.k1, lens.distortion.k2], unbend)
+                        (u.cropSize, u.circle) = ([Float(lens.width), Float(lens.height)], [lens.middle.x, lens.middle.y, min(lens.radius, 1e9), 0])
+                    }
                 }
                 (u.rowLength, u.isBlueFirst) = (UInt32(photo.rowLength), photo.isBlueFirst ? 1 : 0)
                 let colors = try photo.space.flatMap { try table(for: $0) }
                 if colors != nil { u.tableSize = UInt32(ColorTable.size) }
-                if let gain = gains?[k], gain != .one { (u.gain, u.matchesColor) = (SIMD4(gain, 1), 1) }
-                results.append(try encode(commands, &u, photo.pixels, colors, width, height))
+                results.append(try encode(commands, &u, photo.pixels, colors, width, height, kernel))
             }
         }
         return results
@@ -129,7 +140,7 @@ final class ImageProcessor {
             for image in images {
                 let (w, h) = (size(image.width), size(image.height))
                 var u = ResampleUniforms(column0: [1, 0], column1: [0, 1], offset: .zero, stored: [UInt32(image.width), UInt32(image.height)],
-                                         output: [UInt32(w), UInt32(h)], cropOrigin: .zero, cropSize: [Float(image.width), Float(image.height)], isBicubic: 0)
+                                         output: [UInt32(w), UInt32(h)], cropOrigin: .zero, cropSize: [Float(image.width), Float(image.height)], isBicubic: 0, keepsMask: 1)
                 results.append(try encode(commands, &u, image.pixels, nil, w, h))
             }
         }
@@ -152,12 +163,12 @@ final class ImageProcessor {
         }
     }
 
-    private func encode(_ commands: MTLCommandBuffer, _ u: inout ResampleUniforms, _ source: MTLBuffer, _ table: MTLBuffer?, _ width: Int, _ height: Int) throws -> PixelImage {
+    private func encode(_ commands: MTLCommandBuffer, _ u: inout ResampleUniforms, _ source: MTLBuffer, _ table: MTLBuffer?, _ width: Int, _ height: Int, _ kernel: MTLComputePipelineState? = nil) throws -> PixelImage {
         guard let output = gpu.device.makeBuffer(length: width * height * 4, options: .storageModeShared) else {
             throw GossamerError.gpu("not enough memory for the photos")
         }
         try commands.compute { encoder in
-            encoder.set(resample, [1: source, 2: output, 3: table ?? source])
+            encoder.set(kernel ?? resample, [1: source, 2: output, 3: table ?? source])
             encoder.setBytes(&u, length: MemoryLayout<ResampleUniforms>.stride, index: 0)
             encoder.dispatchThreads(MTLSize(width: width, height: height, depth: 1), threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1))
         }

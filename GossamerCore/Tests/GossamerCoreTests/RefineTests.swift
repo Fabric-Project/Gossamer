@@ -232,7 +232,7 @@ import simd
     }
 
     /// Real photos, made brighter, darker, warmer and cooler by known amounts, as an automatic camera would.
-    @Test func evensOutExposureAndWhiteBalance() throws {
+    @Test func measuresExposureAndWhiteBalance() throws {
         let scene = try ColmapScene(folder: Self.folder, images: "images", holdOut: false), views = (0..<14).map { scene.train[$0 * 2] }
         var random = SeededRandom(state: 8)
         let truth = views.map { _ in SIMD3<Float>(repeating: exp2(.random(in: -0.6...0.3, using: &random))) * SIMD3(.random(in: 0.85...1.15, using: &random), 1, .random(in: 0.85...1.15, using: &random)) }
@@ -241,7 +241,14 @@ import simd
             var images: [PixelImage] = []
             try PhotoSet(views.map { try PhotoInfo($0.url) }, processor: processor).process(Array(views.indices), { _ in
                 (.crop(origin: .zero, size: [Float(size.width), Float(size.height)]), size.width, size.height)
-            }, gain: { gains[$0] }) { images += $0.map(\.image) }
+            }) { images += $0.map(\.image) }
+            for (image, gain) in zip(images, gains) {
+                let pixels = image.pixels.contents().assumingMemoryBound(to: UInt8.self)
+                for i in 0..<image.width * image.height {
+                    let color = ColorMatch.apply(gain, to: SIMD3(Float(pixels[i * 4]), Float(pixels[i * 4 + 1]), Float(pixels[i * 4 + 2])))
+                    for c in 0..<3 { pixels[i * 4 + c] = UInt8(min(color[c] + 0.5, 255)) }
+                }
+            }
             let shots = views.map { CameraRefiner.Shot(url: $0.url, start: $0.camera, guess: $0.camera) }
             let result = try CameraRefiner(device: MTLCreateSystemDefaultDevice()!).refine(shots, pairs: (0..<14).flatMap { i in (i + 1..<14).map { (i, $0) } }, bends: false) { body in
                 try body(images.enumerated().map { ($0.offset, $0.element) })

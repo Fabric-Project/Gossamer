@@ -127,8 +127,9 @@ struct MovieTimeline: View {
 
     private var header: some View {
         HStack(spacing: 12) {
-            Text("\(movies.movies.count) movies on one track").foregroundStyle(.secondary)
+            if case .choosing = session.phase { AddRemoveButtons(session: session) }
             Spacer()
+            if session.isReading { ReadingBar(session: session) }
             if isChoosing { Text("Drag the yellow part, or press I and O to set where it starts and ends").foregroundStyle(.tertiary).lineLimit(1) }
             if isChoosing {
                 // Like in editors, at the pointer.
@@ -141,7 +142,9 @@ struct MovieTimeline: View {
                 Image(systemName: "plus.magnifyingglass")
             }
             .foregroundStyle(.secondary).help("Zoom in time. Pinching works too.")
+            Text(session.count(movies.movies.count)).foregroundStyle(.secondary).monospacedDigit()
         }
+        .frame(minHeight: 22)
         .font(.callout).padding(.horizontal, 12).padding(.vertical, 7)
     }
 

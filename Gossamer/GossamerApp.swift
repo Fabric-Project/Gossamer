@@ -12,6 +12,8 @@ struct GossamerApp: App {
         }
         .defaultSize(width: 1240, height: 860)
         .commands {
+            CommandGroup(replacing: .appInfo) { AboutButton() }
+            CommandGroup(replacing: .help) { Link("Gossamer on GitHub", destination: About.repository) }
             CommandGroup(replacing: .newItem) {
                 Button("Open Photos or Movie…") { session.choosePhotos() }.keyboardShortcut("o").disabled(session.isWorking)
                 Button("Export Splat…") { session.export() }.keyboardShortcut("e").disabled(!session.isFinished)
@@ -25,6 +27,8 @@ struct GossamerApp: App {
                 Divider()
             }
         }
+
+        Window("About Gossamer", id: About.id) { About() }.windowResizability(.contentSize).defaultPosition(.center).restorationBehavior(.disabled).commandsRemoved()
     }
 }
 

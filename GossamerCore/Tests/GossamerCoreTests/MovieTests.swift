@@ -64,6 +64,10 @@ import simd
         #expect(picked.filter { $0.photo == 20 }.count <= 2)
         #expect(zip(picked, picked.dropFirst()).allSatisfy { $1.photo - $0.photo <= 2 }, "\(picked.map(\.photo))")
         #expect(photos[0].width == 978 && photos[0].height == 546)
+
+        // Another count picks others of the frames already seen.
+        let few = PhotoInfo.collect([url], frames: 12).photos
+        #expect((10...13).contains(few.count) && few.allSatisfy { !frames[index($0)].isBlurred }, "\(few.count)")
     }
 
     @Test func framesLookLikeTheirPhotos() throws {

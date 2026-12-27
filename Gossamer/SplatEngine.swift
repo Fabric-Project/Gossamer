@@ -11,11 +11,12 @@ final class SplatEngine: @unchecked Sendable {
         /// These photos have a camera so far.
         case locating(Set<Int>)
         case placed(Reconstruction)
-        case training(splats: Int)
+        /// `share` is how much of the training is done.
+        case training(splats: Int, loss: Double, share: Double)
         /// There is a moving splat to play.
         case playing
         /// `match` is how close the splat comes to its photos, in dB.
-        case finished(splats: Int, match: Double)
+        case finished(splats: Int, match: Double, loss: Double)
         case failed(String)
         case stopped
     }
@@ -149,7 +150,7 @@ final class SplatEngine: @unchecked Sendable {
     private func show(_ trainer: Trainer, _ training: TrainingProgress, every seconds: Double, _ drawn: inout Date, _ report: (Event) -> Void) throws {
         if Date().timeIntervalSince(drawn) > seconds { viewport.needsDrawing.store(true, ordering: .relaxed) }
         if try viewport.draw(trainer) { drawn = Date() }
-        if training.iteration % 10 == 1 { report(.training(splats: training.splatCount)) }
+        if training.iteration % 10 == 0 { report(.training(splats: training.splatCount, loss: training.loss, share: Double(training.iteration) / Double(training.iterations))) }
     }
 
     private func finish(_ trainer: Trainer, _ report: (Event) -> Void) throws {
@@ -157,7 +158,7 @@ final class SplatEngine: @unchecked Sendable {
         viewport.needsDrawing.store(true, ordering: .relaxed)
         _ = try viewport.draw(trainer)
         let match = try trainer.photoMatch { try checkStopped() }
-        report(.finished(splats: trainer.splatCount, match: match))
+        report(.finished(splats: trainer.splatCount, match: match, loss: trainer.meanLoss()))
     }
 
     /// While training runs, the queue is busy and the training loop draws instead.

@@ -11,9 +11,7 @@ public struct SplatSettings: Sendable {
     public var matches = MatchCount.fast
     /// How often photos that could not be tied to the rest are placed again.
     public var retries = 1
-    /// Evens out exposure and white balance between photos.
-    public var matchesColors = true
-    public var training = TrainingOptions()
+    public var training = { var o = TrainingOptions(); o.learnsCameras = true; return o }()
     public init() {}
 }
 
@@ -25,6 +23,16 @@ public struct SplatProgress: Sendable {
     public var fraction: Double
     /// Seconds until the splat is done, as far as can be told.
     public var remaining: Double
+}
+
+/// A photo that was left out of training, to compare with a render.
+public struct HeldPhoto: Sendable {
+    public var image: PixelImage
+    public var camera: Camera
+    /// For `Trainer.render`
+    public var lens: Int
+    public var exposure: Float
+    var part = PPISP.Part()
 }
 
 /// Photos in, splat out. Runs on the caller's thread; `report` may throw to stop.
@@ -47,7 +55,7 @@ public final class SplatJob {
         var finding = CameraFinder.Settings()
         (finding.matches, finding.retries) = (settings.matches, settings.retries)
         finder = try CameraFinder(device: device, model: model, settings: finding)
-        estimate = Estimate(photos: photos, longestSide: settings.longestSide, matches: settings.matches)
+        estimate = Estimate(photos: photos, longestSide: settings.longestSide, matches: settings.matches, training: settings.training)
     }
 
     private var estimate: Estimate
@@ -64,20 +72,28 @@ public final class SplatJob {
 
     /// A trainer for the photos whose cameras are known, with their lenses corrected. `holdOut` photos are prepared too, but
     /// left out of training.
-    public func makeTrainer(_ found: Reconstruction, holdOut: Set<Int> = []) throws -> (trainer: Trainer, held: [(image: PixelImage, camera: Camera)]) {
+    public func makeTrainer(_ found: Reconstruction, holdOut: Set<Int> = []) throws -> (trainer: Trainer, held: [HeldPhoto]) {
         let start = Date()
         let shots = Dictionary(uniqueKeysWithValues: found.shots.map { ($0.photo, $0) })
         let ideal = shots.mapValues { $0.distortion == Distortion() ? $0.camera : $0.distortion.corrected($0.camera) }
-        var ready: [TrainingPhoto] = [], held: [(image: PixelImage, camera: Camera)] = []
-        try photos.process(found.shots.map(\.photo), { i in
+        var ready: [TrainingPhoto] = [], held: [HeldPhoto] = []
+        let lenses = PhotoInfo.lenses(photos.infos), stated = found.shots.compactMap { photos.infos[$0.photo].exposure }
+        let usual = stated.reduce(0, +) / Double(max(stated.count, 1)), tells = stated.count == found.shots.count
+        var sources: [String: Int] = [:]
+        try photos.process(found.shots.map(\.photo), lens: { shots[$0]!.fisheye }, { i in
             let shot = shots[i]!, size = self.photos.size(i, longestSide: self.settings.longestSide)
             let view: ImageProcessor.View = shot.distortion == Distortion() ? .crop(origin: .zero, size: [Float(shot.camera.width), Float(shot.camera.height)])
                 : .corrected(camera: shot.camera, distortion: shot.distortion, ideal: ideal[i]!)
             return (view, size.width, size.height)
-        }, gain: settings.matchesColors ? { shots[$0]!.gain } : nil) { batch in
+        }) { batch in
             for (i, image) in batch {
                 let camera = ideal[i]!.resized(width: image.width, height: image.height)
-                if holdOut.contains(i) { held.append((image, camera)) } else { ready.append(TrainingPhoto(image: image, camera: camera)) }
+                let exposure = tells ? Float(self.photos.infos[i].exposure! - usual) : 0
+                let info = self.photos.infos[i], fisheye = shots[i]!.fisheye.map { (side: info.cut!.side, lens: $0) }
+                if holdOut.contains(i) { held.append(HeldPhoto(image: image, camera: camera, lens: lenses[i], exposure: exposure, part: fisheye.map { .init(camera, $0.side, of: $0.lens) } ?? .init())); continue }
+                let source = sources[info.source] ?? sources.count
+                sources[info.source] = source
+                ready.append(TrainingPhoto(image: image, camera: camera, lens: lenses[i], exposure: exposure, gain: shots[i]!.gain, source: source, fisheye: fisheye))
             }
         }
         photos.forget()
@@ -90,12 +106,14 @@ public final class SplatJob {
     /// Step 3. `report` runs between iterations, where it may also draw.
     public func train(_ trainer: Trainer, _ report: (SplatProgress, TrainingProgress) throws -> Void = { _, _ in }) throws {
         let start = Date()
-        try trainer.train { p in try report(self.estimate.progress(.training, Double(p.iteration) / Double(p.iterations)), p) }
+        try trainer.train { p in try report(self.estimate.progress(.training, Estimate.trainingTime(Double(p.iteration) / Double(p.iterations))), p) }
         timings.append(("train", Date().timeIntervalSince(start)))
     }
 
     /// Seconds the whole job will take, before it starts.
-    public static func estimate(photos: [PhotoInfo], settings: SplatSettings) -> Double { Estimate(photos: photos, longestSide: settings.longestSide, matches: settings.matches).total }
+    public static func estimate(photos: [PhotoInfo], settings: SplatSettings) -> Double {
+        Estimate(photos: photos, longestSide: settings.longestSide, matches: settings.matches, training: settings.training).total
+    }
 }
 
 /// Guesses how long each step takes from measurements on an M1 Max, then corrects itself by how long steps really take.
@@ -108,7 +126,7 @@ struct Estimate {
     /// Seconds for each step
     init(planned: [Double]) { (self.planned, spent) = (planned, planned.map { _ in 0 }) }
 
-    init(photos: [PhotoInfo], longestSide: Int?, matches: MatchCount = .fast) {
+    init(photos: [PhotoInfo], longestSide: Int?, matches: MatchCount = .fast, training: TrainingOptions = TrainingOptions()) {
         let n = Double(photos.count), core = min(n, Double(VGGTMu.typicalCount))
         func megapixels(_ limit: Int?) -> Double {
             photos.map { p in
@@ -118,7 +136,20 @@ struct Estimate {
         }
         // Comparing more details takes longer, but small photos don't have more.
         let more = min(max((megapixels(1600) - 0.5) / 1.4, 0), 1) * (matches == .fast ? 0 : matches == .balanced ? 0.12 : 0.3)
-        self.init(planned: [0.5 + 0.02 * n + 0.028 * core, 2 + (0.06 + 0.07 * megapixels(1600) + more) * n, 24 + 9 * megapixels(longestSide)])
+        self.init(planned: [0.5 + 0.02 * n + 0.028 * core, 2 + (0.06 + 0.07 * megapixels(1600) + more) * n, (11.5 + 8.5 * megapixels(longestSide)) * Double(training.steps) / 1000 * Self.splatTime(training)])
+    }
+
+    /// How much longer training takes with this many splats than with as many as the photos ask for.
+    static func splatTime(_ training: TrainingOptions) -> Double {
+        let splats = training.splats.map { Double($0) / 900_000 } ?? TrainingOptions.splatShare(density: training.density)
+        return pow(splats, splats < 1 ? 0.24 : 0.4)
+    }
+
+    /// Share of the training time that is over after a share of the iterations. Those in the middle take longest: all four photos of a batch are
+    /// large by then, and there are more splats than at first.
+    static func trainingTime(_ share: Double) -> Double {
+        let after = [0, 0.09, 0.215, 0.43, 0.81, 1], place = min(max(share, 0), 1) * 5, i = min(Int(place), 4)
+        return after[i] + (after[i + 1] - after[i]) * (place - Double(i))
     }
 
     var total: Double { planned.reduce(0, +) }

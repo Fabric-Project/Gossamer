@@ -3,6 +3,19 @@ import GossamerCore
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Settings that go together. The others depend on the photos, or on what the splat is for.
+enum Preset: String, CaseIterable {
+    case fast = "Fast", balanced = "Balanced", full = "Full"
+
+    var values: (size: TrainingSize, matches: MatchCount, retries: Int, stepsPerPhoto: Double) {
+        switch self {
+        case .fast: (.fast, .fast, 0, TrainingOptions.usualStepsPerPhoto)
+        case .balanced: (.balanced, .fast, 1, TrainingOptions.usualStepsPerPhoto)
+        case .full: (.full, .high, 2, 3 * TrainingOptions.usualStepsPerPhoto)
+        }
+    }
+}
+
 /// How large the photos are that a splat learns from.
 enum TrainingSize: String, CaseIterable, Identifiable {
     case fast = "Fast", balanced = "Balanced", full = "Full"
@@ -14,6 +27,18 @@ enum TrainingSize: String, CaseIterable, Identifiable {
         case .fast: "Up to 1000 pixels. Quickest."
         case .balanced: "Up to 1600 pixels. Sharper."
         case .full: "Original size. Slowest, needs the most memory."
+        }
+    }
+}
+
+extension LensKind {
+    var title: String { self == .panorama ? "360°" : rawValue.capitalized }
+    var note: String {
+        switch self {
+        case .automatic: "Gossamer finds out from the file and the picture."
+        case .normal: "Straight lines look straight, or nearly."
+        case .fisheye: "Action cameras, and lenses that see 120° or more."
+        case .panorama: "Stitched pictures of all directions, twice as wide as high."
         }
     }
 }
@@ -52,10 +77,23 @@ enum PhotoStatus: Equatable {
     /// Share of the movies looked through so far.
     private(set) var readProgress = 0.0
     var size = TrainingSize.balanced
+    /// How long to train. The number of photos then tells how many steps that is.
+    var stepsPerPhoto = TrainingOptions.usualStepsPerPhoto
+    var lens = LensKind.automatic { didSet { if lens != oldValue { arrange() } } }
     var matches = MatchCount.fast
     /// How often photos that could not be tied to the rest are placed again.
     var retries = 1
-    var matchesColors = true
+    /// How many frames to take of a movie, or nil to go by how far the camera moves.
+    var frames: Int? { didSet { if frames != oldValue { pickFrames() } } }
+    /// The highest degree of spherical harmonics.
+    var degree = 3
+    /// See `TrainingOptions.density`.
+    var density = 0.5
+    /// The preset that all settings are those of, or nil if none.
+    var preset: Preset? {
+        get { Preset.allCases.first { $0.values == (size, matches, retries, stepsPerPhoto) } }
+        set { if let newValue { (size, matches, retries, stepsPerPhoto) = newValue.values } }
+    }
     /// Movies of the same moment, for a splat that moves. Then `photos` has one frame of each.
     private(set) var movies: MovieSet? {
         didSet { movieFrames = movies.map { set in set.movies.indices.map { MovieFrames(set.movies[$0], start: set.starts[$0], length: set.lengths[$0]) } } ?? [] }
@@ -71,6 +109,8 @@ enum PhotoStatus: Equatable {
     /// Whether there is a moving splat to play, and whether it plays.
     private(set) var hasClip = false
     var isPlaying = true { didSet { viewport.play(isPlaying) } }
+    /// The same as `stepsPerPhoto` for the frames of a moving splat
+    var stepsPerFrame = MovieSettings.usualStepsPerFrame
     private(set) var progress: SplatEngine.Progress?
     private(set) var splatCount = 0
     /// Known once the photos are placed.
@@ -86,6 +126,9 @@ enum PhotoStatus: Equatable {
     var showsCameras = true { didSet { viewport.showCameras(showsCameras) } }
     /// Seconds the finished splat took.
     private(set) var duration = 0.0
+    /// How far the splat was from its photos while it learned, by share of the training done.
+    private(set) var losses: [(share: Double, loss: Double)] = []
+    private(set) var finalLoss: Double?
     /// How close the finished splat comes to its photos, in dB.
     private(set) var photoMatch: Double?
     private(set) var isSaved = false
@@ -96,7 +139,8 @@ enum PhotoStatus: Equatable {
     @ObservationIgnored private var engine: SplatEngine?
     @ObservationIgnored private var reading: Task<Void, Never>?
     @ObservationIgnored private var stills: Task<Void, Never>?
-    @ObservationIgnored private var began = Date()
+    /// When the splat was started.
+    private(set) var began = Date()
 
     var isWorking: Bool { if case .working = phase { true } else { false } }
     var isFinished: Bool { if case .finished = phase { true } else { false } }
@@ -110,14 +154,31 @@ enum PhotoStatus: Equatable {
 
     var settings: SplatSettings {
         var settings = SplatSettings()
-        (settings.longestSide, settings.matches, settings.retries, settings.matchesColors) = (size.longestSide, matches, retries, matchesColors)
+        (settings.longestSide, settings.matches, settings.retries) = (size.longestSide, matches, retries)
+        (settings.training.steps, settings.training.degree, settings.training.density) = (steps, degree, density)
         return settings
     }
 
     var movieSettings: MovieSettings {
         var settings = MovieSettings()
-        (settings.start, settings.length, settings.longestSide, settings.matchesColors) = (clipStart, clipLength, size.longestSide, matchesColors)
+        (settings.start, settings.length, settings.longestSide) = (clipStart, clipLength, size.longestSide)
+        (settings.training.steps, settings.training.degree, settings.training.density) = (steps, degree, density)
         return settings
+    }
+
+    /// How many pictures training learns from: the photos, or the frames of all movies in the chosen part.
+    var pictureCount: Int {
+        guard let movies else { return photos.count }
+        var part = MovieSettings()
+        (part.start, part.length) = (clipStart, clipLength)
+        return MovieJob.frameCount(movies: movies, settings: part)
+    }
+
+    var steps: Int { TrainingOptions.steps(photos: pictureCount, perPhoto: movies == nil ? stepsPerPhoto : stepsPerFrame) }
+    /// The steps per photo that make a difference: fewer or more would hit the limits. Nil if none do.
+    var stepsRange: ClosedRange<Double>? {
+        let n = Double(max(pictureCount, 1)), least = max(1000 / n, 1), most = min(10_000 / n, movies == nil ? TrainingOptions.mostStepsPerPhoto : MovieSettings.mostStepsPerFrame)
+        return photos.isEmpty || most < 1.05 * least ? nil : least...most
     }
 
     var estimate: Double { movies.map { MovieJob.estimate(movies: $0, settings: movieSettings) } ?? SplatJob.estimate(photos: photos, settings: settings) }
@@ -159,10 +220,18 @@ enum PhotoStatus: Equatable {
         select(listed[(i + by + listed.count) % listed.count])
     }
 
+    /// Moves the selection in the list of photos, but not past its ends.
+    func move(_ by: Int) {
+        let listed = showsProblems ? problems : Array(photos.indices)
+        guard let selection, let i = listed.firstIndex(of: selection) else { return select(listed.first) }
+        if listed.indices.contains(i + by) { select(listed[i + by]) }
+    }
+
     private func forgetResult() {
         viewport.clear()
         viewport.showCameras(showsCameras)
-        (progress, found, statuses, hasCameras, selection, showsProblems, splatCount, photoMatch, hasClip, isPlaying) = (nil, nil, [], false, nil, false, 0, nil, false, true)
+        (losses, finalLoss, hasClip, isPlaying) = ([], nil, false, true)
+        (progress, found, statuses, hasCameras, selection, showsProblems, splatCount, photoMatch) = (nil, nil, [], false, nil, false, 0, nil)
     }
 
     // MARK: Photos
@@ -183,12 +252,12 @@ enum PhotoStatus: Equatable {
             if wouldLoseWork && !confirmLosingWork(action: "Start Over") { return }
             reset()
         }
-        (isReading, readProgress, movieProblem, problemMovies) = (true, 0, nil, [])
+        (movieProblem, problemMovies) = (nil, [])
         // A few movies and nothing else are cameras that filmed the same moment.
         let files = PhotoInfo.files(in: urls), all = (movies?.movies ?? []) + files.movies
         if files.photos.isEmpty, photos.isEmpty || movies != nil, all.count >= 3 { return lineUp(all) }
-        if movies != nil { isReading = false; return }
-        collect(urls)
+        if movies != nil { return }
+        read(urls, adding: photos)
     }
 
     /// Makes a still splat of the movies after all.
@@ -196,12 +265,12 @@ enum PhotoStatus: Equatable {
         let urls = movies?.movies ?? problemMovies
         guard !isWorking, !isReading, !urls.isEmpty else { return }
         reset()
-        (isReading, readProgress) = (true, 0)
-        collect(urls)
+        read(urls, adding: [])
     }
 
     private func lineUp(_ urls: [URL]) {
         var seen = Set<String>()
+        (isReading, readProgress) = (true, 0)
         let urls = urls.filter { seen.insert($0.standardizedFileURL.path).inserted }
         reading = Task {
             let work = Task.detached { () -> (MovieSet, [PhotoInfo]) in
@@ -230,11 +299,21 @@ enum PhotoStatus: Equatable {
         }
     }
 
-    private func collect(_ urls: [URL]) {
-        let known = photos
+    /// Whether some photos are frames that were picked from movies.
+    var hasMovies: Bool { movies == nil && photos.contains { $0.time != nil } }
+
+    /// Picks the frames of all movies again.
+    private func pickFrames() {
+        guard case .choosing = phase, !isReading, hasMovies else { return }
+        read(Array(Set(photos.filter { $0.time != nil }.map(\.url))), adding: photos.filter { $0.time == nil })
+    }
+
+    private func read(_ urls: [URL], adding known: [PhotoInfo]) {
+        (isReading, readProgress) = (true, 0)
+        let lens = lens, frames = frames
         reading = Task {
             let work = Task.detached {
-                try PhotoInfo.collect(urls, adding: known) { share in
+                try PhotoInfo.collect(urls, adding: known, lens: lens, frames: frames) { share in
                     try Task.checkCancellation()
                     Task { @MainActor in if self.isReading { self.readProgress = share } }
                 }
@@ -245,6 +324,19 @@ enum PhotoStatus: Equatable {
             photos = found.photos
             selection = nil
             unreadable = Array(Set(unreadable + found.unreadable)).sorted()
+        }
+    }
+
+    /// Cuts the photos chosen so far as `lens` needs it.
+    private func arrange() {
+        guard case .choosing = phase, !isReading, !photos.isEmpty else { return }
+        (isReading, readProgress) = (true, 0)
+        let known = photos, lens = lens
+        reading = Task {
+            let changed = await Task.detached { PhotoInfo.changed(known, to: lens) }.value
+            isReading = false
+            photos = changed
+            selection = nil
         }
     }
 
@@ -261,6 +353,7 @@ enum PhotoStatus: Equatable {
         forgetResult()
         stills?.cancel()
         (phase, photos, unreadable, isSaved, movies, movieProblem, problemMovies) = (.choosing, [], [], false, nil, nil, [])
+        lens = .automatic
     }
 
     // MARK: Making the splat
@@ -284,8 +377,10 @@ enum PhotoStatus: Equatable {
                     self.placed(found)
                     self.hasCameras = true
                 case .playing: self.hasClip = true
-                case .training(let count): self.splatCount = count
-                case .finished(let count, let match): (self.splatCount, self.photoMatch, self.phase, self.duration) = (count, match, .finished, Date().timeIntervalSince(self.began))
+                case .training(let count, let loss, let share):
+                    self.splatCount = count
+                    self.losses.append((share, loss))
+                case .finished(let count, let match, let loss): (self.splatCount, self.photoMatch, self.finalLoss, self.phase, self.duration) = (count, match, loss, .finished, Date().timeIntervalSince(self.began))
                 case .failed(let message): self.phase = .failed(message)
                 case .stopped: break
                 }

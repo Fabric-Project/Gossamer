@@ -9,11 +9,12 @@ public struct MovieSettings: Sendable {
     public var frameRate = 30.0
     /// Longest side in pixels of the frames to train on, nil for full size.
     public var longestSide: Int? = 1920
-    /// Evens out exposure and white balance between cameras.
-    public var matchesColors = true
     public var training = TrainingOptions()
 
-    public init() { (training.stretch, training.fade, training.depth) = (3, 0.997, 0.5) }
+    public init() { (training.steps, training.learnsCameras, training.fade, training.depth) = (3000, true, 0.997, 0.5) }
+
+    /// Few cameras see anything that moves, so each frame is looked at more often than photos are: 3000 steps for 2 s of 4 cameras.
+    public static let usualStepsPerFrame = 12.5, mostStepsPerFrame = 25.0
 }
 
 public enum MovieStep: Int, CaseIterable, Sendable { case findingCameras, preparing, training }
@@ -58,8 +59,11 @@ public final class MovieJob {
 
     private static func estimate(_ movies: MovieSet, _ settings: MovieSettings) -> Estimate {
         let photos = Double(frames(movies, settings).count * movies.movies.count), count = Double(movies.movies.count)
-        return Estimate(planned: [1.5 * count + 1.9 * count * (count - 1), 8 + 0.06 * photos, 72]) // Each camera is compared with each other one
+        return Estimate(planned: [1.5 * count + 1.9 * count * (count - 1), 8 + 0.06 * photos, 24 * Double(settings.training.steps) / 1000 * Estimate.splatTime(settings.training)]) // Each camera is compared with each other one
     }
+
+    /// How many frames of all movies it trains on.
+    public static func frameCount(movies: MovieSet, settings: MovieSettings) -> Int { frames(movies, settings).count * movies.movies.count }
 
     /// Seconds the whole job will take, before it starts.
     public static func estimate(movies: MovieSet, settings: MovieSettings) -> Double { estimate(movies, settings).total }
@@ -102,8 +106,7 @@ public final class MovieJob {
         /// Pictures of the camera of one shot, as if its lens was perfect
         func corrected(_ i: Int, _ pictures: [DecodedPhoto], _ size: (width: Int, height: Int), filter: ImageProcessor.Filter = .bicubic) throws -> [PixelImage] {
             let shot = found.shots[i], view = ImageProcessor.View.corrected(camera: shot.camera, distortion: shot.distortion, ideal: ideal[i])
-            return try processor.process(pictures.map { ($0, view, size.width, size.height) },
-                                         gains: settings.matchesColors ? pictures.map { _ in shot.gain } : nil, filter: filter)
+            return try processor.process(pictures.map { ($0, view, size.width, size.height) }, filter: filter)
         }
         func size(_ i: Int, _ limit: Int?) -> (width: Int, height: Int) {
             let (w, h) = (ideal[i].width, ideal[i].height), scale = limit.map { min(1, Double($0) / Double(max(w, h))) } ?? 1
@@ -150,7 +153,7 @@ public final class MovieJob {
                     for (k, image) in try corrected(i, read[i].map(\.photo), training).enumerated() {
                         var camera = ideal[i].resized(width: training.width, height: training.height)
                         camera.time = time(i, k)
-                        if i < used { photos.append(TrainingPhoto(image: image, camera: camera)) } else { unused.append((image, camera)) }
+                        if i < used { photos.append(TrainingPhoto(image: image, camera: camera, lens: i, gain: shots[i].gain)) } else { unused.append((image, camera)) }
                     }
                 }
                 let small = try shots.indices.map { i in
@@ -233,7 +236,7 @@ public final class MovieJob {
     /// Step 3. `report` runs between iterations, where it may also draw.
     public func train(_ trainer: Trainer, _ report: (MovieProgress, TrainingProgress) throws -> Void = { _, _ in }) throws {
         let start = Date()
-        try trainer.train { p in try self.report(.training, Double(p.iteration) / Double(p.iterations)) { try report($0, p) } }
+        try trainer.train { p in try self.report(.training, Estimate.trainingTime(Double(p.iteration) / Double(p.iterations))) { try report($0, p) } }
         timings.append(("train", Date().timeIntervalSince(start)))
     }
 }

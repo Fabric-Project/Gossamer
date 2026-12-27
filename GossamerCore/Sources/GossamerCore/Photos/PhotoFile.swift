@@ -2,6 +2,7 @@ import CoreVideo
 import CoreGraphics
 import CoreMedia
 import Foundation
+import os
 import ImageIO
 import Metal
 import UniformTypeIdentifiers
@@ -237,7 +238,15 @@ extension PhotoInfo {
                 photos += try Movie.photos(movie, lens, count: frames) { share in
                     do { try progress((Double(i) + share) / Double(movies.count)) } catch { stop = error; throw error }
                 }
-            } catch { if stop == nil { unreadable.append(movie.lastPathComponent) } }
+            } catch {
+                if stop == nil {
+                    unreadable.append(movie.lastPathComponent)
+                    Logger(subsystem: "graphics.fabric.gossamer", category: "photos").error("\(movie.lastPathComponent, privacy: .public): \("\(error)", privacy: .public)")
+                    #if DEBUG
+                    print("[photos] \(movie.lastPathComponent): \(error)")
+                    #endif
+                }
+            }
             if stop != nil { try progress(1) } // Throws again, as whoever stopped still wants to
         }
         sort(&photos)

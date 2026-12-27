@@ -148,8 +148,11 @@ final class Program {
         outputs = named.map { ($0.key, $0.value) }
         var feeds: [MPSGraphTensor: MPSGraphShapedType] = [:]
         for input in builder.inputs { feeds[input.tensor] = MPSGraphShapedType(shape: input.shape.ns, dataType: input.tensor.dataType) }
+        // Only the GPU. By default, iPhones may also use the Neural Engine, where 32-bit numbers don't stay 32-bit: all that came out was NaN.
+        let options = MPSGraphCompilationDescriptor()
+        options.optimizationLevel = .level0
         executable = builder.graph.compile(with: MPSGraphDevice(mtlDevice: device), feeds: feeds, targetTensors: outputs.map(\.tensor),
-                                           targetOperations: nil, compilationDescriptor: nil)
+                                           targetOperations: nil, compilationDescriptor: options)
         // The executable has its own order of inputs.
         inputs = (executable.feedTensors ?? []).map { feed in builder.inputs.first { $0.tensor === feed }! }
     }

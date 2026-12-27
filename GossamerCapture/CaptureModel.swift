@@ -18,6 +18,7 @@ import UIKit
     struct Saved: Identifiable, Hashable {
         let url: URL, date: Date, bytes: Int64
         var id: URL { url }
+        var isSplat: Bool { url.pathExtension == "ply" }
     }
 
     var mode = Mode.splat { didSet { if mode == .splat, part != .alone { take(part: .alone) } } }
@@ -34,6 +35,8 @@ import UIKit
     private(set) var phones: [(id: String, status: RigStatus)] = []
     private(set) var clockError: Int64?
     private(set) var takes: [Saved] = []
+    /// Made on this phone. They stay when their movie is deleted.
+    private(set) var splats: [Saved] = []
     /// A movie that was just recorded in 3D mode, to make a splat of
     var fresh: Saved?
 
@@ -82,7 +85,10 @@ import UIKit
         await recorder.warmUp()
         take(part: part)
         await startCameras()
-        #if DEBUG // To test on a phone from a Mac: records for as many seconds, then prints what happened.
+        #if DEBUG // To test on a phone from a Mac: makes a splat of the latest take
+        if ProcessInfo.processInfo.environment["GOSSAMER_SPLAT"] != nil { fresh = takes.first; print("[splat] \(takes.first?.url.lastPathComponent ?? "no take")") }
+        #endif
+        #if DEBUG // Records for as many seconds, then prints what happened.
         if let seconds = ProcessInfo.processInfo.environment["GOSSAMER_RECORD"].flatMap(Double.init) {
             mode = .moving // Or it would make a splat right away
             Task { try? await Task.sleep(for: .seconds(4)); press(); try? await Task.sleep(for: .seconds(seconds)); press() }
@@ -200,10 +206,11 @@ import UIKit
 
     func refresh() {
         let files = (try? FileManager.default.contentsOfDirectory(at: Self.folder, includingPropertiesForKeys: [.fileSizeKey, .creationDateKey])) ?? []
-        takes = files.filter { $0.pathExtension == "mov" }.compactMap { url in
+        let saved = files.filter { ["mov", "ply"].contains($0.pathExtension) }.compactMap { url -> Saved? in
             guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .creationDateKey]) else { return nil }
             return Saved(url: url, date: values.creationDate ?? .distantPast, bytes: Int64(values.fileSize ?? 0))
         }.sorted { $0.date > $1.date }
+        (takes, splats) = (saved.filter { !$0.isSplat }, saved.filter(\.isSplat))
     }
 
     func delete(_ take: Saved) {

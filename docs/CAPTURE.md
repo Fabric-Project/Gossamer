@@ -65,7 +65,14 @@ noise and an unknown scale. Training from 20 frames, over 3 seeds:
 That depth is better than a phone's, and knows of photos that training didn't see. So it shows that the way from file to splat works, not
 what real LiDAR gains. Step 4 has only been tested in parts, for lack of a recording.
 
-A splat made on the phone uses 80 frames, 960 pixels and 300,000 splats. On a Mac, that takes 1.7 GB of memory at most.
+On takes from an iPhone 14 Pro, one run each: 21.25 to 22.70 dB on a 17 s take, where only 50 of 82 frames could be placed, and 23.34 to
+23.44 dB on a 36 s one. In the first, 18 of 31 depth maps contradicted the others and were left out, in the second 1 of 29.
+
+A splat made on the phone uses 80 frames, 960 pixels and 300,000 splats. An iPhone 14 Pro needs 2.3 GB of memory at most, of the 4.3 GB that
+it may use. The camera network must stay on the GPU there: MPSGraph's default brings in the Neural Engine, and all that came out was NaN.
+
+To test on a phone from a Mac, launch a debug build with `xcrun devicectl device process launch --console` and `--environment-variables`:
+`GOSSAMER_RECORD` records for that many seconds, and `GOSSAMER_SPLAT` makes a splat of the latest take. Both print what happens.
 
 ## From lens to disk
 

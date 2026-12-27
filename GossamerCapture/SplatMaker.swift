@@ -1,17 +1,36 @@
 import Foundation
 import GossamerCore
 import Observation
+import os
 import UIKit
 
 /// Makes a splat of a take, on this phone.
 @MainActor @Observable final class SplatMaker {
     enum Step: Equatable { case waiting, picking(Double), working(String, Double, remaining: Double), done(splats: Int), failed(String) }
 
-    private(set) var step = Step.waiting
+    private(set) var step = Step.waiting {
+        didSet {
+            #if DEBUG
+            let name = switch step { case .working(let title, let share, _): "\(title) \(Int(share * 10) * 10)%"; case .picking(let share): "picking \(Int(share * 10) * 10)%"; default: "\(step)" }
+            if name != told { told = name; print("[splat] \(name), \(Self.memory)") }
+            #endif
+        }
+    }
     private(set) var exported: URL?
     @ObservationIgnored let viewport = Viewport()
     @ObservationIgnored private var engine: SplatEngine?
     @ObservationIgnored private var picking: Task<Void, Never>?
+
+    #if DEBUG
+    @ObservationIgnored private var told = ""
+
+    /// What the app uses, as the system counts it when it decides whether to end it, and what is left until then
+    private static var memory: String {
+        var info = task_vm_info_data_t(), count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        _ = withUnsafeMutablePointer(to: &info) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) } }
+        return String(format: "%.2f GB used, %.2f GB at most so far, %.2f GB left", Double(info.phys_footprint) / 1e9, Double(info.ledger_phys_footprint_peak) / 1e9, Double(os_proc_available_memory()) / 1e9)
+    }
+    #endif
 
     /// More photos would take minutes, and more memory than a phone has.
     private nonisolated static let frames = 80

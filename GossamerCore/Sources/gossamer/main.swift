@@ -12,13 +12,13 @@ let usage = """
 usage: gossamer <photos, movies or folders> --model model [--size 1600|full] [--output splats.ply] [--limit photos]
             [--hold-out 8] [--dssim 1] [--coverage 0.7] [--colmap scene folder] [--images images] [--cameras folder] [--colors off]
             [--matches fast|balanced|high] [--retries 0|1|2] [--steps count] [--train off] [--lens automatic|normal|fisheye|360]
-            [--frames count] [--degree 0|1|2|3] [--splats count] [--density 0.5] [--lidar off]
+            [--frames count] [--degree 0|1|2|3] [--splats count] [--density 0.5] [--lidar off] [--phone on]
 --hold-out leaves every nth photo out of training and compares it with a render. --colmap compares the cameras with COLMAP's.
 --cameras saves the cameras in COLMAP's format. --matches is how many details are compared to find the cameras, and
 --retries how often photos that could not be tied to the rest are placed again. --steps is how long to train, 4 per photo if not given.
 --frames is how many to take of a movie, --degree how much colors may depend on the direction, --splats how many to aim for,
 and --density 0 to 1 a quarter to four times as many as the photos ask for.
---lidar off leaves out the depth that Gossamer Capture recorded.
+--lidar off leaves out the depth that Gossamer Capture recorded. --phone on uses the settings of the iPhone app.
 --lens tells what took the photos, if Gossamer doesn't see it itself. --colors off doesn't correct exposure, white balance, vignetting and tone curve.
 "gossamer moving" makes a moving splat from a few movies of the same moment.
 """
@@ -39,7 +39,7 @@ var values: [String: String] = [:], inputs: [URL] = []
 while let argument = arguments.first {
     arguments.removeFirst()
     if argument.hasPrefix("--") {
-        guard ["--model", "--size", "--output", "--limit", "--hold-out", "--dssim", "--coverage", "--colmap", "--images", "--cameras", "--colors", "--matches", "--retries", "--steps", "--density", "--train", "--lens", "--frames", "--degree", "--splats", "--lidar"].contains(argument),
+        guard ["--model", "--size", "--output", "--limit", "--hold-out", "--dssim", "--coverage", "--colmap", "--images", "--cameras", "--colors", "--matches", "--retries", "--steps", "--density", "--train", "--lens", "--frames", "--degree", "--splats", "--lidar", "--phone"].contains(argument),
               let value = arguments.first else { fail(usage) }
         arguments.removeFirst()
         values[argument] = value
@@ -58,9 +58,10 @@ do {
     var (photos, unreadable) = PhotoInfo.collect(inputs, lens: lens, frames: count("--frames", 1...))
     unreadable.forEach { print("\($0) can't be read") }
     if let limit = values["--limit"].flatMap(Int.init), limit < photos.count { photos = (0..<limit).map { photos[$0 * photos.count / limit] } }
-    var settings = SplatSettings()
+    guard [nil, "on"].contains(values["--phone"]) else { fail(usage) }
+    var settings = values["--phone"] == nil ? SplatSettings() : .phone
     if let degree = count("--degree", 0...3) { settings.training.degree = degree }
-    settings.training.splats = count("--splats", 1...)
+    if let splats = count("--splats", 1...) { settings.training.splats = splats }
     if let size = values["--size"] { settings.longestSide = size == "full" ? nil : Int(size) }
     if let share = values["--dssim"].flatMap(Float.init) { (settings.training.loss.dssim, settings.training.loss.l1) = (share, 1 - share) }
     if let coverage = values["--coverage"].flatMap(Float.init) { settings.training.coverage = coverage }

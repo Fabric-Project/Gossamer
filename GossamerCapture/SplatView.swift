@@ -34,6 +34,10 @@ struct SplatView: View {
                 if let url = maker.exported { ToolbarItem(placement: .primaryAction) { ShareLink(item: url) } }
             }
         }
+        #if DEBUG // To test on a phone from a Mac
+        .task { if ProcessInfo.processInfo.environment["GOSSAMER_SPLAT"] != nil { model.pauseCameras(true); maker.start(take.url) } }
+        #endif
+        .onChange(of: maker.exported) { model.refresh() }
         .onDisappear {
             guard maker.step != .waiting else { return }
             maker.stop()

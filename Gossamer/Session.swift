@@ -3,6 +3,19 @@ import GossamerCore
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Settings that go together. The lens is not one of them, for it depends on the photos.
+enum Preset: String, CaseIterable {
+    case fast = "Fast", balanced = "Balanced", full = "Full"
+
+    var values: (size: TrainingSize, matches: MatchCount, retries: Int, length: TrainingLength) {
+        switch self {
+        case .fast: (.fast, .fast, 0, .normal)
+        case .balanced: (.balanced, .fast, 1, .normal)
+        case .full: (.full, .high, 2, .longest)
+        }
+    }
+}
+
 /// How long a splat learns, in multiples of InstantGS's 1000 steps. Its phases depend on each other, so all get longer together.
 enum TrainingLength: Int, CaseIterable, Identifiable {
     case normal = 1, long = 2, longest = 3
@@ -78,6 +91,11 @@ enum PhotoStatus: Equatable {
     var matches = MatchCount.fast
     /// How often photos that could not be tied to the rest are placed again.
     var retries = 1
+    /// The preset that all settings are those of, or nil if none.
+    var preset: Preset? {
+        get { Preset.allCases.first { $0.values == (size, matches, retries, length) } }
+        set { if let newValue { (size, matches, retries, length) = newValue.values } }
+    }
     private(set) var progress: SplatProgress?
     private(set) var splatCount = 0
     /// Known once the photos are placed.
@@ -102,7 +120,8 @@ enum PhotoStatus: Equatable {
     let viewport = Viewport()
     @ObservationIgnored private var engine: SplatEngine?
     @ObservationIgnored private var reading: Task<Void, Never>?
-    @ObservationIgnored private var began = Date()
+    /// When the splat was started.
+    private(set) var began = Date()
 
     var isWorking: Bool { if case .working = phase { true } else { false } }
     var isFinished: Bool { if case .finished = phase { true } else { false } }

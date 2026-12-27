@@ -31,26 +31,30 @@ enum Movie {
         return PhotoInfo.arrange(chosen.map { PhotoInfo(movie: url, time: frames[$0].time, width: whole.width, height: whole.height, camera: taken.name, focal35: taken.focal35) }, as: isPanorama ? .panorama : lens).photos
     }
 
-    /// What the movie says about the camera and lens that took it, and the focal length that would show as much on a full-frame camera, or 0.
-    private static func camera(_ url: URL) -> (name: String, focal35: Double) {
-        nonisolated(unsafe) var names: [String: String] = [:], focal = 0.0
-        try? wait {
-            let asset = AVURLAsset(url: url)
-            var items: [AVMetadataItem] = []
-            for format in try await asset.load(.availableMetadataFormats) { items += try await asset.loadMetadata(for: format) }
-            guard let track = try await asset.loadTracks(withMediaType: .video).first else { return }
-            for format in try await track.load(.availableMetadataFormats) { items += try await track.loadMetadata(for: format) }
-            for item in items {
-                guard let id = item.identifier?.rawValue.lowercased(), let part = id.split(whereSeparator: { "./".contains($0) }).last.map(String.init) else { continue }
-                if id.hasSuffix("focal_length.35mm_equivalent") { focal = try await item.load(.numberValue)?.doubleValue ?? 0 }
-                if ["make", "model", "lens_model"].contains(part), names[part] == nil { names[part] = try await item.load(.stringValue) }
-            }
-            if focal == 0, let format = try await track.load(.formatDescriptions).first,
-               let angle = (CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_HorizontalFieldOfView) as? NSNumber)?.doubleValue, angle > 0, angle < 170_000 {
-                focal = 18 / tan(angle / 1000 * .pi / 360)
-            }
+    /// What a movie says about the camera and lens that took it, and the focal length that would show as much on a full-frame camera, or 0.
+    struct Tags { var names: [String: String] = [:], focal35 = 0.0 }
+
+    static func tags(_ asset: AVURLAsset) async throws -> Tags {
+        var tags = Tags(), items: [AVMetadataItem] = []
+        for format in try await asset.load(.availableMetadataFormats) { items += try await asset.loadMetadata(for: format) }
+        guard let track = try await asset.loadTracks(withMediaType: .video).first else { return tags }
+        for format in try await track.load(.availableMetadataFormats) { items += try await track.loadMetadata(for: format) }
+        for item in items {
+            guard let id = item.identifier?.rawValue.lowercased(), let part = id.split(whereSeparator: { "./".contains($0) }).last.map(String.init) else { continue }
+            if id.hasSuffix("focal_length.35mm_equivalent") { tags.focal35 = try await item.load(.numberValue)?.doubleValue ?? 0 }
+            if ["make", "model", "lens_model"].contains(part), tags.names[part] == nil { tags.names[part] = try await item.load(.stringValue) }
         }
-        return (["make", "model", "lens_model"].compactMap { names[$0] }.joined(separator: " "), focal)
+        if tags.focal35 == 0, let format = try await track.load(.formatDescriptions).first,
+           let angle = (CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_HorizontalFieldOfView) as? NSNumber)?.doubleValue, angle > 0, angle < 170_000 {
+            tags.focal35 = 18 / tan(angle / 1000 * .pi / 360)
+        }
+        return tags
+    }
+
+    private static func camera(_ url: URL) -> (name: String, focal35: Double) {
+        nonisolated(unsafe) var found = Tags()
+        try? wait { found = try await tags(AVURLAsset(url: url)) }
+        return (["make", "model", "lens_model"].compactMap { found.names[$0] }.joined(separator: " "), found.focal35)
     }
 
     private static func length(_ url: URL) throws -> Double {

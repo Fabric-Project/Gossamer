@@ -101,7 +101,7 @@ private struct PhotoCard: View {
                 Button("Close", systemImage: "xmark") { session.select(nil) }.keyboardShortcut(session.isWorking ? nil : .cancelAction).help("Close")
             }
             .labelStyle(.iconOnly).buttonStyle(.borderless)
-            Thumbnail(photo: photo, status: .waiting, isSelected: false, longestSide: 640).id(photo.id)
+            Thumbnail(photo: photo, status: .waiting, isSelected: false, longestSide: 640).frame(maxWidth: .infinity, maxHeight: 280).id(photo.id)
             if let symbol = status.symbol {
                 Label(status.title, systemImage: symbol).font(.callout.weight(.semibold)).foregroundStyle(status.color)
             }
@@ -111,8 +111,32 @@ private struct PhotoCard: View {
                 Text("Held in place by \(shot.support.formatted()) points" + (change > 0.02 ? ", colors evened out by up to \(Int((change * 100).rounded()))%" : ""))
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
+            PhotoDetails(photo: photo).id(photo.id)
         }
         .padding(10).frame(width: 250).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+    }
+}
+
+/// What the file says about the photo, on demand.
+private struct PhotoDetails: View {
+    let photo: PhotoInfo
+    @AppStorage("showsPhotoDetails") private var isShown = false
+    @State private var details: [PhotoDetail] = []
+
+    var body: some View {
+        DisclosureGroup("Info", isExpanded: $isShown) {
+            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 8, verticalSpacing: 3) {
+                ForEach(details) { detail in
+                    GridRow {
+                        Text(detail.name).foregroundStyle(.secondary).gridColumnAlignment(.trailing)
+                        Text(detail.value).textSelection(.enabled).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
+            .padding(.top, 4)
+        }
+        .font(.caption)
+        .task { details = await photo.details() }
     }
 }
 
@@ -174,7 +198,7 @@ private struct PhotoArea: View {
     @Bindable var session: Session
 
     var body: some View {
-        let problems = session.problems, shown = session.showsProblems ? problems : Array(session.photos.indices)
+        let aspect = Self.usualAspect(session.photos), problems = session.problems, shown = session.showsProblems ? problems : Array(session.photos.indices)
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 Picker("Show", selection: $session.showsProblems) {
@@ -196,7 +220,7 @@ private struct PhotoArea: View {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 96, maximum: 140), spacing: 6)], spacing: 6) {
                         ForEach(shown, id: \.self) { i in
                             let photo = session.photos[i]
-                            Button { session.select(i) } label: { Thumbnail(photo: photo, status: session.status(i), isSelected: session.selection == i).id(photo.id) }
+                            Button { session.select(i) } label: { Color.clear.aspectRatio(aspect, contentMode: .fit).overlay { Thumbnail(photo: photo, status: session.status(i), isSelected: session.selection == i).id(photo.id) }.contentShape(Rectangle()) }
                                 .buttonStyle(.plain).id(i)
                         }
                     }
@@ -206,6 +230,12 @@ private struct PhotoArea: View {
             }
         }
         .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    /// Of most photos, so that those fill their place. Others fit inside it.
+    private static func usualAspect(_ photos: [PhotoInfo]) -> Double {
+        let counts = Dictionary(photos.map { (Double($0.width) / Double($0.height), 1) }, uniquingKeysWith: +)
+        return min(max(counts.max { ($0.value, $0.key) < ($1.value, $1.key) }?.key ?? 4 / 3, 0.6), 2)
     }
 
     @ViewBuilder private func tally(_ status: PhotoStatus, _ count: Int, _ what: String) -> some View {
@@ -237,8 +267,8 @@ private struct Thumbnail: View {
 
     var body: some View {
         Color.secondary.opacity(0.12)
-            .aspectRatio(4 / 3, contentMode: .fit)
-            .overlay { if let image { Image(decorative: image, scale: 1).resizable().scaledToFill() } }
+            .aspectRatio(Double(photo.width) / Double(photo.height), contentMode: .fit)
+            .overlay { if let image { Image(decorative: image, scale: 1).resizable() } }
             .opacity(isLeftOut ? 0.45 : 1)
             .clipShape(RoundedRectangle(cornerRadius: 6))
             .overlay {
@@ -256,6 +286,24 @@ private struct Thumbnail: View {
                 image = await withCheckedContinuation { done in
                     Self.queue.addOperation { [photo, longestSide] in done.resume(returning: photo.thumbnail(longestSide: longestSide)) }
                 }
+            }
+    }
+}
+
+/// Explains a setting in a small window of its own.
+private struct InfoButton: View {
+    let title, text: String
+    @State private var isShown = false
+
+    var body: some View {
+        Button("About \(title)", systemImage: "info.circle") { isShown = true }
+            .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary)
+            .popover(isPresented: $isShown, arrowEdge: .leading) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(title).font(.headline)
+                    Text(text).font(.callout).fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(14).frame(width: 260, alignment: .leading)
             }
     }
 }
@@ -279,46 +327,76 @@ private struct Sidebar: View {
 
     @ViewBuilder private var choosing: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(session.count(session.photos.count)).font(.title2.weight(.semibold))
+            Text(session.count(session.photos.count)).font(.title3.weight(.semibold))
+            if session.photos.count < 50 { note("With fewer than 50, some may be left out, and parts may be missing or blurry.") }
             NameList(title: "can't be read", names: session.unreadable)
             if session.isReading { ReadingProgress(session: session).padding(.top, 8) }
         }
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                choice("Image Size", $session.size, TrainingSize.allCases, session.size.note) { $0.rawValue }
-                choice("Training Steps", $session.length, TrainingLength.allCases, session.length.note) { $0.title }
-                choice("Lens", $session.lens, LensKind.allCases, session.lens.note) { $0.title }.disabled(session.isReading)
-                choice("Pose Match Count", $session.matches, MatchCount.allCases, session.matches.note) { $0.title }
-                choice("Pose Retry", $session.retries, [0, 1, 2], session.retries == 0 ? "Photos that don't fit at first are left out." : "Tries again to place photos that don't fit at first.") { "\($0)" }
-                if session.photos.count < 50 { note("With fewer than 50, some may be left out, and parts may be missing or blurry.") }
+            VStack(alignment: .leading, spacing: 14) {
+                choice("Preset", $session.preset, Preset.allCases, session.preset == nil ? "Your own mix of settings." : "Sets everything below but the lens.",
+                       "Fast is for a quick look. Balanced suits most photos. Full uses every pixel, the most matches and the longest training: it takes several times as long, and the most memory.") { $0.rawValue }
+                Divider()
+                choice("Image Type / Lens", $session.lens, LensKind.allCases, session.lens.note,
+                       "What took the pictures. Automatic reads the file, then looks at the picture. Choose Fisheye yourself for action cameras, which it can't always tell. Gossamer then works out exactly how the lens bends things.") { $0.title }.disabled(session.isReading)
+                choice("Image Size", $session.size, TrainingSize.allCases, session.size.note,
+                       "How large the pictures are that the splat learns from. Larger ones show finer detail, but take longer and need more memory. Finding the cameras does not depend on it.") { $0.rawValue }
+                choice("Pose Match Count", $session.matches, MatchCount.allCases, session.matches.note,
+                       "To find where each picture was taken, Gossamer looks for the same details in several of them. This is how many it compares. More can help if pictures overlap little.") { $0.title }
+                choice("Pose Retry", $session.retries, [0, 1, 2], session.retries == 0 ? "Pictures that don't fit at first are left out." : "Tries again to place pictures that don't fit at first.",
+                       "Some pictures can't be tied to the rest at first. This is how often Gossamer tries again once it knows more. It takes no time if all of them fit.") { "\($0)" }
+                choice("Training Steps", $session.length, TrainingLength.allCases, session.length.note,
+                       "How long the splat learns from the pictures. More steps bring out more detail. The time grows with them.") { $0.title }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .scrollBounceBehavior(.basedOnSize)
-        Text(Self.duration(session.estimate)).foregroundStyle(.secondary)
-        VStack(spacing: 8) {
-            wide("Make Splat") { session.start() }.buttonStyle(.borderedProminent).tint(.blue).foregroundStyle(.white).keyboardShortcut(.defaultAction).disabled(session.photos.count < 3 || session.isReading)
-            wide("Add Photos or Movie…") { session.choosePhotos() }.disabled(session.isReading)
-            wide("Remove All") { session.startOver() }.disabled(session.isReading)
+        VStack(alignment: .leading, spacing: 8) {
+            Divider()
+            HStack(spacing: 8) {
+                wide("Add…") { session.choosePhotos() }.help("Add photos or a movie")
+                wide("Remove All") { session.startOver() }
+            }
+            .controlSize(.small).disabled(session.isReading)
         }
-        .controlSize(.large)
+        VStack(spacing: 6) {
+            wide("Make Splat") { session.start() }.buttonStyle(.borderedProminent).tint(.blue).foregroundStyle(.white).controlSize(.large).keyboardShortcut(.defaultAction)
+                .disabled(session.photos.count < 3 || session.isReading)
+            note(Self.duration(session.estimate))
+        }
+        .padding(.top, 10)
     }
 
-    private func choice<Value: Hashable>(_ title: String, _ value: Binding<Value>, _ all: [Value], _ text: String, name: @escaping (Value) -> String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.headline)
-            Picker(title, selection: value) { ForEach(all, id: \.self) { Text(name($0)).tag($0) } }.pickerStyle(.segmented).labelsHidden()
+    /// `text` is about the value that is chosen, `about` explains the setting on demand.
+    private func choice<Value: Hashable>(_ title: String, _ value: Binding<Value>, _ all: [Value], _ text: String, _ about: String, name: @escaping (Value) -> String) -> some View {
+        choice(title, Binding<Value?>(get: { value.wrappedValue }, set: { if let new = $0 { value.wrappedValue = new } }), all, text, about, name: name)
+    }
+
+    private func choice<Value: Hashable>(_ title: String, _ value: Binding<Value?>, _ all: [Value], _ text: String, _ about: String, name: @escaping (Value) -> String) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text(title).font(.headline)
+                Spacer()
+                InfoButton(title: title, text: about)
+            }
+            Picker(title, selection: value) { ForEach(all, id: \.self) { Text(name($0)).tag(Value?.some($0)) } }.pickerStyle(.segmented).labelsHidden().controlSize(.small)
             note(text)
         }
     }
 
-    private func note(_ text: String) -> some View { Text(text).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+    private func note(_ text: String) -> some View { Text(text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
 
     @ViewBuilder private var working: some View {
-        Text("Making your splat").font(.title2.weight(.semibold))
+        Text("Making your splat").font(.title3.weight(.semibold))
         steps
-        if let progress = session.progress { Text("\(Self.duration(progress.remaining)) left").foregroundStyle(.secondary).monospacedDigit() }
-        if session.splatCount > 0 { Text("\(session.splatCount.formatted()) splats").foregroundStyle(.secondary).monospacedDigit() }
+        TimelineView(.periodic(from: session.began, by: 1)) { now in
+            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 5) {
+                row("Time so far", Duration.seconds(max(now.date.timeIntervalSince(session.began), 0)).formatted(.time(pattern: .minuteSecond)))
+                if let progress = session.progress { row("Time left", Self.duration(progress.remaining)) }
+                if session.splatCount > 0 { row("Splats", session.splatCount.formatted()) }
+            }
+            .font(.callout)
+        }
         leftOut
         Spacer()
         if session.hasCameras { hint }
@@ -327,7 +405,7 @@ private struct Sidebar: View {
 
     @ViewBuilder private var finished: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("Your splat is ready").font(.title2.weight(.semibold))
+            Text("Your splat is ready").font(.title3.weight(.semibold))
             Text("\(session.splatCount.formatted()) splats from \(session.count(session.photos.count - (session.leftOutCount)))").foregroundStyle(.secondary)
         }
         leftOut
@@ -344,7 +422,7 @@ private struct Sidebar: View {
     }
 
     @ViewBuilder private func failed(_ message: String) -> some View {
-        Label("No splat this time", systemImage: "exclamationmark.triangle").font(.title2.weight(.semibold))
+        Label("No splat this time", systemImage: "exclamationmark.triangle").font(.title3.weight(.semibold))
         Text(message).fixedSize(horizontal: false, vertical: true)
         Spacer()
         VStack(spacing: 8) {

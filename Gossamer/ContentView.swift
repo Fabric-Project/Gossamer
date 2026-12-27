@@ -155,6 +155,24 @@ private struct ReadingProgress: View {
     }
 }
 
+/// The same in one line, for the bar above the photos.
+private struct ReadingBar: View {
+    let session: Session
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if session.readProgress > 0 {
+                Text("Picking the sharpest frames…").foregroundStyle(.secondary)
+                ProgressView(value: session.readProgress).frame(width: 120).accessibilityLabel("Picking the sharpest frames")
+            } else {
+                Text("Reading…").foregroundStyle(.secondary)
+                ProgressView().controlSize(.small)
+            }
+            Button("Stop") { session.stopReading() }.controlSize(.small).keyboardShortcut(.cancelAction)
+        }
+    }
+}
+
 private extension PhotoStatus {
     var symbol: String? {
         switch self {
@@ -201,18 +219,30 @@ private struct PhotoArea: View {
         let aspect = Self.usualAspect(session.photos), problems = session.problems, shown = session.showsProblems ? problems : Array(session.photos.indices)
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                Picker("Show", selection: $session.showsProblems) {
-                    Text("All \(session.photos.count.formatted())").tag(false)
-                    Text("Needs Attention \(problems.count.formatted())").tag(true)
+                if case .choosing = session.phase {
+                    HStack(spacing: 6) {
+                        Button("Add…", systemImage: "plus") { session.choosePhotos() }.help("Add photos or a movie (⌘O)")
+                        Button("Remove All", systemImage: "trash") { session.startOver() }.help("Remove all photos")
+                    }
+                    .controlSize(.small).disabled(session.isReading)
+                } else if session.found != nil {
+                    Picker("Show", selection: $session.showsProblems) {
+                        Text("All \(session.photos.count.formatted())").tag(false)
+                        Text("Needs Attention \(problems.count.formatted())").tag(true)
+                    }
+                    .pickerStyle(.segmented).labelsHidden().fixedSize().disabled(problems.isEmpty && !session.showsProblems)
                 }
-                .pickerStyle(.segmented).labelsHidden().fixedSize().disabled(problems.isEmpty && !session.showsProblems)
                 Spacer()
-                if session.found != nil {
+                if session.isReading { ReadingBar(session: session) } else if session.found != nil {
                     tally(.used, session.statuses.count { $0 == .used }, "used")
                     tally(.doubtful(.fewPoints), session.statuses.count { if case .doubtful = $0 { true } else { false } }, "used with doubts")
                     tally(.leftOut(.unclear), session.leftOutCount, "left out")
+                } else {
+                    if !session.unreadable.isEmpty { UnreadableButton(names: session.unreadable) }
+                    Text(session.count(session.photos.count)).foregroundStyle(.secondary).monospacedDigit()
                 }
             }
+            .frame(minHeight: 22)
             .font(.callout).padding(.horizontal, 12).padding(.vertical, 7)
             Divider()
             ScrollViewReader { reader in
@@ -326,14 +356,8 @@ private struct Sidebar: View {
 
 
     @ViewBuilder private var choosing: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(session.count(session.photos.count)).font(.title3.weight(.semibold))
-            if session.photos.count < 50 { note("With fewer than 50, some may be left out, and parts may be missing or blurry.") }
-            NameList(title: "can't be read", names: session.unreadable)
-            if session.isReading { ReadingProgress(session: session).padding(.top, 8) }
-        }
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 24) {
                 choice("Preset", $session.preset, Preset.allCases, session.preset == nil ? "Your own mix of settings." : "Sets everything below but the lens.",
                        "Fast is for a quick look. Balanced suits most photos. Full uses every pixel, the most matches and the longest training: it takes several times as long, and the most memory.") { $0.rawValue }
                 Divider()
@@ -351,20 +375,12 @@ private struct Sidebar: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .scrollBounceBehavior(.basedOnSize)
-        VStack(alignment: .leading, spacing: 8) {
-            Divider()
-            HStack(spacing: 8) {
-                wide("Add…") { session.choosePhotos() }.help("Add photos or a movie")
-                wide("Remove All") { session.startOver() }
-            }
-            .controlSize(.small).disabled(session.isReading)
-        }
-        VStack(spacing: 6) {
+        VStack(spacing: 8) {
+            if session.photos.count < 50 { note("With fewer than 50 pictures, some may be left out, and parts may be missing or blurry.").padding(.bottom, 4) }
             wide("Make Splat") { session.start() }.buttonStyle(.borderedProminent).tint(.blue).foregroundStyle(.white).controlSize(.large).keyboardShortcut(.defaultAction)
                 .disabled(session.photos.count < 3 || session.isReading)
             note(Self.duration(session.estimate))
         }
-        .padding(.top, 10)
     }
 
     /// `text` is about the value that is chosen, `about` explains the setting on demand.
@@ -373,7 +389,7 @@ private struct Sidebar: View {
     }
 
     private func choice<Value: Hashable>(_ title: String, _ value: Binding<Value?>, _ all: [Value], _ text: String, _ about: String, name: @escaping (Value) -> String) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 9) {
             HStack {
                 Text(title).font(.headline)
                 Spacer()
@@ -496,19 +512,17 @@ private struct Sidebar: View {
 }
 
 /// "3 files can't be read", with their names on demand.
-private struct NameList: View {
-    let title: String
+private struct UnreadableButton: View {
     let names: [String]
+    @State private var isShown = false
 
     var body: some View {
-        if !names.isEmpty {
-            DisclosureGroup {
-                ScrollView { Text(names.joined(separator: "\n")).font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.frame(maxHeight: 120)
-            } label: {
-                Text("\(names.count) \(names.count == 1 ? "file" : "files") \(title)").font(.callout).fixedSize(horizontal: false, vertical: true)
+        Button("\(names.count.formatted()) \(names.count == 1 ? "file" : "files") can't be read", systemImage: "exclamationmark.triangle.fill") { isShown = true }
+            .buttonStyle(.borderless).foregroundStyle(.orange)
+            .popover(isPresented: $isShown) {
+                ScrollView { Text(names.joined(separator: "\n")).font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(14) }
+                    .frame(width: 260).frame(maxHeight: 200)
             }
-            .foregroundStyle(.secondary)
-        }
     }
 }
 

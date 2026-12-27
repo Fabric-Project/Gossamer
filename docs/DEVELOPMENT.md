@@ -102,6 +102,13 @@ details seen in only two of them hold the scene together, so the solver uses tho
 Of a movie, Gossamer takes frames evenly spaced along the camera's way rather than in time, so pauses add nothing. In a folder with
 photos, movies are ignored, because every Live Photo comes with one.
 
+**360° pictures** (equirectangular, twice as wide as high) are recognized by how their edges fit together. Each becomes the six sides of a cube, which
+count as six photos. Their lens is known exactly, and the solver moves them as one, so sides without any detail, such as the sky, are placed too.
+VGGT-μ only places the fronts. Of a movie, only frames that can be read by themselves are looked at, about one per second, and at most about 100 are used.
+From a 4 minute 8K drone movie, 92 frames (552 sides) were all placed, with a median error of 0.5 px, and took 2:40 minutes to a splat on an M1 Max.
+Held-out sides that face the horizon reach 24.4 dB. Things close to the camera's way are blurry where it moved fast. Unstitched
+fisheye pictures are not supported yet.
+
 **Known issue:** photos can settle into slightly bent camera paths that still fit well. Of eight versions of one test movie, one, at
 8 Mbit/s, still ends up with cameras 17% of the scene's radius off. That was measured before photo centers were solved for.
 

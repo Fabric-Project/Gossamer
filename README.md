@@ -14,6 +14,7 @@ Gossamer is a native app written in Swift and Metal.
 - **Photos or a movie.** JPEG, HEIC and everything else macOS reads, in any mix of sizes and lenses. From a movie, Gossamer picks
   60 to 250 sharp frames.
 - **Automatic cameras.** Finds where each photo was taken, and corrects lens distortion.
+- **360° photos and movies.** Drop in the stitched (equirectangular) picture; no need to cut it up first.
 - **Color correction.** Learns exposure, white balance, dark corners and tone curve of each camera, and keeps them out of the splat.
 - **Live preview.** Watch the cameras appear and the splat form, and turn it while it trains.
 - **Clear diagnostics.** See which photos were used, which were left out, and why.

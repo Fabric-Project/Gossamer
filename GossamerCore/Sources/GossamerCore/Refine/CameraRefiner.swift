@@ -22,6 +22,10 @@ public final class CameraRefiner {
         var guess: Camera
         /// Photos with equal numbers share a lens.
         var lens = 0
+        /// Photos with equal numbers were taken at the same time and place, each turned from the rig by `turn`. Nil if on its own. The lens of
+        /// a rig's photos is exactly that of `guess`.
+        var rig: Int?
+        var turn = matrix_identity_float3x3
     }
 
     public struct Result: Sendable {
@@ -87,19 +91,36 @@ public final class CameraRefiner {
             if let i = timings.firstIndex(where: { $0.part == part }) { timings[i].seconds += seconds } else { timings.append((part, seconds)) }
             clock = Date()
         }
+        // Photos that are placed together, one per group for most
+        var numbers: [Int: Int] = [:], groups: [[Int]] = [], groupOf: [Int] = []
+        for (i, shot) in shots.enumerated() {
+            if let rig = shot.rig, let known = numbers[rig] { groups[known].append(i); groupOf.append(known); continue }
+            if let rig = shot.rig { numbers[rig] = groups.count }
+            groupOf.append(groups.count)
+            groups.append([i])
+        }
+        let members = groups, turns = shots.map(\.turn), isExact = (0..<lensCount).map { l in shots.contains { $0.lens == l && $0.rig != nil } }
+        /// The camera of photo `i` if `camera` is that of `from`, in the same group.
+        @Sendable func follow(_ i: Int, _ from: Int, _ camera: Camera) -> Camera {
+            guard i != from else { return camera }
+            let turn = turns[i] * turns[from].transpose, rows = (turn * simd_float3x3(rows: [camera.rotation.0, camera.rotation.1, camera.rotation.2])).transpose
+            var result = camera
+            (result.rotation, result.translation) = ((rows[0], rows[1], rows[2]), turn * camera.translation)
+            return result
+        }
         let given = start.compactMap { $0 }
         guard !given.isEmpty else { throw GossamerError.scene("no photo has a camera to start from") }
         // What is known about each lens: focal lengths, distortion, and whether any camera confirmed them.
         var templates = shots.map(\.guess), distortions = [Distortion](repeating: Distortion(), count: lensCount)
-        var isKnown = [Bool](repeating: false, count: lensCount), canBend = [Bool](repeating: bends, count: lensCount)
+        var isKnown = [Bool](repeating: false, count: lensCount), canBend = isExact.map { bends && !$0 }
         /// Photos not placed yet get what the others of their lens have in common. Those of unknown lenses get a focal length
         /// that is off from the guess as much as the known ones are.
         func setTemplates(_ cameras: [Camera?]) {
             var ratios: [SIMD2<Float>] = []
             for l in 0..<lensCount {
                 let own = shots.indices.filter { lensOf[$0] == l }, focals = own.compactMap { cameras[$0]?.focal }
-                isKnown[l] = !focals.isEmpty
-                guard let first = own.first, !focals.isEmpty else { continue }
+                isKnown[l] = !focals.isEmpty || isExact[l]
+                guard let first = own.first, !focals.isEmpty, !isExact[l] else { continue }
                 let focal = focals.reduce(.zero, +) / Float(focals.count)
                 ratios.append(focal / shots[first].guess.focal)
                 let center = own.compactMap { cameras[$0]?.center }.reduce(.zero, +) / Float(focals.count)
@@ -162,8 +183,14 @@ public final class CameraRefiner {
                 guard solved.count >= 50 else { throw GossamerError.scene("Gossamer couldn't work out where these photos were taken. Take more of them, with a small step between one and the next, so that each shows most of what the one before does") }
                 var numbers = [Int](repeating: 0, count: cameras.count)
                 for (k, i) in placed.enumerated() { numbers[i] = k }
+                var rigNumbers: [Int: Int] = [:]
+                let rigs = placed.map { i -> Int in
+                    if let known = rigNumbers[groupOf[i]] { return known }
+                    rigNumbers[groupOf[i]] = rigNumbers.count
+                    return rigNumbers.count - 1
+                }
                 let renumbered = solved.map { Track(observations: $0.0.observations.map { var o = $0; o.position = features[o.photo].positions[o.feature]; o.photo = numbers[o.photo]; return o }) }
-                var solver = BundleAdjuster(cameras: placed.map { cameras[$0]! }, lenses: placed.map { lensOf[$0] }, distortions: distortions, bends: canBend, shifts: shifts, points: solved.map(\.1), tracks: renumbered)
+                var solver = BundleAdjuster(cameras: placed.map { cameras[$0]! }, lenses: placed.map { lensOf[$0] }, distortions: distortions, bends: canBend, shifts: shifts, isExact: isExact, rigs: rigs, turns: placed.map { turns[$0] }, points: solved.map(\.1), tracks: renumbered)
                 let length = (share.upperBound - share.lowerBound) / Double(rounds.count)
                 try solver.solve(scale: round.scale, iterations: iterations, until: until) { try progress(share.lowerBound + length * (Double(k) + $0)) }
                 for (i, camera) in zip(placed, solver.cameras) { cameras[i] = camera }
@@ -185,9 +212,9 @@ public final class CameraRefiner {
         /// `keepsGroups`, other sets that hold together by themselves stay too, for photos yet to be placed may tie them in.
         func release(_ tracks: [Track], limit: Float, keepsGroups: Bool) throws -> Int {
             let now = cameras
-            let solved = try Self.triangulate(tracks, now, limit: limit).compactMap { $0?.0.observations.map(\.photo) }
-            let groups = Self.rigidGroups(cameras.count, solved), firm = (keepsGroups ? groups : Array(groups.prefix(1))).reduce(into: Set<Int>()) { $0.formUnion($1) }
-            let loose = cameras.indices.filter { cameras[$0] != nil && !firm.contains($0) }
+            let solved = try Self.triangulate(tracks, now, limit: limit).compactMap { $0.map { Array(Set($0.0.observations.map { groupOf[$0.photo] })) } }
+            let groups = Self.rigidGroups(members.count, solved), firm = (keepsGroups ? groups : Array(groups.prefix(1))).reduce(into: Set<Int>()) { $0.formUnion($1) }
+            let loose = cameras.indices.filter { cameras[$0] != nil && !firm.contains(groupOf[$0]) }
             for i in loose { cameras[i] = nil }
             if !loose.isEmpty { for i in pairs.indices where cameras[pairs[i].0] == nil || cameras[pairs[i].1] == nil { matches[i] = nil } }
             return loose.count
@@ -196,7 +223,7 @@ public final class CameraRefiner {
         for i in cameras.indices where cameras[i] != nil { cameras[i]!.focal = templates[i].focal }
         if bends {
             // A wrong guess here loses the matches near the edges, which show the distortion best. So try a few on some pairs.
-            for l in 0..<lensCount {
+            for l in 0..<lensCount where !isExact[l] {
                 let own = pairs.indices.filter { lensOf[pairs[$0].0] == l && lensOf[pairs[$0].1] == l && cameras[pairs[$0].0] != nil && cameras[pairs[$0].1] != nil }
                     .sorted { raw[$0].count > raw[$1].count }.prefix(60)
                 guard own.count >= 5 else { continue }
@@ -238,41 +265,57 @@ public final class CameraRefiner {
         }
         lap("first solve")
 
-        /// Where the points of `tracks` put each photo, and how many of its details agree. Nil if unknown, or clearly right already.
-        func locate(_ photos: [Int], _ tracks: [Track]) throws -> [(camera: Camera, details: Int, moved: Bool)?] {
+        /// Where the points of `tracks` put each group of photos, as the camera of its first one, and how many of its details agree. Nil if unknown,
+        /// or clearly right already.
+        func locate(_ wanted: [Int], _ tracks: [Track]) throws -> [(camera: Camera, details: Int, moved: Bool)?] {
             let now = cameras, lenses = templates, isSure = isKnown, places = ideal
             let solved = try Self.triangulate(tracks, now, limit: 4)
             var known = features.map { [SIMD3<Float>?](repeating: nil, count: $0.count) }
             for case let (track, position)? in solved { for o in track.observations { known[o.photo][o.feature] = position } }
             let points = known
-            return try concurrentMap(photos.count) { k in
-                let photo = photos[k]
-                var world: [SIMD3<Float>] = [], positions: [SIMD2<Float>] = [], details: [Int] = []
-                for (i, pair) in pairs.enumerated() where pair.0 == photo || pair.1 == photo {
-                    let other = pair.0 == photo ? pair.1 : pair.0
-                    for m in raw[i] {
-                        let (own, theirs) = pair.0 == photo ? (m.a, m.b) : (m.b, m.a)
-                        if let p = points[other][theirs] { world.append(p); positions.append(places[photo][own]); details.append(own) }
+            return try concurrentMap(wanted.count) { k in
+                struct View { var photo: Int; var world: [SIMD3<Float>] = [], positions: [SIMD2<Float>] = [], details: [Int] = [] }
+                let group = members[wanted[k]], first = group[0]
+                let views = group.map { photo -> View in
+                    var view = View(photo: photo)
+                    for (i, pair) in pairs.enumerated() where pair.0 == photo || pair.1 == photo {
+                        let other = pair.0 == photo ? pair.1 : pair.0
+                        for m in raw[i] {
+                            let (own, theirs) = pair.0 == photo ? (m.a, m.b) : (m.b, m.a)
+                            if let p = points[other][theirs] { view.world.append(p); view.positions.append(places[photo][own]); view.details.append(own) }
+                        }
                     }
+                    return view
+                }
+                /// Per view, the matches that `camera`, that of the first photo, explains.
+                func agreeing(_ camera: Camera, _ limit: Float) -> [[Int]] {
+                    views.map { v in let c = follow(v.photo, first, camera); return v.world.indices.filter { Self.error(c, v.world[$0], v.positions[$0]) < limit } }
                 }
                 // No other place can win against a camera that already explains most of the matches.
-                if let c = now[photo], world.indices.filter({ Self.error(c, world[$0], positions[$0]) < 12 }).count * 2 > world.count { return nil }
-                var found = CameraPlacement.place(lenses[photo], points: world, positions: positions)
-                if !isSure[lensOf[photo]] { // The focal length is a guess, so try others
-                    for step in [-4, -3, -2, -1, 1, 2, 3, 4] {
-                        var other = lenses[photo]
-                        other.focal *= exp2(Float(step) / 4)
-                        if let result = CameraPlacement.place(other, points: world, positions: positions), result.inliers.count > found?.inliers.count ?? 0 { found = result }
+                let current = now[first].map { agreeing($0, 12) }
+                if let current, current.map(\.count).reduce(0, +) * 2 > views.map(\.world.count).reduce(0, +) { return nil }
+                var found: (camera: Camera, inliers: [[Int]])?
+                for v in views {
+                    var own = CameraPlacement.place(lenses[v.photo], points: v.world, positions: v.positions)
+                    if !isSure[lensOf[v.photo]] { // The focal length is a guess, so try others
+                        for step in [-4, -3, -2, -1, 1, 2, 3, 4] {
+                            var other = lenses[v.photo]
+                            other.focal *= exp2(Float(step) / 4)
+                            if let result = CameraPlacement.place(other, points: v.world, positions: v.positions), result.inliers.count > own?.inliers.count ?? 0 { own = result }
+                        }
                     }
+                    guard let own else { continue }
+                    let camera = follow(first, v.photo, own.camera), inliers = views.count == 1 ? [own.inliers] : agreeing(camera, 4)
+                    if inliers.map(\.count).reduce(0, +) > found?.inliers.map(\.count).reduce(0, +) ?? 0 { found = (camera, inliers) }
                 }
-                guard let result = found,
-                      Self.turnedAway(photo, result.camera, start, now) < 45 else { return nil }
+                guard let result = found, Self.turnedAway(first, result.camera, start, now) < 45 else { return nil }
                 // A detail matched in many photos is still only one piece of evidence.
-                let agreeing = Set(result.inliers.map { details[$0] }).count
-                let kept = now[photo].map { c in result.inliers.filter { Self.error(c, world[$0], positions[$0]) < 12 }.count } ?? 0
-                return (result.camera, agreeing, kept * 2 < result.inliers.count)
+                let details = zip(views, result.inliers).map { v, inliers in Set(inliers.map { v.details[$0] }).count }.reduce(0, +)
+                let total = result.inliers.map(\.count).reduce(0, +), kept = current.map { zip($0, result.inliers).map { Set($0).intersection($1).count }.reduce(0, +) } ?? 0
+                return (result.camera, details, kept * 2 < total)
             }
         }
+        func place(_ group: Int, _ camera: Camera) { for i in members[group] { cameras[i] = follow(i, members[group][0], camera) } }
 
         func placedCount() -> Int { cameras.count { $0 != nil } }
         /// Places the photos without a camera, then solves for all, and takes back those that are not tied to the rest. Returns
@@ -282,14 +325,14 @@ public final class CameraRefiner {
             // many more, so photos with the most go first, and starting cameras veto what contradicts them.
             var unsolved = 0
             while cameras.contains(where: { $0 == nil }) {
-                let open = cameras.indices.filter { cameras[$0] == nil }
-                let done = 0.65 + 0.15 * (1 - Double(open.count) / Double(cameras.count))
+                let open = members.indices.filter { cameras[members[$0][0]] == nil }
+                let done = 0.65 + 0.15 * (1 - Double(open.count) / Double(members.count))
                 try progress(done)
                 let found = try locate(open, tracks)
                 guard let fewest = [200, 100, 50, 25].first(where: { least in found.contains { ($0?.details ?? 0) >= least } }) else { break }
                 var count = 0, isNew = false
                 for (i, result) in zip(open, found) {
-                    if let result, result.details >= fewest { cameras[i] = result.camera; count += 1; isNew = isNew || !isKnown[lensOf[i]] }
+                    if let result, result.details >= fewest { place(i, result.camera); count += 1; isNew = isNew || !isKnown[lensOf[members[i][0]]] }
                 }
                 log.append("placed \(count) of \(open.count) photos, with at least \(fewest) points each")
                 unsolved += count
@@ -300,16 +343,16 @@ public final class CameraRefiner {
                 watch?(cameras, points)
                 tracks = try connect()
                 // Solving again is only worth its time once enough has changed.
-                if unsolved * 5 > cameras.count || isNew, cameras.contains(where: { $0 == nil }) {
+                if unsolved * 5 > members.count || isNew, cameras.contains(where: { $0 == nil }) {
                     try solve(&tracks, [(8, 2)], iterations: 10, share: done...done)
                     unsolved = 0
                 }
             }
             // The first photos had little to go by, and may have settled in the wrong place. Now their true neighbors are known.
-            let settled = cameras.indices.filter { cameras[$0] != nil }
+            let settled = members.indices.filter { cameras[members[$0][0]] != nil }
             var corrected = Set<Int>()
             for (i, result) in zip(settled, try locate(settled, tracks)) {
-                if let result, result.moved, result.details >= 50 { cameras[i] = result.camera; corrected.insert(i) }
+                if let result, result.moved, result.details >= 50 { place(i, result.camera); corrected.formUnion(members[i]) }
             }
             if !corrected.isEmpty {
                 log.append("moved \(corrected.count) photos to where their neighbors put them")
@@ -353,7 +396,8 @@ public final class CameraRefiner {
         let final = cameras
         let found = try Self.triangulate(tracks, final, limit: 2).compactMap { $0 }
         let placed = urls.indices.filter { final[$0] != nil }
-        let gains = ColorMatch.gains(cameras.count, found.map(\.0))
+        let shared = ColorMatch.gains(members.count, found.map { Track(observations: $0.0.observations.map { var o = $0; o.photo = groupOf[o.photo]; return o }) })
+        let gains = groupOf.map { shared[$0] }
         var support = [Int](repeating: 0, count: cameras.count)
         var output: [ColmapScene.Point] = [], errors: [Float] = [], depths: [Float] = []
         for (track, position) in found {
@@ -390,8 +434,8 @@ public final class CameraRefiner {
     }
 
     /// Pairs each photo with the ones whose embeddings point in the most similar direction. Photos in `core`, which start
-    /// with a camera, are also paired with the most similar ones among themselves.
-    public static func similar(_ embeddings: [[Float]], core: [Int] = [], neighbors: Int = 24) -> [(Int, Int)] {
+    /// with a camera, are also paired with the most similar ones among themselves. Those with the same number in `apart` never are.
+    public static func similar(_ embeddings: [[Float]], core: [Int] = [], neighbors: Int = 24, apart: [Int?]? = nil) -> [(Int, Int)] {
         let unit = embeddings.map { e -> [Float] in
             let length = e.reduce(0) { $0 + $1 * $1 }.squareRoot()
             return e.map { $0 / length }
@@ -403,7 +447,7 @@ public final class CameraRefiner {
                 for k in unit[i].indices { sum += unit[i][k] * unit[j][k] }
                 return sum
             }
-            let ranked = (0..<n).filter { $0 != i }.sorted { scores[$0] > scores[$1] }
+            let ranked = (0..<n).filter { $0 != i && (apart?[i] == nil || apart![i] != apart![$0]) }.sorted { scores[$0] > scores[$1] }
             return Array(ranked.prefix(neighbors)) + (inCore.contains(i) ? ranked.filter(inCore.contains).prefix(neighbors) : [])
         }
         return pairs(chosen)

@@ -7,14 +7,22 @@ public final class PhotoSet {
     let processor: ImageProcessor
     /// Bytes of decoded photos to keep.
     private let room: Int
+    /// By the number of the first photo from the same file or frame, which `sources` tells for each
     private var kept: [Int: DecodedPhoto] = [:]
+    private let sources: [Int]
     private var used = 0
-    private static let atOnce = 16
+    private var atOnce: Int { infos.contains { $0.side != nil } ? 48 : 16 }
 
     public convenience init(_ infos: [PhotoInfo], device: MTLDevice) throws { try self.init(infos, processor: ImageProcessor(gpu: GPU(device: device))) }
 
     init(_ infos: [PhotoInfo], processor: ImageProcessor, room: Int = Int(ProcessInfo.processInfo.physicalMemory / 5)) {
         (self.infos, self.processor, self.room) = (infos, processor, room)
+        var first: [String: Int] = [:]
+        sources = infos.enumerated().map { i, info in
+            if let known = first[info.source] { return known }
+            first[info.source] = i
+            return i
+        }
     }
 
     /// The photo's size with its longest side at most `limit`. Never larger than the photo.
@@ -28,12 +36,15 @@ public final class PhotoSet {
     /// Calls `body` with a few finished images at a time, in order.
     func process(_ photos: [Int], _ request: (Int) -> (view: ImageProcessor.View, width: Int, height: Int),
                  _ body: ([(photo: Int, image: PixelImage)]) throws -> Void) throws {
-        for start in stride(from: 0, to: photos.count, by: Self.atOnce) {
-            let batch = Array(photos[start..<min(start + Self.atOnce, photos.count)])
+        let atOnce = atOnce
+        for start in stride(from: 0, to: photos.count, by: atOnce) {
+            let batch = Array(photos[start..<min(start + atOnce, photos.count)])
             let decoded = try decode(batch)
             let images = try processor.process(zip(batch, decoded).map { i, photo in
                 let r = request(i)
-                return (photo, r.view, r.width, r.height)
+                guard let side = self.infos[i].side, case .crop(let origin, let size) = r.view else { return (photo, r.view, r.width, r.height) }
+                let half = Float(self.infos[i].width) / 2, scale = SIMD2(Float(r.width), Float(r.height)) / size
+                return (photo, .side(side, focal: half * scale, center: (half - origin) * scale), r.width, r.height)
             })
             try body(Array(zip(batch, images)))
         }
@@ -50,7 +61,7 @@ public final class PhotoSet {
     func forget() { (kept, used) = ([:], 0) }
 
     private func decode(_ photos: [Int]) throws -> [DecodedPhoto] {
-        let missing = photos.filter { kept[$0] == nil }, infos = infos
+        let wanted = Set(photos.map { sources[$0] }).sorted(), missing = wanted.filter { kept[$0] == nil }, infos = infos
         nonisolated(unsafe) let device = processor.gpu.device
         let files = missing.filter { infos[$0].time == nil }
         var new = Dictionary(uniqueKeysWithValues: zip(files, try concurrentMap(files.count) { k in
@@ -67,7 +78,7 @@ public final class PhotoSet {
                 try zip(groups[k], Movie.frames(infos[groups[k][0]].url, groups[k].map { infos[$0].time! })).map { try DecodedPhoto($1, infos[$0], device: device) }
             }
         })) { for (i, photo) in zip(group, photos) { new[i] = photo } }
-        let result = photos.map { kept[$0] ?? new[$0]! }
+        let result = photos.map { kept[sources[$0]] ?? new[sources[$0]]! }
         for (i, photo) in new where used + photo.pixels.length <= room {
             kept[i] = photo
             used += photo.pixels.length

@@ -6,6 +6,8 @@ import Synchronization
 enum Movie {
     /// How far the picture should move from one photo to the next, as a share of its width, and how many photos to aim for.
     private static let spacing: Float = 0.05, wanted = 60...250
+    /// Each panorama is six photos.
+    private static let wantedPanoramas = 60...100
     /// Less than this between two photos adds nothing.
     private static let smallestSpacing: Float = 0.015
 
@@ -18,17 +20,69 @@ enum Movie {
     }
 
     static func photos(_ url: URL, _ progress: (Double) throws -> Void) throws -> [PhotoInfo] {
+        // The decoder knows best how large its frames are.
+        if let length = try? length(url), let whole = try? Movie.frames(url, [CMTime(seconds: length / 2, preferredTimescale: 600)])[0],
+           Panorama.isOne(width: whole.width, height: whole.height, small: { whole }) {
+            let frames = try look(url, length, progress)
+            return pick(frames, wanted: wantedPanoramas).flatMap { PhotoInfo(movie: url, time: frames[$0].time, width: whole.width, height: whole.height).sides(isPanorama: true) }
+        }
         let frames = try scan(url, progress), chosen = pick(frames)
         guard let first = chosen.first else { throw GossamerError.scene("\(url.lastPathComponent) can't be read") }
-        // The decoder knows best how large its frames are.
         let size = try Movie.frames(url, [frames[first].time])[0]
         return chosen.map { PhotoInfo(movie: url, time: frames[$0].time, width: size.width, height: size.height) }
     }
 
+    private static func length(_ url: URL) throws -> Double {
+        nonisolated(unsafe) var seconds = 0.0
+        try wait { seconds = try await AVURLAsset(url: url).load(.duration).seconds }
+        return seconds
+    }
+
+    /// Frames that can be read without the ones before them, up to `most`, or evenly spaced ones if there are few.
+    private static func quickTimes(_ url: URL, _ length: Double, most: Int) -> [CMTime] {
+        nonisolated(unsafe) var times: [CMTime] = []
+        try? wait {
+            guard let track = try await AVURLAsset(url: url).loadTracks(withMediaType: .video).first, track.canProvideSampleCursors, let cursor = track.makeSampleCursorAtFirstSampleInDecodeOrder() else { return }
+            repeat { if cursor.currentSampleSyncInfo.sampleIsFullSync.boolValue { times.append(cursor.presentationTimeStamp) } } while cursor.stepInDecodeOrder(byCount: 1) == 1
+        }
+        let few = min(Int(length * 2), wantedPanoramas.lowerBound * 2)
+        if times.count < few { times = (0..<max(few, 1)).map { CMTime(seconds: (Double($0) + 0.5) * length / Double(max(few, 1)), preferredTimescale: 600) } }
+        let count = min(times.count, most)
+        return (0..<count).map { times[$0 * times.count / count] }
+    }
+
+    /// Like `scan`, but only sees about one frame per second. Panoramas are huge, and from one frame to the next too little moves to be measured.
+    private static func look(_ url: URL, _ length: Double, _ progress: (Double) throws -> Void) throws -> [Frame] {
+        let times = quickTimes(url, length, most: 400), (w, h, atOnce) = (640, 320, 32)
+        let scorer = try FrameScorer(width: w, height: h, gpu: GPU(device: MTLCreateSystemDefaultDevice()!))
+        for start in stride(from: 0, to: times.count, by: atOnce) {
+            try progress(Double(start) / Double(times.count))
+            let some = Array(times[start..<min(start + atOnce, times.count)])
+            let images = try concurrentMap((some.count + 3) / 4) { k in try frames(url, Array(some[k * 4..<min(k * 4 + 4, some.count)]), longestSide: w) }.flatMap { $0 }
+            for image in images {
+                var made: CVPixelBuffer?
+                CVPixelBufferCreate(nil, w, h, kCVPixelFormatType_OneComponent8, [kCVPixelBufferMetalCompatibilityKey: true, kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &made)
+                guard let made else { throw GossamerError.gpu("not enough memory for the movie") }
+                CVPixelBufferLockBaseAddress(made, [])
+                CGContext(data: CVPixelBufferGetBaseAddress(made), width: w, height: h, bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(made), space: CGColorSpaceCreateDeviceGray(),
+                          bitmapInfo: CGImageAlphaInfo.none.rawValue)?.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+                CVPixelBufferUnlockBaseAddress(made, [])
+                try scorer.add(made)
+            }
+        }
+        try scorer.finish()
+        try progress(1)
+        var way: Float = 0
+        return zip(times, scorer.scores).enumerated().map { i, found in
+            if i > 0 { way += max(found.1.movement, 0.0005) } // Far things hardly move, though the camera does
+            return Frame(time: found.0, way: way, sharpness: found.1.sharpness)
+        }
+    }
+
     /// Indices of the frames to use: the sharpest near each of a number of evenly spaced places along the way.
-    static func pick(_ frames: [Frame]) -> [Int] {
+    static func pick(_ frames: [Frame], wanted: ClosedRange<Int> = Self.wanted) -> [Int] {
         guard let way = frames.last?.way, way > 0 else { return frames.isEmpty ? [] : [0] }
-        let count = min(max(Int(way / spacing), wanted.lowerBound), wanted.upperBound, max(Int(way / smallestSpacing), 1))
+        let count = min(max(Int(way / spacing), wanted.lowerBound), wanted.upperBound, max(Int(way / (wanted == Self.wanted ? smallestSpacing : 0.002)), 1))
         let step = way / Float(count)
         var chosen: [Int] = [], i = 0
         for k in 0...count {

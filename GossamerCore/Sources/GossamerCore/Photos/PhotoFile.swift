@@ -18,6 +18,8 @@ public struct PhotoInfo: Sendable, Identifiable {
     public let url: URL
     /// Where in the movie the frame is.
     public let time: CMTime?
+    /// Which side of a panorama this is, if it is one.
+    let side: Panorama.Side?
     /// Upright size in pixels.
     public let width, height: Int
     let lens: Lens
@@ -30,7 +32,7 @@ public struct PhotoInfo: Sendable, Identifiable {
               let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let w = info[kCGImagePropertyPixelWidth] as? Int, let h = info[kCGImagePropertyPixelHeight] as? Int, w > 0, h > 0
         else { throw GossamerError.scene("\(url.lastPathComponent) can't be read") }
-        (self.url, time) = (url, nil)
+        (self.url, time, side) = (url, nil, nil)
         orientation = (info[kCGImagePropertyOrientation] as? UInt32).flatMap(CGImagePropertyOrientation.init) ?? .up
         (width, height) = orientation.swapsAxes ? (h, w) : (w, h)
         let exif = info[kCGImagePropertyExifDictionary] as? [CFString: Any], tiff = info[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
@@ -42,17 +44,28 @@ public struct PhotoInfo: Sendable, Identifiable {
     }
 
     init(movie: URL, time: CMTime, width: Int, height: Int) {
-        (url, self.time, self.width, self.height, orientation) = (movie, time, width, height, .up)
+        (url, self.time, side, self.width, self.height, orientation) = (movie, time, nil, width, height, .up)
         lens = Lens(width: width, height: height, model: movie.path, focalLength: 0, focalLength35: 0)
         exposure = nil
     }
 
-    public var id: String { url.standardizedFileURL.path + (time.map { "@\($0.seconds)" } ?? "") }
+    private init(_ side: Panorama.Side, of whole: PhotoInfo) {
+        let edge = Panorama.edge(width: whole.width)
+        (url, time, self.side, width, height, orientation, exposure) = (whole.url, whole.time, side, edge, edge, .up, whole.exposure)
+        lens = Lens(width: edge, height: edge, model: whole.lens.model + " side", focalLength: 0, focalLength35: 0)
+    }
+
+    /// The six sides if this is a panorama, else just this.
+    func sides(isPanorama: Bool) -> [PhotoInfo] { isPanorama ? Panorama.Side.allCases.map { PhotoInfo($0, of: self) } : [self] }
+
+    /// What to decode for it. The sides of a panorama have it in common.
+    var source: String { url.standardizedFileURL.path + (time.map { "@\($0.seconds)" } ?? "") }
+    public var id: String { source + (side.map { "#\($0.name)" } ?? "") }
 
     /// The file's name, with the time for frames of a movie.
     public var name: String {
-        guard let seconds = time?.seconds else { return url.lastPathComponent }
-        return url.lastPathComponent + String(format: " at %d:%04.1f", Int(seconds) / 60, seconds.truncatingRemainder(dividingBy: 60))
+        let place = time.map { String(format: " at %d:%04.1f", Int($0.seconds) / 60, $0.seconds.truncatingRemainder(dividingBy: 60)) } ?? ""
+        return url.lastPathComponent + place + (side.map { ", \($0.name)" } ?? "")
     }
 
     /// Numbers the lenses, from 0.
@@ -67,6 +80,11 @@ public struct PhotoInfo: Sendable, Identifiable {
 
     /// A small upright copy to show. Blocks while it reads.
     public func thumbnail(longestSide: Int) -> CGImage? {
+        guard let side else { return whole(longestSide: longestSide) }
+        return whole(longestSide: longestSide * 3).flatMap { Panorama.show(side, of: $0, edge: longestSide) }
+    }
+
+    private func whole(longestSide: Int) -> CGImage? {
         if let time { return try? Movie.frames(url, [time], longestSide: longestSide)[0] }
         return CGImageSourceCreateWithURL(url as CFURL, nil).flatMap {
             CGImageSourceCreateThumbnailAtIndex($0, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
@@ -100,6 +118,9 @@ struct DecodedPhoto: @unchecked Sendable { // Never written after decoding.
     let orientation: CGImagePropertyOrientation
     /// Nil if the pixels are sRGB already.
     let space: CGColorSpace?
+
+    /// Upright sRGB pixels
+    init(pixels: MTLBuffer, width: Int, height: Int) { (self.pixels, self.width, self.height, orientation, space) = (pixels, width, height, .up, nil) }
 
     init(_ info: PhotoInfo, device: MTLDevice) throws {
         guard let source = CGImageSourceCreateWithURL(info.url as CFURL, nil),
@@ -174,8 +195,11 @@ extension PhotoInfo {
         var seen = Set(known.map(\.url.standardizedFileURL.path))
         files = files.filter { seen.insert($0.standardizedFileURL.path).inserted }
         movies = movies.filter { seen.insert($0.standardizedFileURL.path).inserted }
-        let new = files, read = try! concurrentMap(new.count) { try? PhotoInfo(new[$0]) }
-        var photos = known + read.compactMap { $0 }, unreadable = zip(new, read).filter { $0.1 == nil }.map(\.0.lastPathComponent)
+        let new = files, read = try! concurrentMap(new.count) { i -> [PhotoInfo]? in
+            guard let photo = try? PhotoInfo(new[i]) else { return nil }
+            return photo.sides(isPanorama: Panorama.isOne(width: photo.width, height: photo.height) { photo.whole(longestSide: 512) })
+        }
+        var photos = known + read.compactMap { $0 }.joined(), unreadable = zip(new, read).filter { $0.1 == nil }.map(\.0.lastPathComponent)
         for (i, movie) in movies.enumerated() {
             var stop: (any Error)?
             do {
@@ -187,7 +211,9 @@ extension PhotoInfo {
         }
         photos.sort {
             let order = $0.url.path.localizedStandardCompare($1.url.path)
-            return order == .orderedSame ? $0.time ?? .zero < $1.time ?? .zero : order == .orderedAscending
+            guard order == .orderedSame else { return order == .orderedAscending }
+            let (a, b) = ($0.time ?? .zero, $1.time ?? .zero)
+            return a == b ? $0.side?.rawValue ?? 0 < $1.side?.rawValue ?? 0 : a < b
         }
         return (photos, unreadable)
     }

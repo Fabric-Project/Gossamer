@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
+	<key>SUFeedURL</key>
+	<string>https://fabric-project.github.io/gossamer/sparkle/appcast.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>LS/B4r0KdYmY6Xs1UiQ5dcKdUugyv6gu3z2GxESju6c=</string>
+</dict>
+</plist>

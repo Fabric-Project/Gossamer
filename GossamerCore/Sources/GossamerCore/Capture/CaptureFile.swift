@@ -35,7 +35,7 @@ public struct CaptureFile: Sendable {
             let asset = AVURLAsset(url: url)
             guard let item = AVMetadataItem.metadataItems(from: try await asset.loadMetadata(for: .quickTimeMetadata), filteredByIdentifier: AVMetadataIdentifier(CaptureKeys.info)).first,
                   let text = try await item.load(.stringValue) else { return }
-            let info = try JSONDecoder().decode(CaptureInfo.self, from: Data(text.utf8))
+            var info = try JSONDecoder().decode(CaptureInfo.self, from: Data(text.utf8))
             var videos: [CMPersistentTrackID] = [], depth: CMPersistentTrackID?, transform = CGAffineTransform.identity
             for track in try await asset.loadTracks(withMediaType: .video) {
                 guard let format = try await track.load(.formatDescriptions).first else { continue }
@@ -43,7 +43,9 @@ public struct CaptureFile: Sendable {
                 if videos.isEmpty { transform = try await track.load(.preferredTransform) }
                 videos.append(track.trackID)
             }
-            guard videos.count == info.lenses.count, !videos.isEmpty else { return }
+            // A camera that never delivered leaves no track. It can't be the first one: without that, nothing is saved.
+            guard !videos.isEmpty, videos.count <= info.lenses.count else { return }
+            info.lenses.removeLast(info.lenses.count - videos.count)
             found = (info, videos, depth, transform)
         }
         guard let found else { return nil }

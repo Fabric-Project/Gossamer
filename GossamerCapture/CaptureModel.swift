@@ -79,8 +79,15 @@ import UIKit
                 if isOver { self?.recorder.stop() }
             }
         }
+        await recorder.warmUp()
         take(part: part)
         await startCameras()
+        #if DEBUG // To test on a phone from a Mac: records for as many seconds, then prints what happened.
+        if let seconds = ProcessInfo.processInfo.environment["GOSSAMER_RECORD"].flatMap(Double.init) {
+            mode = .moving // Or it would make a splat right away
+            Task { try? await Task.sleep(for: .seconds(4)); press(); try? await Task.sleep(for: .seconds(seconds)); press() }
+        }
+        #endif
         pulse = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in Task { @MainActor in self?.tellStatus() } }
     }
 

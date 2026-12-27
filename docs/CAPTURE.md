@@ -8,7 +8,7 @@ view of a moving scene together with other iPhones (4D), for Gossamer on a Mac t
 | Question | Choice | Why |
 |---|---|---|
 | Which cameras | The LiDAR depth camera, which includes the wide one, plus telephoto or ultra wide | The wide camera can't run next to it: it is the same camera. What a phone allows is asked of it (`supportedMultiCamDeviceSets`), with fallbacks |
-| Depth in the file | Its own movie track of raw 16-bit floats, in meters | Lossless without a copy, about 5 MB/s. In a test, Apple's depth HEVC was off by 5 to 90 cm |
+| Depth in the file | Its own movie track of raw 16-bit floats, in meters | Lossless, about 5 MB/s. In a test, Apple's depth HEVC was off by 5 to 90 cm |
 | Clock | Cristian's algorithm against the main phone, over Multipeer Connectivity | Bluetooth and Wi-Fi, with or without a network. The answer with the shortest way back is the best one, and its error is known |
 | Start | "Record at this time", 1.5 s ahead | However long the message takes, all start at the same moment. Second 0 of every movie is that moment |
 | Sound | Uncompressed, one channel | For lining up movies by sound, codecs would add their own delay |
@@ -69,13 +69,20 @@ A splat made on the phone uses 80 frames, 960 pixels and 300,000 splats. On a Ma
 
 ## From lens to disk
 
-- Frames are never copied or converted. The camera fills IOSurfaces from its own pool, and the HEVC encoder reads the same surfaces. They are
+- Video is never copied or converted. The camera fills IOSurfaces from its own pool, and the HEVC encoder reads the same surfaces. They are
   in the format that both prefer: 4:2:0 with Apple's lossless compression, or without it if the phone doesn't offer that.
 - All outputs arrive on one queue, which only hands them on. Nothing else runs there, or the camera's pool would run dry.
+- Depth is copied once, 150 KB a frame. It isn't encoded, so the writer keeps what it gets until it writes a chunk. When those were LiDAR's
+  own buffers, it ran out of them twice a second, and a tenth of its frames never came.
+- The first movie an app writes makes iOS load the encoder. With Xcode's debugger attached, that stopped the whole app for 11 s, and the take
+  failed. So the app writes a tiny movie and throws it away before it starts the cameras: 0.1 s, or 8 s with a debugger. The cameras
+  themselves then take 0.4 s, or 12 s.
+- A phone that is late starts its movie later, and says so in `CaptureInfo`.
 - `AVCaptureDataOutputSynchronizer` pairs depth with the wide frame of the same moment. The other camera has its own shutter, so waiting for it
   would only hold on to buffers.
 - Times are the camera's own. The session's clock may be the microphone's, so what comes from elsewhere is converted to it.
-- Formats must fit `hardwareCost`. If they don't, the next smaller ones are tried. `systemPressureCost` may go up to 2: takes are short, and
+- Formats must fit `hardwareCost`. If they don't, the next smaller ones are tried. An iPhone 14 Pro runs both cameras at 1920 x 1440 and
+  30 frames a second with LiDAR at a cost of 0.5, and a pressure of 0.22. `systemPressureCost` may go up to 2: takes are short, and
   at 1, a phone that can't film forever would drop to small pictures. How long that lasts has yet to be measured on a phone.
 - Stabilization is off, for it bends the picture. Focus, exposure and white balance are locked while recording.
 - If the encoder falls behind, frames are dropped and counted. The camera is never blocked.

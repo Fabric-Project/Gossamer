@@ -31,6 +31,15 @@ public final class TakeRecorder: @unchecked Sendable { // Everything happens on 
         }
     }
 
+    /// Has the system load what a take needs, so that it doesn't stop the cameras later. Do it before they start.
+    public func warmUp() async {
+        let begun = hostNanoseconds()
+        motion.startDeviceMotionUpdates()
+        await CaptureWriter.warmUp()
+        motion.stopDeviceMotionUpdates()
+        CaptureLog.note(String(format: "warmed up in %.2f s", Double(hostNanoseconds() - begun) / 1e9))
+    }
+
     public struct Phone: Sendable {
         public var id: UUID, name, model: String, isMain: Bool
         public init(id: UUID, name: String, model: String, isMain: Bool) { (self.id, self.name, self.model, self.isMain) = (id, name, model, isMain) }
@@ -55,14 +64,17 @@ public final class TakeRecorder: @unchecked Sendable { // Everything happens on 
                 var setup = CaptureWriter.Setup(url: folder.appending(path: Self.fileName(info)), info: info, frameRate: cameras.frameRate, depth: cameras.depth, hasSound: cameras.hasSound,
                                                 clock: self.cameras.clock, start: new.start)
                 setup.quarterTurns = quarterTurns
-                writer = try CaptureWriter(setup)
+                let asked = hostNanoseconds(), made = try CaptureWriter.ready(setup)
+                CaptureLog.note(String(format: "writer ready in %.0f ms, movie starts %.0f ms after the take", Double(hostNanoseconds() - asked) / 1e6, Double(made.setup.start - new.start) / 1e6))
+                writer = made
                 (take, self.shared, hasStarted) = (new, shared, false)
                 self.cameras.lock(true)
                 startMotion()
                 startTicking()
                 report?(.armed)
             } catch {
-                report?(.failed(error.localizedDescription))
+                CaptureLog.note("no take: " + CaptureLog.describe(error))
+                report?(.failed(CaptureLog.describe(error)))
             }
         }
     }
@@ -103,6 +115,7 @@ public final class TakeRecorder: @unchecked Sendable { // Everything happens on 
 
     private func finish() {
         guard let writer else { return }
+        CaptureLog.note("ending the take: \(writer.summary)")
         let (url, dropped, isEmpty) = (writer.setup.url, writer.dropped, writer.frames == 0)
         (self.writer, take, shared) = (nil, nil, nil)
         motion.stopDeviceMotionUpdates()
@@ -112,10 +125,13 @@ public final class TakeRecorder: @unchecked Sendable { // Everything happens on 
         guard !isEmpty else {
             writer.cancel()
             try? FileManager.default.removeItem(at: url)
-            report?(.failed(writer.error?.localizedDescription ?? "The take ended before it began."))
+            report?(.failed(writer.error.map(CaptureLog.describe) ?? "The take ended before it began."))
             return
         }
-        writer.finish { [report] error in report?(error.map { .failed($0.localizedDescription) } ?? .saved(url, dropped: dropped)) }
+        writer.finish { [report] error in
+            CaptureLog.note("take ended: \(error.map(CaptureLog.describe) ?? "saved"), \(dropped) dropped")
+            report?(error.map { .failed(CaptureLog.describe($0)) } ?? .saved(url, dropped: dropped))
+        }
     }
 
     private func startMotion() {

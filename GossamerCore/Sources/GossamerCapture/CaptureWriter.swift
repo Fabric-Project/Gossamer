@@ -46,7 +46,7 @@ public final class CaptureWriter {
     private let videos: [Track], depth, sound: Track?, timecode, motion, lens, clock: Track
     private let motionAdaptor, lensAdaptor, clockAdaptor: AVAssetWriterInputMetadataAdaptor
     private let timecodeFormat: CMTimeCodeFormatDescription
-    private var depthFormat: CMVideoFormatDescription?
+    private var depthFormat: CMVideoFormatDescription?, depthPool: CVPixelBufferPool?
     private var lastLens: [Int: LensSample] = [:]
     private var motions: [MotionSample] = []
     private var isFinishing = false
@@ -111,6 +111,58 @@ public final class CaptureWriter {
         addTimecode(until: start)
     }
 
+    /// A writer that is ready before its movie starts. If that moment has passed, because the phone joined late or was slow, the movie starts later:
+    /// one whose first seconds are missing from only some tracks may not be saved at all.
+    public static func ready(_ setup: Setup, now: () -> Int64 = hostNanoseconds) throws -> CaptureWriter {
+        var setup = setup
+        for isLast in [false, false, true] {
+            let late = now() - setup.start
+            if late > 0 {
+                let shift = late + 100_000_000
+                setup.start += shift
+                setup.info.start += shift
+                setup.info.date += Double(shift) / 1e9
+            }
+            let writer = try CaptureWriter(setup)
+            if isLast || now() - setup.start < 200_000_000 { return writer }
+            writer.cancel() // It took so long that the movie would have begun without it. The next one is faster.
+            try? FileManager.default.removeItem(at: setup.url)
+        }
+        fatalError("The last one is always returned.")
+    }
+
+    /// Writes a tiny movie and throws it away. The first one makes the system load its encoder, which may take seconds, and stops everything meanwhile if a
+    /// debugger is attached. Better before a take than in it.
+    public static func warmUp(width: Int = 1920, height: Int = 1440) async {
+        let url = FileManager.default.temporaryDirectory.appending(path: "warm-up-\(UUID().uuidString).mov"), start = hostNanoseconds()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let lenses = [CaptureInfo.LensName.wide, .telephoto].map { CaptureInfo.Lens(name: $0, width: width, height: height) }
+        let info = CaptureInfo(take: UUID(), phone: UUID(), phoneName: "", model: "", isMain: true, start: start, clockError: 0, date: Date(), lenses: lenses)
+        let size = CMVideoDimensions(width: 320, height: 240)
+        guard let writer = try? CaptureWriter(.init(url: url, info: info, frameRate: 30, depth: size, hasSound: false, clock: CMClockGetHostTimeClock(), start: start)),
+              let picture = blank(width, height, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange), let depth = blank(320, 240, kCVPixelFormatType_DepthFloat16) else { return }
+        var format: CMVideoFormatDescription?
+        CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: picture, formatDescriptionOut: &format)
+        guard let format else { return }
+        for k in 0..<3 {
+            let host = start + Int64(k) * 33_333_333, time = CMTime(value: host, timescale: 1_000_000_000)
+            var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: time, decodeTimeStamp: .invalid), sample: CMSampleBuffer?
+            CMSampleBufferCreateReadyWithImageBuffer(allocator: nil, imageBuffer: picture, formatDescription: format, sampleTiming: &timing, sampleBufferOut: &sample)
+            if let sample { for i in 0..<2 { writer.addVideo(sample, lens: i) } }
+            writer.addDepth(depth, at: time)
+            writer.addLens(LensSample(time: 0, lens: 0), at: time)
+            writer.addClock(shared: host, error: 0, at: host)
+        }
+        writer.end(at: start + 100_000_000)
+        await withCheckedContinuation { next in writer.finish { _ in next.resume() } }
+    }
+
+    private static func blank(_ width: Int, _ height: Int, _ format: OSType) -> CVPixelBuffer? {
+        var pixels: CVPixelBuffer?
+        CVPixelBufferCreate(nil, width, height, format, [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary] as CFDictionary, &pixels)
+        return pixels
+    }
+
     private static func upright(_ turns: Int, _ width: Int, _ height: Int) -> CGAffineTransform {
         let (w, h) = (CGFloat(width), CGFloat(height))
         return switch (turns % 4 + 4) % 4 {
@@ -158,6 +210,13 @@ public final class CaptureWriter {
     /// The movie ends here, by the clock of `hostNanoseconds`. Frames until then may still arrive.
     public func end(at host: Int64) { stop = max(Self.time(host, on: setup.clock), start) }
 
+    /// How far each track got, for the log
+    var summary: String {
+        let all: [(String, Track?)] = videos.enumerated().map { ("video \($0)", $1) } + [("depth", depth), ("sound", sound), ("timecode", timecode), ("motion", motion), ("lens", lens), ("clock", clock)]
+        return "status \(writer.status.rawValue), \(frames) frames, \(dropped) dropped, " + all.compactMap { name, track in track.map { String(format: "\(name) %.3f s", ($0.next - start).seconds) } }.joined(separator: ", ")
+            + (writer.error.map { ", " + CaptureLog.describe($0) } ?? "")
+    }
+
     /// Whether everything until the end arrived
     public var isComplete: Bool { stop != nil && videos.allSatisfy(\.isDone) && depth?.isDone ?? true && sound?.isDone ?? true }
     public var error: (any Error)? { writer.status == .failed ? writer.error : nil }
@@ -182,6 +241,7 @@ public final class CaptureWriter {
 
     public func addDepth(_ pixels: CVPixelBuffer, at time: CMTime) {
         guard let depth, takes(depth, time, until(time, rate: min(setup.frameRate, 30))) else { return }
+        let pixels = copy(pixels) ?? pixels
         if depthFormat.map({ !CMVideoFormatDescriptionMatchesImageBuffer($0, imageBuffer: pixels) }) ?? true {
             CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: pixels, formatDescriptionOut: &depthFormat)
         }
@@ -189,6 +249,24 @@ public final class CaptureWriter {
         guard let depthFormat else { return }
         CMSampleBufferCreateReadyWithImageBuffer(allocator: nil, imageBuffer: pixels, formatDescription: depthFormat, sampleTiming: &timing, sampleBufferOut: &sample)
         if let sample, depth.input.append(sample) { depth.next = time + CMTime(value: 1, timescale: Self.timescale) }
+    }
+
+    /// Depth isn't encoded, so the writer would hold on to LiDAR's own few buffers until it writes them down. A copy is only 150 KB.
+    private func copy(_ source: CVPixelBuffer) -> CVPixelBuffer? {
+        let (w, h) = (CVPixelBufferGetWidth(source), CVPixelBufferGetHeight(source))
+        if depthPool == nil {
+            CVPixelBufferPoolCreate(nil, nil, [kCVPixelBufferWidthKey: w, kCVPixelBufferHeightKey: h, kCVPixelBufferPixelFormatTypeKey: CVPixelBufferGetPixelFormatType(source),
+                                               kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary] as CFDictionary, &depthPool)
+        }
+        var result: CVPixelBuffer?
+        guard let depthPool, CVPixelBufferPoolCreatePixelBuffer(nil, depthPool, &result) == kCVReturnSuccess, let result else { return nil }
+        CVPixelBufferLockBaseAddress(source, .readOnly)
+        CVPixelBufferLockBaseAddress(result, [])
+        defer { CVPixelBufferUnlockBaseAddress(result, []); CVPixelBufferUnlockBaseAddress(source, .readOnly) }
+        guard let from = CVPixelBufferGetBaseAddress(source), let to = CVPixelBufferGetBaseAddress(result) else { return nil }
+        let (a, b) = (CVPixelBufferGetBytesPerRow(source), CVPixelBufferGetBytesPerRow(result))
+        for y in 0..<h { memcpy(to + y * b, from + y * a, min(a, b)) }
+        return result
     }
 
     public func addSound(_ sample: CMSampleBuffer) {

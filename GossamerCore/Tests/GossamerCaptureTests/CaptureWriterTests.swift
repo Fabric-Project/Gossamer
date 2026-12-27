@@ -189,5 +189,59 @@ import Testing
         #expect(try file.depths(at: [CMTime(value: 125, timescale: 10)])[0] != nil)
     }
 
+    /// A camera or the microphone may stop, or never start. What the others see must be saved all the same.
+    @Test(arguments: [0, 20]) func silentCamerasRuinNothing(frames: Int) async throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: "take-\(UUID().uuidString).mov"), start = hostNanoseconds() + 200_000_000
+        defer { try? FileManager.default.removeItem(at: url) }
+        let lens = CaptureInfo.Lens(name: .wide, width: Self.size.width, height: Self.size.height)
+        var second = lens
+        second.name = .telephoto
+        let info = CaptureInfo(take: UUID(), phone: UUID(), phoneName: "Anna", model: "iPhone", isMain: true, start: start, clockError: 0, date: Date(timeIntervalSince1970: 7200), lenses: [lens, second])
+        let writer = try CaptureWriter(.init(url: url, info: info, frameRate: 30, depth: Self.depthSize, hasSound: true, clock: CMClockGetHostTimeClock(), start: start))
+        writer.end(at: start + 9_000_000_000)
+        for k in 0...270 {
+            let at = start + Int64(k) * 33_333_333, time = CMTime(value: at, timescale: 1_000_000_000)
+            while hostNanoseconds() < at { try await Task.sleep(for: .milliseconds(1)) }
+            writer.addVideo(Self.sample(Self.picture(100), time), lens: 0)
+            if k < frames { writer.addVideo(Self.sample(Self.picture(50), time), lens: 1) }
+            writer.addDepth(Self.depth(k), at: time)
+            writer.addLens(.init(time: 0, lens: 0, focal: [500 + Float(k), 500], center: [320, 240]), at: time)
+        }
+        let summary = writer.summary
+        let error = await withCheckedContinuation { next in writer.finish { next.resume(returning: $0) } }
+        try #require(error == nil, "\(error!) \(summary)")
+        #expect(writer.dropped == 0 && writer.frames >= 268, "\(summary)")
+        let length = try await AVURLAsset(url: url).load(.duration).seconds
+        #expect(abs(length - 9) < 0.05, "\(length)")
+        #expect(try #require(CaptureFile(url)).depths(at: [CMTime(value: 80, timescale: 10)])[0] != nil)
+    }
+
+    /// A phone may join late, or take long to get ready. Then its movie starts later, and says so.
+    @Test func lateStartsMoveTheMovie() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: "take-\(UUID().uuidString).mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let info = CaptureInfo(take: UUID(), phone: UUID(), phoneName: "Anna", model: "iPhone", isMain: true, start: 5_000_000_000, clockError: 0, date: Date(timeIntervalSince1970: 7200),
+                               lenses: [.init(name: .wide, width: Self.size.width, height: Self.size.height)])
+        func setup(_ start: Int64) -> CaptureWriter.Setup { .init(url: url, info: info, frameRate: 30, depth: nil, hasSound: false, clock: CMClockGetHostTimeClock(), start: start) }
+        // In time: nothing moves.
+        let early = try CaptureWriter.ready(setup(20_000_000_000), now: { 10_000_000_000 })
+        #expect(early.setup.start == 20_000_000_000 && early.setup.info == info)
+        early.cancel()
+        try? FileManager.default.removeItem(at: url)
+        // The first try takes 11 s, as with a debugger, and the next one no time.
+        var times: [Int64] = [10_000_000_000, 21_000_000_000, 21_000_000_000]
+        let late = try CaptureWriter.ready(setup(10_500_000_000), now: { times.count > 1 ? times.removeFirst() : times[0] })
+        #expect(late.setup.start == 21_100_000_000)
+        #expect(late.setup.info.start - info.start == 10_600_000_000 && abs(late.setup.info.date.timeIntervalSince(info.date) - 10.6) < 1e-6)
+        late.cancel()
+    }
+
+    @Test func warmingUpLeavesNothing() async {
+        let folder = FileManager.default.temporaryDirectory
+        func left() -> Int { ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).filter { $0.hasPrefix("warm-up") }.count }
+        await CaptureWriter.warmUp(width: Self.size.width, height: Self.size.height)
+        #expect(left() == 0)
+    }
+
     @Test func otherMoviesAreNoCaptures() { #expect(CaptureFile(URL(fileURLWithPath: "/System/Library/none.mov")) == nil) }
 }

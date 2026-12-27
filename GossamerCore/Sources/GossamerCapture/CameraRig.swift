@@ -53,6 +53,8 @@ public final class CameraRig: NSObject, @unchecked Sendable { // The session is 
     private var depthOutput: AVCaptureDepthDataOutput?, soundOutput: AVCaptureAudioDataOutput?
     private var synchronizer: AVCaptureDataOutputSynchronizer?
     private var devices: [AVCaptureDevice] = []
+    /// Only used on `queue`
+    private var watch = FrameWatch()
     private var coordinator: AVCaptureDevice.RotationCoordinator?
     private var observers: [any NSObjectProtocol] = [], pressure: NSKeyValueObservation?
 
@@ -85,8 +87,10 @@ public final class CameraRig: NSObject, @unchecked Sendable { // The session is 
         return try await withCheckedThrowingContinuation { next in
             setup.async { [self] in
                 do {
-                    let found = try configure(settings)
+                    let begun = Date(), found = try configure(settings), ready = Date()
                     if !session.isRunning { session.startRunning() }
+                    CaptureLog.note(String(format: "cameras set up in %.2f s, started in %.2f s: ", ready.timeIntervalSince(begun), Date().timeIntervalSince(ready)) + "\(found)")
+                    for device in devices { CaptureLog.note("\(device.localizedName): \(device.activeFormat), depth \(device.activeDepthDataFormat.map { "\($0)" } ?? "none"), pressure \(device.systemPressureState.level.rawValue)") }
                     next.resume(returning: found)
                 } catch { next.resume(throwing: error) }
             }
@@ -332,12 +336,25 @@ public final class CameraRig: NSObject, @unchecked Sendable { // The session is 
 
 extension CameraRig: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAudioDataOutputSampleBufferDelegate, AVCaptureDataOutputSynchronizerDelegate {
     public func captureOutput(_ captured: AVCaptureOutput, didOutput sample: CMSampleBuffer, from connection: AVCaptureConnection) {
+        if captured !== soundOutput { saw(1, sample) }
         if captured === soundOutput { output?.sound(sample) } else if let i = videoOutputs.firstIndex(where: { $0 === captured }) { output?.video(sample, i) }
     }
 
+    public func captureOutput(_ captured: AVCaptureOutput, didDrop sample: CMSampleBuffer, from connection: AVCaptureConnection) {
+        watch.missed((CMGetAttachment(sample, key: kCMSampleBufferAttachmentKey_DroppedFrameReason, attachmentModeOut: nil) as? String) ?? "unknown")
+    }
+
+    private func saw(_ source: Int, _ sample: CMSampleBuffer) { watch.saw(source, at: CMSampleBufferGetPresentationTimeStamp(sample).seconds, now: CMClockGetTime(clock).seconds) }
+
     /// The wide frame together with LiDAR's of the same moment
     public func dataOutputSynchronizer(_ synchronizer: AVCaptureDataOutputSynchronizer, didOutput data: AVCaptureSynchronizedDataCollection) {
+        if let first = videoOutputs.first, let video = data.synchronizedData(for: first) as? AVCaptureSynchronizedSampleBufferData {
+            if video.sampleBufferWasDropped { watch.missed("wide \(video.droppedReason.rawValue)") } else { saw(0, video.sampleBuffer) }
+        }
         if let first = videoOutputs.first, let video = data.synchronizedData(for: first) as? AVCaptureSynchronizedSampleBufferData, !video.sampleBufferWasDropped { output?.video(video.sampleBuffer, 0) }
+        if let depthOutput, let depth = data.synchronizedData(for: depthOutput) as? AVCaptureSynchronizedDepthData {
+            if depth.depthDataWasDropped { watch.missed("depth \(depth.droppedReason.rawValue)") } else { watch.saw(2, at: depth.timestamp.seconds, now: CMClockGetTime(clock).seconds) }
+        } else if depthOutput != nil { watch.missed("no depth") }
         if let depthOutput, let depth = data.synchronizedData(for: depthOutput) as? AVCaptureSynchronizedDepthData, !depth.depthDataWasDropped {
             let found = depth.depthData
             // LiDAR only gives other formats if this one was refused, and converting makes a copy.

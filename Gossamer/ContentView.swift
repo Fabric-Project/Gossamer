@@ -379,8 +379,8 @@ private struct InfoButton: View {
 }
 
 private extension Font {
-    /// A little smaller than a headline
-    static let sectionTitle = Font.callout.weight(.semibold)
+    /// Two sizes smaller than a headline
+    static let sectionTitle = Font.subheadline.weight(.semibold)
 }
 
 private struct Sidebar: View {

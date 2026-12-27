@@ -21,6 +21,8 @@ public struct PhotoInfo: Sendable, Identifiable {
     /// Upright size in pixels.
     public let width, height: Int
     let lens: Lens
+    /// How much light the settings let in, in stops: twice the time or sensitivity is 1 more. Nil if the file doesn't tell.
+    let exposure: Double?
     let orientation: CGImagePropertyOrientation
 
     public init(_ url: URL) throws {
@@ -33,6 +35,8 @@ public struct PhotoInfo: Sendable, Identifiable {
         (width, height) = orientation.swapsAxes ? (h, w) : (w, h)
         let exif = info[kCGImagePropertyExifDictionary] as? [CFString: Any], tiff = info[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
         func number(_ key: CFString) -> Double { (exif?[key] as? NSNumber)?.doubleValue ?? 0 }
+        let time = number(kCGImagePropertyExifExposureTime), stop = number(kCGImagePropertyExifFNumber), speed = ((exif?[kCGImagePropertyExifISOSpeedRatings] as? [NSNumber])?.first?.doubleValue ?? 0)
+        exposure = time > 0 && stop > 0 && speed > 0 ? log2(time * speed / (stop * stop)) : nil
         lens = Lens(width: width, height: height, model: "\(tiff?[kCGImagePropertyTIFFModel] ?? "") \(exif?[kCGImagePropertyExifLensModel] ?? "")",
                     focalLength: number(kCGImagePropertyExifFocalLength), focalLength35: number(kCGImagePropertyExifFocalLenIn35mmFilm))
     }
@@ -40,6 +44,7 @@ public struct PhotoInfo: Sendable, Identifiable {
     init(movie: URL, time: CMTime, width: Int, height: Int) {
         (url, self.time, self.width, self.height, orientation) = (movie, time, width, height, .up)
         lens = Lens(width: width, height: height, model: movie.path, focalLength: 0, focalLength35: 0)
+        exposure = nil
     }
 
     public var id: String { url.standardizedFileURL.path + (time.map { "@\($0.seconds)" } ?? "") }
@@ -48,6 +53,16 @@ public struct PhotoInfo: Sendable, Identifiable {
     public var name: String {
         guard let seconds = time?.seconds else { return url.lastPathComponent }
         return url.lastPathComponent + String(format: " at %d:%04.1f", Int(seconds) / 60, seconds.truncatingRemainder(dividingBy: 60))
+    }
+
+    /// Numbers the lenses, from 0.
+    static func lenses(_ infos: [PhotoInfo]) -> [Int] {
+        var known: [Lens: Int] = [:]
+        return infos.map { info in
+            if let number = known[info.lens] { return number }
+            known[info.lens] = known.count
+            return known.count - 1
+        }
     }
 
     /// A small upright copy to show. Blocks while it reads.

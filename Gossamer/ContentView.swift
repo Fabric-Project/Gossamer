@@ -108,7 +108,7 @@ private struct PhotoCard: View {
             if let advice = status.advice { Text(advice).font(.callout).fixedSize(horizontal: false, vertical: true) }
             if let shot {
                 let change = simd_reduce_max(simd_max(shot.gain, 1 / shot.gain)) - 1
-                Text("Held in place by \(shot.support.formatted()) points" + (session.matchesColors && change > 0.02 ? ", colors evened out by up to \(Int((change * 100).rounded()))%" : ""))
+                Text("Held in place by \(shot.support.formatted()) points" + (session.colors.matches && change > 0.02 ? ", colors evened out by up to \(Int((change * 100).rounded()))%" : ""))
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -289,10 +289,7 @@ private struct Sidebar: View {
                 choice("Training Steps", $session.length, TrainingLength.allCases, session.length.note) { $0.title }
                 choice("Pose Match Count", $session.matches, MatchCount.allCases, session.matches.note) { $0.title }
                 choice("Pose Retry", $session.retries, [0, 1, 2], session.retries == 0 ? "Photos that don't fit at first are left out." : "Tries again to place photos that don't fit at first.") { "\($0)" }
-                VStack(alignment: .leading, spacing: 4) {
-                    Toggle("Match Color", isOn: $session.matchesColors).font(.headline)
-                    note("Evens out exposure and white balance between photos.")
-                }
+                choice("Color Correction", $session.colors, ColorCorrection.choices, session.colors.note) { $0.title }
                 if session.photos.count < 50 { note("With fewer than 50, some may be left out, and parts may be missing or blurry.") }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -398,7 +395,7 @@ private struct Sidebar: View {
                 }
                 row("Camera fit", (found.medianError < 0.5 ? "Very good" : found.medianError < 1 ? "Good" : "Rough") + String(format: ", %.1f px off", found.medianError))
                 row("Lens correction", found.largestCorrection > 0 ? String(format: "Up to %.1f%% of width", found.largestCorrection * 100) : "Not needed")
-                row("Color matching", !session.matchesColors ? "Off" : found.largestColorChange > 0.02 ? "Up to \(Int((found.largestColorChange * 100).rounded()))%" : "Not needed")
+                row("Color correction", !session.colors.matches ? session.colors.title : found.largestColorChange > 0.02 ? "Up to \(Int((found.largestColorChange * 100).rounded()))%" : "Not needed")
                 row("Time", Duration.seconds(session.duration).formatted(.units(allowed: [.minutes, .seconds], width: .abbreviated)))
             }
             .font(.callout)

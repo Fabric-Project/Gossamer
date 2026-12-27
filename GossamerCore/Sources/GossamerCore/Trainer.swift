@@ -10,6 +10,8 @@ public struct TrainingOptions: Sendable {
     public var seed: UInt64 = 0
     /// Trains this many times as long as InstantGS, at the same pace: every phase gets longer by as much.
     public var stretch = 1
+    /// Learns what the cameras did to the light, so that the splats show none of it. See `PPISP`.
+    public var learnsCameras = false
     public init() {}
 
     public var renderSettings: RenderSettings {
@@ -28,11 +30,17 @@ public struct TrainingProgress: Sendable {
 struct TrainingPhoto: Sendable {
     var image: PixelImage
     var camera: Camera
+    /// Photos of the same lens have the same number.
+    var lens = 0
+    /// In stops, compared with the other photos. 0 if unknown.
+    var exposure: Float = 0
 }
 
 /// Fits splats to posed photos with the InstantGS schedule.
 public final class Trainer {
     private struct Target {
+        var photo, lens: Int
+        var exposure: Float
         var camera: Camera
         var pixels: MTLBuffer
     }
@@ -52,13 +60,19 @@ public final class Trainer {
     private var random: SeededRandom
     private var stack: [Int] = []
     private var averages: MTLBuffer?
+    /// If `learnsCameras`
+    let cameras: PPISP?
+    private var controllers: [Int: PPISPController] = [:]
+    private var lensNumbers: [PhotoInfo.Lens: Int] = [:]
 
     /// Learns from the scene's training photos at full size.
     public convenience init(device: MTLDevice, scene: ColmapScene, options: TrainingOptions = TrainingOptions()) throws {
-        let gpu = try GPU(device: device), photos = try PhotoSet(scene.train.map { try PhotoInfo($0.url) }, processor: ImageProcessor(gpu: gpu), room: 0)
+        let gpu = try GPU(device: device), infos = try scene.train.map { try PhotoInfo($0.url) }, photos = try PhotoSet(infos, processor: ImageProcessor(gpu: gpu), room: 0)
+        let lenses = PhotoInfo.lenses(infos)
         var loaded: [TrainingPhoto] = []
-        try photos.resized(Array(scene.train.indices), longestSide: nil) { loaded += $0.map { TrainingPhoto(image: $0.image, camera: scene.train[$0.photo].camera) } }
+        try photos.resized(Array(scene.train.indices), longestSide: nil) { loaded += $0.map { TrainingPhoto(image: $0.image, camera: scene.train[$0.photo].camera, lens: lenses[$0.photo]) } }
         try self.init(gpu: gpu, photos: loaded, points: scene.points, options: options)
+        for (info, number) in zip(infos, lenses) { lensNumbers[info.lens] = number }
     }
 
     init(gpu: GPU, photos: [TrainingPhoto], points: [ColmapScene.Point], options: TrainingOptions) throws {
@@ -74,8 +88,9 @@ public final class Trainer {
         random = SeededRandom(state: options.seed)
         let images = photos.map(\.image), levels = [images, try processor.shrink(images, by: 2), try processor.shrink(images, by: 4)]
         targets = photos.indices.map { i in
-            levels.map { Target(camera: photos[i].camera.resized(width: $0[i].width, height: $0[i].height), pixels: $0[i].pixels) }
+            levels.map { Target(photo: i, lens: photos[i].lens, exposure: photos[i].exposure, camera: photos[i].camera.resized(width: $0[i].width, height: $0[i].height), pixels: $0[i].pixels) }
         }
+        cameras = options.learnsCameras ? try PPISP(gpu: gpu, lenses: photos.map(\.lens)) : nil
         state = try TrainingState(device: gpu.device, geometry: initialSplats(points).flatMap(\.floats), rest: nil, step: 0)
     }
 
@@ -109,11 +124,14 @@ public final class Trainer {
                                             slot: slot, slots: batch.count)
         }
         try gpu.commit(wait: true)
+        cameras?.update(rate: schedule.cameraRate(i))
         let collects = schedule.collectsDensityStatistics(i)
         for (slot, target) in batch.enumerated() {
             let image = try rasterizer.encodeRender(&passes[slot])
-            let gradient = try loss.encodeGradient(image: image, target: target.pixels, width: target.camera.width,
-                                                   height: target.camera.height, weights: options.loss)
+            let (width, height) = (target.camera.width, target.camera.height)
+            let photo = try cameras.map { try $0.encodeDevelop(image, $0.settings(photo: target.photo, lens: target.lens), width: width, height: height) } ?? image
+            var gradient = try loss.encodeGradient(image: photo, target: target.pixels, width: width, height: height, weights: options.loss)
+            if let cameras { gradient = try cameras.encodeGradient(image, gradient, photo: target.photo, lens: target.lens, width: width, height: height) }
             _ = try rasterizer.encodeBackward(passes[slot], image: image, imageGradient: gradient, slots: batch.count, statistics: collects)
             if schedule.collectsDetailStatistics(i) {
                 let map = try detail.encodeMap(target.pixels, width: target.camera.width, height: target.camera.height)
@@ -167,7 +185,8 @@ public final class Trainer {
     public func draw(_ camera: Camera, to texture: MTLTexture) throws {
         precondition(camera.width == texture.width && camera.height == texture.height)
         let (_, image) = try rasterizer.render(state.model, camera: camera, degree: 3, settings: options.renderSettings)
-        try gpu.run("present") { try processor.present(image, to: texture, $0) }
+        let shown = try cameras.map { try $0.encodeDevelop(image, $0.look, width: camera.width, height: camera.height) } ?? image
+        try gpu.run("present") { try processor.present(shown, to: texture, $0) }
         try gpu.commit(wait: true)
     }
 
@@ -178,13 +197,17 @@ public final class Trainer {
         return try (0..<count).reduce(0) { sum, i in
             try check()
             let target = targets[i * targets.count / count][0]
-            return try sum + autoreleasepool { try psnr(target.pixels, target.camera) }
+            return try sum + autoreleasepool { try psnr(target.pixels, target.camera, cameras?.settings(photo: target.photo, lens: target.lens)) }
         } / Double(count)
     }
 
     /// The same as `ImageQuality.psnr` for what `camera` sees, but quicker.
-    func psnr(_ photo: MTLBuffer, _ camera: Camera) throws -> Double {
-        let (_, image) = try rasterizer.render(state.model, camera: camera, degree: 3, settings: options.renderSettings), width = camera.width
+    func psnr(_ photo: MTLBuffer, _ camera: Camera, _ settings: PPISP.Settings? = nil) throws -> Double {
+        return try psnr(photo, render(camera, settings), camera)
+    }
+
+    func psnr(_ photo: MTLBuffer, _ image: MTLBuffer, _ camera: Camera) throws -> Double {
+        let width = camera.width
         nonisolated(unsafe) let seen = image.contents().assumingMemoryBound(to: SIMD4<Float>.self), truth = photo.contents().assumingMemoryBound(to: SIMD4<UInt8>.self)
         let squares = try concurrentMap(camera.height) { y -> Double in
             var sum = SIMD4<Float>.zero
@@ -197,8 +220,50 @@ public final class Trainer {
         return 10 * log10(255 * 255 / max(squares, 1e-3))
     }
 
-    public func render(_ camera: Camera) throws -> Photo {
+    private func render(_ camera: Camera, _ settings: PPISP.Settings?) throws -> MTLBuffer {
         let (_, image) = try rasterizer.render(state.model, camera: camera, degree: 3, settings: options.renderSettings)
+        guard let cameras, let settings else { return image }
+        let output = try cameras.encodeDevelop(image, settings, width: camera.width, height: camera.height)
+        try gpu.commit(wait: true)
+        return output
+    }
+
+    /// Teaches a controller for each lens that took enough photos, so that `render` can tell what the lens would have made of a new view.
+    /// Exported splats can't use it.
+    public func learnControllers(steps: Int = 1000) throws {
+        guard let cameras else { return }
+        for (lens, targets) in Dictionary(grouping: targets.map { $0[2] }, by: \.lens) where targets.count >= 10 {
+            let examples = try targets.map { target in
+                try autoreleasepool {
+                    let photo = target.pixels.contents().assumingMemoryBound(to: SIMD4<UInt8>.self), (w, h) = (target.camera.width, target.camera.height)
+                    return PPISPController.Example(image: try squeezed(target.camera), photo: PPISPController.squeeze(width: w, height: h) { i in
+                        SIMD3(Float(photo[i].x), Float(photo[i].y), Float(photo[i].z)) / 255
+                    }, exposure: target.exposure)
+                }
+            }
+            let camera = targets[0].camera, values = Array(cameras.lens(lens))
+            controllers[lens] = try PPISPController(device: gpu.device, examples: examples, falloff: PPISP.falloff(values, width: camera.width, height: camera.height, side: PPISPController.side),
+                                                    curve: (0..<3).flatMap { PPISP.curve(values, $0).map { Float($0) } }, steps: steps, seed: options.seed)
+        }
+    }
+
+    /// Which of the scene's lenses took this photo, for `render`. Nil if none did.
+    public func lens(of photo: URL) throws -> Int? { lensNumbers[try PhotoInfo(photo).lens] }
+
+    private func squeezed(_ camera: Camera) throws -> [Float] {
+        let pixels = try render(camera, nil).contents().assumingMemoryBound(to: SIMD4<Float>.self)
+        return PPISPController.squeeze(width: camera.width, height: camera.height) { simd_max(SIMD3(pixels[$0].x, pixels[$0].y, pixels[$0].z), .zero) }
+    }
+
+    /// What `camera` sees. With `lens`, as a photo taken with that lens would show it, and `exposure` in stops if it is known.
+    public func render(_ camera: Camera, lens: Int? = nil, exposure: Float = 0) throws -> Photo {
+        var settings = cameras?.look
+        if let cameras, let lens, lens < cameras.lenses {
+            let small = camera.resized(width: max(camera.width / 4, 1), height: max(camera.height / 4, 1))
+            let own = try controllers[lens]?.predict(squeezed(small), exposure: exposure) ?? PPISP.plainPhoto
+            settings = .init(photo: own[...], lens: cameras.lens(lens))
+        }
+        let image = try render(camera, settings)
         let pixels = image.contents().assumingMemoryBound(to: SIMD4<Float>.self)
         var bytes = [UInt8](repeating: 255, count: camera.width * camera.height * 4)
         for i in 0..<camera.width * camera.height {

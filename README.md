@@ -14,7 +14,7 @@ Gossamer is a native app written in Swift and Metal.
 - **Photos or a movie.** JPEG, HEIC and everything else macOS reads, in any mix of sizes and lenses. From a movie, Gossamer picks
   60 to 250 sharp frames.
 - **Automatic cameras.** Finds where each photo was taken, and corrects lens distortion.
-- **Color matching.** Evens out exposure and white balance between photos.
+- **Color correction.** Learns exposure, white balance, dark corners and tone curve of each camera, and keeps them out of the splat.
 - **Live preview.** Watch the cameras appear and the splat form, and turn it while it trains.
 - **Clear diagnostics.** See which photos were used, which were left out, and why.
 - **Speed or quality.** Choose the image size, how long to train, how many details to match, and how often to retry photos that don't fit.
@@ -28,9 +28,11 @@ From a folder of photos to a finished splat, on an M1 Max:
 
 | Scene | Photos | Finding cameras | Training | Total | PSNR | SSIM |
 |---|---|---|---|---|---|---|
-| Stump | 125 | 20 s | 34 s | **54 s** | 27.81 dB | 0.822 |
-| Truck | 251 | 37 s | 19 s | **56 s** | 25.80 dB | 0.902 |
-| Bonsai | 292 | 81 s | 28 s | **109 s** | 31.76 dB | 0.952 |
+| Stump | 125 | 20 s | 35 s | **55 s** | 28.10 dB | 0.824 |
+| Truck | 251 | 34 s | 20 s | **54 s** | 27.18 dB | 0.906 |
+| Bonsai | 292 | 89 s | 31 s | **120 s** | 32.89 dB | 0.953 |
+
+PSNR and SSIM are of photos left out of training, with what the camera did to their light learned from the others.
 
 Training used at most 6.2 GB of GPU memory (Stump).
 
@@ -82,6 +84,8 @@ Gossamer builds on the work of these researchers.
 - **[InstantGS](https://arxiv.org/abs/2612.29510)**: Redesigning 3D Gaussian Splatting for Subsecond Training. Kim and Won, 2026.
   Gossamer's training algorithm; the schedule, thresholds and density rules follow the
   [authors' code](https://github.com/jonggul2/InstantGS), and the Metal kernels are new.
+- **[PPISP](https://arxiv.org/abs/2601.18336)**: Physically-Plausible Compensation and Control of Photometric Variations in Radiance Field
+  Reconstruction. Deutsch et al., 2026. The color correction, after the [authors' code](https://github.com/nv-tlabs/ppisp).
 - **[VGGT-μ](https://arxiv.org/abs/2611.36151)**: Lightweight Relative Pose Regression at Scale. Dillén, Nordström et al., 2026.
   The rough cameras, with the [authors' weights](https://github.com/davnords/VGGT-Mu).
 - **[3D Gaussian Splatting](https://arxiv.org/abs/2308.04079)** for Real-Time Radiance Field Rendering. Kerbl, Kopanas, Leimkühler

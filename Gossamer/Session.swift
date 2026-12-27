@@ -38,6 +38,18 @@ extension MatchCount {
     }
 }
 
+extension ColorCorrection {
+    static let choices: [ColorCorrection] = [.off, .match, .ppisp]
+    var title: String { switch self { case .off: "Off"; case .match: "Match"; case .ppisp: "PPISP"; case .both: "Both" } }
+    var note: String {
+        switch self {
+        case .off: "Uses the photos as they are."
+        case .match: "Evens out exposure and white balance before training."
+        case .ppisp, .both: "Learns exposure, white balance, dark corners and tone curve, and keeps them out of the splat."
+        }
+    }
+}
+
 /// What became of a photo.
 enum PhotoStatus: Equatable {
     /// Not known yet.
@@ -65,7 +77,7 @@ enum PhotoStatus: Equatable {
     var matches = MatchCount.fast
     /// How often photos that could not be tied to the rest are placed again.
     var retries = 1
-    var matchesColors = true
+    var colors = ColorCorrection.ppisp
     private(set) var progress: SplatProgress?
     private(set) var splatCount = 0
     /// Known once the photos are placed.
@@ -104,7 +116,7 @@ enum PhotoStatus: Equatable {
 
     var settings: SplatSettings {
         var settings = SplatSettings()
-        (settings.longestSide, settings.matches, settings.retries, settings.matchesColors) = (size.longestSide, matches, retries, matchesColors)
+        (settings.longestSide, settings.matches, settings.retries, settings.colors) = (size.longestSide, matches, retries, colors)
         settings.training.stretch = length.rawValue
         return settings
     }

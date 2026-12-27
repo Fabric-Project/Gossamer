@@ -2,6 +2,20 @@ import Foundation
 import Metal
 import simd
 
+/// What to do about what cameras do to light.
+public enum ColorCorrection: String, CaseIterable, Sendable {
+    case off
+    /// Evens out exposure and white balance between photos before training. See `ColorMatch`.
+    case match
+    /// Learns exposure, white balance, vignetting and tone curve during training. See `PPISP`.
+    case ppisp
+    /// One, then the other. To compare.
+    case both
+
+    public var matches: Bool { self == .match || self == .both }
+    public var learns: Bool { self == .ppisp || self == .both }
+}
+
 /// What the user can choose.
 public struct SplatSettings: Sendable {
     /// Longest side in pixels of the photos to train on, nil for full size. Larger is sharper, slower and takes more memory.
@@ -11,8 +25,7 @@ public struct SplatSettings: Sendable {
     public var matches = MatchCount.fast
     /// How often photos that could not be tied to the rest are placed again.
     public var retries = 1
-    /// Evens out exposure and white balance between photos.
-    public var matchesColors = true
+    public var colors = ColorCorrection.ppisp
     public var training = TrainingOptions()
     public init() {}
 }
@@ -25,6 +38,15 @@ public struct SplatProgress: Sendable {
     public var fraction: Double
     /// Seconds until the splat is done, as far as can be told.
     public var remaining: Double
+}
+
+/// A photo that was left out of training, to compare with a render.
+public struct HeldPhoto: Sendable {
+    public var image: PixelImage
+    public var camera: Camera
+    /// For `Trainer.render`
+    public var lens: Int
+    public var exposure: Float
 }
 
 /// Photos in, splat out. Runs on the caller's thread; `report` may throw to stop.
@@ -64,25 +86,31 @@ public final class SplatJob {
 
     /// A trainer for the photos whose cameras are known, with their lenses corrected. `holdOut` photos are prepared too, but
     /// left out of training.
-    public func makeTrainer(_ found: Reconstruction, holdOut: Set<Int> = []) throws -> (trainer: Trainer, held: [(image: PixelImage, camera: Camera)]) {
+    public func makeTrainer(_ found: Reconstruction, holdOut: Set<Int> = []) throws -> (trainer: Trainer, held: [HeldPhoto]) {
         let start = Date()
         let shots = Dictionary(uniqueKeysWithValues: found.shots.map { ($0.photo, $0) })
         let ideal = shots.mapValues { $0.distortion == Distortion() ? $0.camera : $0.distortion.corrected($0.camera) }
-        var ready: [TrainingPhoto] = [], held: [(image: PixelImage, camera: Camera)] = []
+        var ready: [TrainingPhoto] = [], held: [HeldPhoto] = []
+        let lenses = PhotoInfo.lenses(photos.infos), stated = found.shots.compactMap { photos.infos[$0.photo].exposure }
+        let usual = stated.reduce(0, +) / Double(max(stated.count, 1)), tells = stated.count == found.shots.count && !settings.colors.matches
         try photos.process(found.shots.map(\.photo), { i in
             let shot = shots[i]!, size = self.photos.size(i, longestSide: self.settings.longestSide)
             let view: ImageProcessor.View = shot.distortion == Distortion() ? .crop(origin: .zero, size: [Float(shot.camera.width), Float(shot.camera.height)])
                 : .corrected(camera: shot.camera, distortion: shot.distortion, ideal: ideal[i]!)
             return (view, size.width, size.height)
-        }, gain: settings.matchesColors ? { shots[$0]!.gain } : nil) { batch in
+        }, gain: settings.colors.matches ? { shots[$0]!.gain } : nil) { batch in
             for (i, image) in batch {
                 let camera = ideal[i]!.resized(width: image.width, height: image.height)
-                if holdOut.contains(i) { held.append((image, camera)) } else { ready.append(TrainingPhoto(image: image, camera: camera)) }
+                let exposure = tells ? Float(self.photos.infos[i].exposure! - usual) : 0
+                if holdOut.contains(i) { held.append(HeldPhoto(image: image, camera: camera, lens: lenses[i], exposure: exposure)) }
+                else { ready.append(TrainingPhoto(image: image, camera: camera, lens: lenses[i], exposure: exposure)) }
             }
         }
         photos.forget()
         guard ready.count >= 2 else { throw GossamerError.scene("Gossamer could place too few of these photos. Take more of them, with a small step between one and the next") }
-        let trainer = try Trainer(gpu: gpu, photos: ready, points: found.points, options: settings.training)
+        var options = settings.training
+        options.learnsCameras = settings.colors.learns
+        let trainer = try Trainer(gpu: gpu, photos: ready, points: found.points, options: options)
         timings.append(("prepare photos", Date().timeIntervalSince(start)))
         return (trainer, held)
     }

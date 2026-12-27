@@ -1,5 +1,5 @@
 // Mean over pixels and channels of  l1 * |x - y| + l2 * (x - y)^2 + dssim * (1 - SSIM(x, y)),  where SSIM uses a 3x3
-// window at every pixel and zeros outside the image. Only the gradient by x is needed.
+// window at every pixel and zeros outside the image. Only the gradient by x is needed. Where the photo y shows nothing, x counts as equal to it.
 
 struct LossUniforms {
     uint2 size;
@@ -13,6 +13,8 @@ constant float kEdge = 0.307801329123f, kMiddle = 0.384397341753f;
 constant float kC1 = 0.0001f, kC2 = 0.0009f;
 
 static float3 targetColor(uint pixel) { return unpack_unorm4x8_to_float(pixel).xyz; }
+
+static bool shows(uint pixel) { return pixel >> 24; }
 
 /// Weight of the neighbor at a 0...2 offset, and its pixel index, or -1 outside the image.
 static int neighbor(uint2 size, uint2 p, uint k, thread float& weight) {
@@ -30,7 +32,7 @@ kernel void lossWindows(constant LossUniforms& u [[buffer(0)]], device const flo
         float w;
         int j = neighbor(u.size, p, k, w);
         if (j < 0) continue;
-        float3 x = image[j].xyz, y = targetColor(targets[j]);
+        float3 y = targetColor(targets[j]), x = shows(targets[j]) ? image[j].xyz : y;
         mx += w * x;
         my += w * y;
         xx += w * x * x;
@@ -49,6 +51,7 @@ kernel void lossWindows(constant LossUniforms& u [[buffer(0)]], device const flo
 kernel void lossGradient(constant LossUniforms& u [[buffer(0)]], device const float4* image [[buffer(1)]],
                          device const uint* targets [[buffer(2)]], device const WindowGradient* windows [[buffer(3)]],
                          device float4* gradient [[buffer(4)]], uint i [[thread_position_in_grid]]) {
+    if (!shows(targets[i])) { gradient[i] = 0; return; }
     uint2 p = uint2(i % u.size.x, i / u.size.x);
     float3 dX = 0, dXX = 0, dXY = 0;
     for (uint k = 0; k < 9; ++k) {

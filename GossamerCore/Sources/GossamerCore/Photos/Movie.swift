@@ -19,17 +19,38 @@ enum Movie {
         var sharpness: Float
     }
 
-    static func photos(_ url: URL, _ progress: (Double) throws -> Void) throws -> [PhotoInfo] {
+    static func photos(_ url: URL, _ lens: LensKind = .automatic, _ progress: (Double) throws -> Void) throws -> [PhotoInfo] {
+        let label = lens == .automatic ? Projection.read(movie: url) : nil, unreadable = GossamerError.scene("\(url.lastPathComponent) can't be read")
+        guard label != .unknown else { throw unreadable }
         // The decoder knows best how large its frames are.
-        if let length = try? length(url), let whole = try? Movie.frames(url, [CMTime(seconds: length / 2, preferredTimescale: 600)])[0],
-           Panorama.isOne(width: whole.width, height: whole.height, small: { whole }) {
-            let frames = try look(url, length, progress)
-            return pick(frames, wanted: wantedPanoramas).flatMap { PhotoInfo(movie: url, time: frames[$0].time, width: whole.width, height: whole.height).sides(isPanorama: true) }
+        guard let length = try? length(url), let whole = try? Movie.frames(url, [CMTime(seconds: length / 2, preferredTimescale: 600)])[0] else { throw unreadable }
+        let isPanorama = label == .panorama || lens == .panorama || lens == .automatic && label == nil && Panorama.isOne(width: whole.width, height: whole.height, small: whole)
+        let frames = isPanorama ? try look(url, length, progress) : try scan(url, progress), chosen = isPanorama ? pick(frames, wanted: wantedPanoramas) : pick(frames)
+        guard !chosen.isEmpty else { throw unreadable }
+        let taken = camera(url)
+        return PhotoInfo.arrange(chosen.map { PhotoInfo(movie: url, time: frames[$0].time, width: whole.width, height: whole.height, camera: taken.name, focal35: taken.focal35) }, as: isPanorama ? .panorama : lens).photos
+    }
+
+    /// What the movie says about the camera and lens that took it, and the focal length that would show as much on a full-frame camera, or 0.
+    private static func camera(_ url: URL) -> (name: String, focal35: Double) {
+        nonisolated(unsafe) var names: [String: String] = [:], focal = 0.0
+        try? wait {
+            let asset = AVURLAsset(url: url)
+            var items: [AVMetadataItem] = []
+            for format in try await asset.load(.availableMetadataFormats) { items += try await asset.loadMetadata(for: format) }
+            guard let track = try await asset.loadTracks(withMediaType: .video).first else { return }
+            for format in try await track.load(.availableMetadataFormats) { items += try await track.loadMetadata(for: format) }
+            for item in items {
+                guard let id = item.identifier?.rawValue.lowercased(), let part = id.split(whereSeparator: { "./".contains($0) }).last.map(String.init) else { continue }
+                if id.hasSuffix("focal_length.35mm_equivalent") { focal = try await item.load(.numberValue)?.doubleValue ?? 0 }
+                if ["make", "model", "lens_model"].contains(part), names[part] == nil { names[part] = try await item.load(.stringValue) }
+            }
+            if focal == 0, let format = try await track.load(.formatDescriptions).first,
+               let angle = (CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_HorizontalFieldOfView) as? NSNumber)?.doubleValue, angle > 0, angle < 170_000 {
+                focal = 18 / tan(angle / 1000 * .pi / 360)
+            }
         }
-        let frames = try scan(url, progress), chosen = pick(frames)
-        guard let first = chosen.first else { throw GossamerError.scene("\(url.lastPathComponent) can't be read") }
-        let size = try Movie.frames(url, [frames[first].time])[0]
-        return chosen.map { PhotoInfo(movie: url, time: frames[$0].time, width: size.width, height: size.height) }
+        return (["make", "model", "lens_model"].compactMap { names[$0] }.joined(separator: " "), focal)
     }
 
     private static func length(_ url: URL) throws -> Double {
@@ -165,7 +186,7 @@ enum Movie {
     }
 
     /// AVFoundation only answers asynchronously. Call from threads that may block.
-    private static func wait(_ body: @escaping () async throws -> Void) throws {
+    static func wait(_ body: @escaping () async throws -> Void) throws {
         struct Work: @unchecked Sendable { let run: () async throws -> Void } // The caller waits, so nothing runs at the same time
         let work = Work(run: body)
         let done = DispatchSemaphore(value: 0), failure = Mutex<(any Error)?>(nil)

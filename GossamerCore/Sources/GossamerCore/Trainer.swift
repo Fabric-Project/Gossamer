@@ -36,6 +36,10 @@ struct TrainingPhoto: Sendable {
     var exposure: Float = 0
     /// What to multiply its light by to match the other photos, as far as known.
     var gain = SIMD3<Float>.one
+    /// Parts of one photo have the same number, counted from 0. Nil if all are whole.
+    var source: Int?
+    /// Which part it is, if that photo was taken with a fisheye lens
+    var fisheye: (side: Panorama.Side, lens: Fisheye)?
 }
 
 /// Fits splats to posed photos with the InstantGS schedule.
@@ -45,6 +49,7 @@ public final class Trainer {
         var exposure: Float
         var camera: Camera
         var pixels: MTLBuffer
+        var part = PPISP.Part()
     }
 
     public let options: TrainingOptions
@@ -64,6 +69,7 @@ public final class Trainer {
     private var averages: MTLBuffer?
     /// If `learnsCameras`
     let cameras: PPISP?
+    private let fisheyeLenses: Set<Int>
     private var controllers: [Int: PPISPController] = [:]
     private var lensNumbers: [PhotoInfo.Lens: Int] = [:]
 
@@ -90,9 +96,18 @@ public final class Trainer {
         random = SeededRandom(state: options.seed)
         let images = photos.map(\.image), levels = [images, try processor.shrink(images, by: 2), try processor.shrink(images, by: 4)]
         targets = photos.indices.map { i in
-            levels.map { Target(photo: i, lens: photos[i].lens, exposure: photos[i].exposure, camera: photos[i].camera.resized(width: $0[i].width, height: $0[i].height), pixels: $0[i].pixels) }
+            levels.map { level in
+                let camera = photos[i].camera.resized(width: level[i].width, height: level[i].height)
+                return Target(photo: photos[i].source ?? i, lens: photos[i].lens, exposure: photos[i].exposure, camera: camera, pixels: level[i].pixels,
+                              part: photos[i].fisheye.map { PPISP.Part(camera, $0.side, of: $0.lens) } ?? PPISP.Part())
+            }
         }
-        cameras = options.learnsCameras ? try PPISP(gpu: gpu, lenses: photos.map(\.lens), start: photos.flatMap { PPISP.photo(matching: $0.gain) }) : nil
+        // Parts of one photo share its exposure and colors.
+        var whole: [Int: TrainingPhoto] = [:]
+        for (i, photo) in photos.enumerated() where whole[photo.source ?? i] == nil { whole[photo.source ?? i] = photo }
+        let wholes = whole.keys.sorted().map { whole[$0]! }
+        cameras = options.learnsCameras ? try PPISP(gpu: gpu, lenses: wholes.map(\.lens), start: wholes.flatMap { PPISP.photo(matching: $0.gain) }) : nil
+        fisheyeLenses = Set(photos.filter { $0.fisheye != nil }.map(\.lens))
         state = try TrainingState(device: gpu.device, geometry: initialSplats(points).flatMap(\.floats), rest: nil, step: 0)
     }
 
@@ -131,9 +146,9 @@ public final class Trainer {
         for (slot, target) in batch.enumerated() {
             let image = try rasterizer.encodeRender(&passes[slot])
             let (width, height) = (target.camera.width, target.camera.height)
-            let photo = try cameras.map { try $0.encodeDevelop(image, $0.settings(photo: target.photo, lens: target.lens), width: width, height: height) } ?? image
+            let photo = try cameras.map { try $0.encodeDevelop(image, $0.settings(photo: target.photo, lens: target.lens), width: width, height: height, part: target.part) } ?? image
             var gradient = try loss.encodeGradient(image: photo, target: target.pixels, width: width, height: height, weights: options.loss)
-            if let cameras { gradient = try cameras.encodeGradient(image, gradient, photo: target.photo, lens: target.lens, width: width, height: height) }
+            if let cameras { gradient = try cameras.encodeGradient(image, gradient, photo: target.photo, lens: target.lens, width: width, height: height, part: target.part) }
             _ = try rasterizer.encodeBackward(passes[slot], image: image, imageGradient: gradient, slots: batch.count, statistics: collects)
             if schedule.collectsDetailStatistics(i) {
                 let map = try detail.encodeMap(target.pixels, width: target.camera.width, height: target.camera.height)
@@ -199,42 +214,44 @@ public final class Trainer {
         return try (0..<count).reduce(0) { sum, i in
             try check()
             let target = targets[i * targets.count / count][0]
-            return try sum + autoreleasepool { try psnr(target.pixels, target.camera, cameras?.settings(photo: target.photo, lens: target.lens)) }
+            return try sum + autoreleasepool { try psnr(target.pixels, target.camera, cameras?.settings(photo: target.photo, lens: target.lens), target.part) }
         } / Double(count)
     }
 
     /// The same as `ImageQuality.psnr` for what `camera` sees, but quicker.
-    func psnr(_ photo: MTLBuffer, _ camera: Camera, _ settings: PPISP.Settings? = nil) throws -> Double {
-        return try psnr(photo, render(camera, settings), camera)
+    func psnr(_ photo: MTLBuffer, _ camera: Camera, _ settings: PPISP.Settings? = nil, _ part: PPISP.Part = .init()) throws -> Double {
+        return try psnr(photo, render(camera, settings, part), camera)
     }
 
     func psnr(_ photo: MTLBuffer, _ image: MTLBuffer, _ camera: Camera) throws -> Double {
         let width = camera.width
         nonisolated(unsafe) let seen = image.contents().assumingMemoryBound(to: SIMD4<Float>.self), truth = photo.contents().assumingMemoryBound(to: SIMD4<UInt8>.self)
-        let squares = try concurrentMap(camera.height) { y -> Double in
-            var sum = SIMD4<Float>.zero
-            for i in y * width..<(y + 1) * width {
+        let rows = try concurrentMap(camera.height) { y -> (squares: Double, count: Int) in
+            var sum = SIMD4<Float>.zero, count = 0
+            for i in y * width..<(y + 1) * width where truth[i].w != 0 {
+                count += 1
                 let d = (simd_clamp(seen[i], .zero, .one) * 255).rounded(.toNearestOrEven) - SIMD4<Float>(truth[i])
                 sum += d * d
             }
-            return Double(sum.x + sum.y + sum.z)
-        }.reduce(0, +) / Double(3 * width * camera.height)
+            return (Double(sum.x + sum.y + sum.z), count)
+        }
+        let squares = rows.reduce(0) { $0 + $1.squares } / Double(3 * max(rows.reduce(0) { $0 + $1.count }, 1))
         return 10 * log10(255 * 255 / max(squares, 1e-3))
     }
 
-    private func render(_ camera: Camera, _ settings: PPISP.Settings?) throws -> MTLBuffer {
+    private func render(_ camera: Camera, _ settings: PPISP.Settings?, _ part: PPISP.Part = .init()) throws -> MTLBuffer {
         let (_, image) = try rasterizer.render(state.model, camera: camera, degree: 3, settings: options.renderSettings)
         guard let cameras, let settings else { return image }
-        let output = try cameras.encodeDevelop(image, settings, width: camera.width, height: camera.height)
+        let output = try cameras.encodeDevelop(image, settings, width: camera.width, height: camera.height, part: part)
         try gpu.commit(wait: true)
         return output
     }
 
     /// Teaches a controller for each lens that took enough photos, so that `render` can tell what the lens would have made of a new view.
-    /// Exported splats can't use it.
+    /// Exported splats can't use it. Fisheye photos get none, for each of their parts shows another part of the lens.
     public func learnControllers(steps: Int = 1000) throws {
         guard let cameras else { return }
-        for (lens, targets) in Dictionary(grouping: targets.map { $0[2] }, by: \.lens) where targets.count >= 10 {
+        for (lens, targets) in Dictionary(grouping: targets.map { $0[2] }, by: \.lens) where targets.count >= 10 && !fisheyeLenses.contains(lens) {
             let examples = try targets.map { target in
                 try autoreleasepool {
                     let photo = target.pixels.contents().assumingMemoryBound(to: SIMD4<UInt8>.self), (w, h) = (target.camera.width, target.camera.height)
@@ -257,15 +274,20 @@ public final class Trainer {
         return PPISPController.squeeze(width: camera.width, height: camera.height) { simd_max(SIMD3(pixels[$0].x, pixels[$0].y, pixels[$0].z), .zero) }
     }
 
+    /// What was seen from where `photo` was taken, as its lens would show it.
+    public func render(_ photo: HeldPhoto) throws -> Photo { try render(photo.camera, lens: photo.lens, exposure: photo.exposure, part: photo.part) }
+
     /// What `camera` sees. With `lens`, as a photo taken with that lens would show it, and `exposure` in stops if it is known.
-    public func render(_ camera: Camera, lens: Int? = nil, exposure: Float = 0) throws -> Photo {
+    public func render(_ camera: Camera, lens: Int? = nil, exposure: Float = 0) throws -> Photo { try render(camera, lens: lens, exposure: exposure, part: .init()) }
+
+    private func render(_ camera: Camera, lens: Int?, exposure: Float, part: PPISP.Part) throws -> Photo {
         var settings = cameras?.look
         if let cameras, let lens, lens < cameras.lenses {
             let small = camera.resized(width: max(camera.width / 4, 1), height: max(camera.height / 4, 1))
             let own = try controllers[lens]?.predict(squeezed(small), exposure: exposure) ?? PPISP.plainPhoto
             settings = .init(photo: own[...], lens: cameras.lens(lens))
         }
-        let image = try render(camera, settings)
+        let image = try render(camera, settings, part)
         let pixels = image.contents().assumingMemoryBound(to: SIMD4<Float>.self)
         var bytes = [UInt8](repeating: 255, count: camera.width * camera.height * 4)
         for i in 0..<camera.width * camera.height {

@@ -11,7 +11,7 @@ public final class PhotoSet {
     private var kept: [Int: DecodedPhoto] = [:]
     private let sources: [Int]
     private var used = 0
-    private var atOnce: Int { infos.contains { $0.side != nil } ? 48 : 16 }
+    private var atOnce: Int { infos.contains { $0.cut != nil } ? 48 : 16 }
 
     public convenience init(_ infos: [PhotoInfo], device: MTLDevice) throws { try self.init(infos, processor: ImageProcessor(gpu: GPU(device: device))) }
 
@@ -25,16 +25,17 @@ public final class PhotoSet {
         }
     }
 
-    /// The photo's size with its longest side at most `limit`. Never larger than the photo.
+    /// The photo's size with its longest side at most `limit`. Never larger than the photo. All parts of one photo shrink alike.
     func size(_ i: Int, longestSide limit: Int?) -> (width: Int, height: Int) {
         let (w, h) = (infos[i].width, infos[i].height)
-        guard let limit, max(w, h) > limit else { return (w, h) }
-        let scale = Double(limit) / Double(max(w, h))
+        let longest = infos[i].cut?.largest ?? max(w, h)
+        guard let limit, longest > limit else { return (w, h) }
+        let scale = Double(limit) / Double(longest)
         return (max(1, Int((Double(w) * scale).rounded())), max(1, Int((Double(h) * scale).rounded())))
     }
 
-    /// Calls `body` with a few finished images at a time, in order.
-    func process(_ photos: [Int], _ request: (Int) -> (view: ImageProcessor.View, width: Int, height: Int),
+    /// Calls `body` with a few finished images at a time, in order. `lens` tells the lens of fisheye photos, if it is known better than at first.
+    func process(_ photos: [Int], lens: (Int) -> Fisheye? = { _ in nil }, _ request: (Int) -> (view: ImageProcessor.View, width: Int, height: Int),
                  _ body: ([(photo: Int, image: PixelImage)]) throws -> Void) throws {
         let atOnce = atOnce
         for start in stride(from: 0, to: photos.count, by: atOnce) {
@@ -42,9 +43,9 @@ public final class PhotoSet {
             let decoded = try decode(batch)
             let images = try processor.process(zip(batch, decoded).map { i, photo in
                 let r = request(i)
-                guard let side = self.infos[i].side, case .crop(let origin, let size) = r.view else { return (photo, r.view, r.width, r.height) }
-                let half = Float(self.infos[i].width) / 2, scale = SIMD2(Float(r.width), Float(r.height)) / size
-                return (photo, .side(side, focal: half * scale, center: (half - origin) * scale), r.width, r.height)
+                guard let cut = self.infos[i].cut, case .crop(let origin, let size) = r.view else { return (photo, r.view, r.width, r.height) }
+                let scale = SIMD2(Float(r.width), Float(r.height)) / size
+                return (photo, .side(cut.side, focal: cut.focal * scale, center: (cut.center - origin) * scale, lens: lens(i) ?? cut.fisheye), r.width, r.height)
             })
             try body(Array(zip(batch, images)))
         }

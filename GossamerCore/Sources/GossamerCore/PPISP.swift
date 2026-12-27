@@ -38,6 +38,20 @@ final class PPISP {
         }
     }
 
+    /// Which part of a fisheye photo an image shows, if it does. Matches `Part` in PPISP.metal.
+    struct Part {
+        private var turn = matrix_identity_float3x3
+        private var focal = SIMD2<Float>.one, center = SIMD2<Float>.zero, lensFocal = SIMD2<Float>.one, lensCenter = SIMD2<Float>.zero, distortion = SIMD2<Float>.zero, size = SIMD2<Float>.one
+        private var isFisheye: UInt32 = 0
+
+        init() {}
+        /// `camera` is flat, and turned to `side`.
+        init(_ camera: Camera, _ side: Panorama.Side, of lens: Fisheye) {
+            (turn, focal, center, lensFocal, lensCenter) = (side.turn.transpose, camera.focal, camera.center, lens.focal, lens.center)
+            (distortion, size, isFisheye) = ([lens.distortion.k1, lens.distortion.k2], [Float(lens.width), Float(lens.height)], 1)
+        }
+    }
+
     // MARK: Parameters
 
     /// How much each offset moves its color, per color a symmetric 2 x 2 matrix. Makes all 8 about equally strong.
@@ -132,18 +146,20 @@ final class PPISP {
 
     // MARK: On the GPU
 
-    private func bind(_ encoder: MTLComputeCommandEncoder, _ settings: Settings, _ width: Int, _ height: Int) {
+    private func bind(_ encoder: MTLComputeCommandEncoder, _ settings: Settings, _ width: Int, _ height: Int, _ part: Part) {
+        var part = part
+        encoder.setBytes(&part, length: MemoryLayout<Part>.stride, index: 5)
         let bytes = settings.values.map(\.bitPattern) + [UInt32(width), UInt32(height)]
         encoder.setBytes(bytes, length: bytes.count * 4, index: 0)
     }
 
     /// What the camera makes of `image`.
-    func encodeDevelop(_ image: MTLBuffer, _ settings: Settings, width: Int, height: Int) throws -> MTLBuffer {
+    func encodeDevelop(_ image: MTLBuffer, _ settings: Settings, width: Int, height: Int, part: Part = Part()) throws -> MTLBuffer {
         let output = try gpu.buffer("developed", length: width * height * 16)
         try gpu.run("ppisp") {
             try $0.compute { encoder in
                 encoder.set(develop, [1: image, 2: output])
-                bind(encoder, settings, width, height)
+                bind(encoder, settings, width, height, part)
                 encoder.dispatch(threads: width * height)
             }
         }
@@ -151,13 +167,13 @@ final class PPISP {
     }
 
     /// Turns the gradient of what `encodeDevelop` returned into that of `image`, and keeps that of the parameters for `update`.
-    func encodeGradient(_ image: MTLBuffer, _ gradient: MTLBuffer, photo: Int, lens: Int, width: Int, height: Int) throws -> MTLBuffer {
+    func encodeGradient(_ image: MTLBuffer, _ gradient: MTLBuffer, photo: Int, lens: Int, width: Int, height: Int, part: Part = Part()) throws -> MTLBuffer {
         let output = try gpu.buffer("developGradient", length: width * height * 16), groups = (width * height + Self.groupSize - 1) / Self.groupSize
         let sums = try gpu.buffer("developSums.\(pending.count)", length: groups * Self.sumCount * 4)
         try gpu.run("ppisp gradient") {
             try $0.compute { encoder in
                 encoder.set(developGradient, [1: image, 2: gradient, 3: output, 4: sums])
-                bind(encoder, settings(photo: photo, lens: lens), width, height)
+                bind(encoder, settings(photo: photo, lens: lens), width, height, part)
                 encoder.setThreadgroupMemoryLength((Self.groupSize / 32 * Self.sumCount * 4 + 15) & ~15, index: 0)
                 encoder.dispatch(groups: groups, threads: Self.groupSize)
             }

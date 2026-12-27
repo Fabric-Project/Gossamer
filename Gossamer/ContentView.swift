@@ -34,7 +34,7 @@ private struct EmptyScreen: View {
                 ReadingProgress(session: session).frame(width: 260)
             } else {
                 Button("Choose Photos or Movie…") { session.choosePhotos() }.controlSize(.large).keyboardShortcut(.defaultAction)
-                if !session.unreadable.isEmpty { Text("Gossamer can't read \(session.unreadable.formatted(.list(type: .and).locale(Locale(identifier: "en")))). The file may be damaged.").foregroundStyle(.red) }
+                if !session.unreadable.isEmpty { Text("Gossamer can't read \(session.unreadable.formatted(.list(type: .and).locale(Locale(identifier: "en")))). The file may be damaged, or show things in a way Gossamer doesn't know yet.").foregroundStyle(.red) }
             }
         }
         .padding(40)
@@ -287,6 +287,7 @@ private struct Sidebar: View {
             VStack(alignment: .leading, spacing: 16) {
                 choice("Image Size", $session.size, TrainingSize.allCases, session.size.note) { $0.rawValue }
                 choice("Training Steps", $session.length, TrainingLength.allCases, session.length.note) { $0.title }
+                choice("Lens", $session.lens, LensKind.allCases, session.lens.note) { $0.title }.disabled(session.isReading)
                 choice("Pose Match Count", $session.matches, MatchCount.allCases, session.matches.note) { $0.title }
                 choice("Pose Retry", $session.retries, [0, 1, 2], session.retries == 0 ? "Photos that don't fit at first are left out." : "Tries again to place photos that don't fit at first.") { "\($0)" }
                 if session.photos.count < 50 { note("With fewer than 50, some may be left out, and parts may be missing or blurry.") }

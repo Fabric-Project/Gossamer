@@ -13,8 +13,21 @@ struct ISP {
     uint width, height;
 };
 
-static float2 place(constant ISP& u, uint i) {
-    return (float2(i % u.width, i / u.width) + 0.5f - 0.5f * float2(u.width, u.height)) / max(u.width, u.height);
+/// Which part of a fisheye photo the image shows, if it does. Vignetting belongs to the whole photo.
+struct Part {
+    float3x3 turn;
+    float2 focal, center, lensFocal, lensCenter, distortion, size;
+    uint isFisheye;
+};
+
+/// From the middle of the photo, in units of its longer side
+static float2 place(constant ISP& u, constant Part& part, uint i) {
+    float2 at = float2(i % u.width, i / u.width) + 0.5f;
+    if (!part.isFisheye) return (at - 0.5f * float2(u.width, u.height)) / max(u.width, u.height);
+    float3 d = part.turn * float3((at - part.center) / part.focal, 1);
+    float across = length(d.xy), angle = atan2(across, d.z), r2 = angle * angle;
+    at = part.lensCenter + part.lensFocal * d.xy * (angle / max(across, 1e-9f) * (1 + r2 * (part.distortion.x + r2 * part.distortion.y)));
+    return clamp((at - 0.5f * part.size) / max(part.size.x, part.size.y), -1.0f, 1.0f);
 }
 
 static float falloff(constant ISP& u, uint c, float2 at) {
@@ -48,9 +61,9 @@ static float shaped(Curve k, float x) {
 }
 
 kernel void develop(constant ISP& u [[buffer(0)]], device const float4* image [[buffer(1)]], device float4* output [[buffer(2)]],
-                    uint i [[thread_position_in_grid]]) {
+                    constant Part& part [[buffer(5)]], uint i [[thread_position_in_grid]]) {
     float3 x = max(image[i].xyz, 0.0f) * u.exposure;
-    float2 at = place(u, i);
+    float2 at = place(u, part, i);
     for (uint c = 0; c < 3; ++c) x[c] *= saturate(falloff(u, c, at));
     x = saturate(recolored(x, mixed(u, x)));
     for (uint c = 0; c < 3; ++c) {
@@ -66,7 +79,7 @@ static bool3 moves(float3 x, float low, float high, float3 g) { return (x >= low
 /// Turns dL/doutput into dL/dimage, and adds up dL/dparameter per group of pixels.
 kernel void developGradient(constant ISP& u [[buffer(0)]], device const float4* image [[buffer(1)]],
                             device const float4* outputGradient [[buffer(2)]], device float4* imageGradient [[buffer(3)]],
-                            device float* sums [[buffer(4)]], threadgroup float* partial [[threadgroup(0)]],
+                            device float* sums [[buffer(4)]], constant Part& part [[buffer(5)]], threadgroup float* partial [[threadgroup(0)]],
                             uint group [[threadgroup_position_in_grid]], uint member [[thread_index_in_threadgroup]],
                             uint simd [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
     float d[kSums] = {};
@@ -74,7 +87,7 @@ kernel void developGradient(constant ISP& u [[buffer(0)]], device const float4* 
     if (i < u.width * u.height) {
         // Forward, keeping what each step was given
         float3 raw = image[i].xyz, exposed = max(raw, 0.0f) * u.exposure, f;
-        float2 at = place(u, i);
+        float2 at = place(u, part, i);
         for (uint c = 0; c < 3; ++c) f[c] = falloff(u, c, at);
         float3 dimmed = exposed * saturate(f), m = mixed(u, dimmed), x = recolored(dimmed, m), g = outputGradient[i].xyz;
 

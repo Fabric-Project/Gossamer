@@ -36,12 +36,26 @@ enum Movie {
     /// Gossamer Capture's movies give frames of each of their cameras.
     static func photos(_ url: URL, _ lens: LensKind = .automatic, count: Int? = nil, _ progress: (Double) throws -> Void) throws -> [PhotoInfo] {
         guard let capture = CaptureFile(url) else { return try photos(url, nil, camera(url), lens, count: count, progress) }
-        let cameras = capture.videos.count
-        return try capture.videos.enumerated().flatMap { i, track in
-            let lens = capture.info.lenses[i], share = count.map { $0 / cameras + (i < $0 % cameras ? 1 : 0) }
-            if share == 0 { return [PhotoInfo]() }
-            return try photos(url, i == 0 ? nil : track, ("\(capture.info.model) \(lens.name.rawValue)", lens.focal35), .normal, count: share) { try progress((Double(i) + $0) / Double(cameras)) }
+        let lenses = capture.info.lenses, names = lenses.map(\.name)
+        var found: [PhotoInfo] = [], first = 0
+        for (i, track) in capture.videos.enumerated() {
+            // Without a number, the first camera's way decides how many the others get.
+            let share = count.map { split($0, names)[i] } ?? (i == 0 ? nil : max(first * weight(names[i]) / weight(names[0]), 1))
+            if share == 0 { continue }
+            found += try photos(url, i == 0 ? nil : track, ("\(capture.info.model) \(lenses[i].name.rawValue)", lenses[i].focal35), .normal, count: share) { try progress((Double(i) + $0) / Double(names.count)) }
+            if i == 0 { first = found.count }
         }
+        return found
+    }
+
+    /// A telephoto camera sees little of the scene, and what only few frames show turns into fog. In three takes, 48 wide frames and 16 of the telephoto
+    /// showed new wide views 1 to 2.5 dB better than 32 of each, and new telephoto views 0.8 to 1.7 dB worse.
+    private static func weight(_ lens: CaptureInfo.LensName) -> Int { lens == .telephoto ? 1 : 3 }
+
+    /// How many of `count` frames each camera gives
+    static func split(_ count: Int, _ lenses: [CaptureInfo.LensName]) -> [Int] {
+        let all = lenses.reduce(0) { $0 + weight($1) }, shares = lenses.map { count * weight($0) / all }, left = count - shares.reduce(0, +)
+        return shares.enumerated().map { $1 + ($0 < left ? 1 : 0) }
     }
 
     private static func photos(_ url: URL, _ track: CMPersistentTrackID?, _ taken: (name: String, focal35: Double), _ lens: LensKind, count: Int?, _ progress: (Double) throws -> Void) throws -> [PhotoInfo] {

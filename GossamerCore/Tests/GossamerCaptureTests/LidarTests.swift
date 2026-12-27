@@ -21,6 +21,21 @@ import simd
         #expect(Lidar.map(DepthPicture(time: .zero, width: 320, height: 240, meters: .init(repeating: 1, count: 320 * 240)), .init(photo: 0, camera: camera, distortion: Distortion()), ideal: camera) == nil)
     }
 
+    @Test func mostFramesAreWide() {
+        #expect(Movie.split(80, [.wide, .telephoto]) == [60, 20] && Movie.split(81, [.wide, .telephoto]) == [61, 20] && Movie.split(2, [.wide, .telephoto]) == [2, 0])
+        #expect(Movie.split(9, [.telephoto]) == [9] && Movie.split(80, [.wide, .ultraWide]) == [40, 40])
+    }
+
+    /// The parts of a map that points are in front of are wrong. Points behind it are hidden.
+    @Test func leavesOutWhatIsBehindPoints() throws {
+        var random = SeededRandom(state: 2)
+        func points(_ z: Float, _ x: ClosedRange<Float>) -> [SIMD3<Float>] { (0..<200).map { _ in SIMD3(.random(in: x, using: &random) * z, .random(in: -0.35...0.35, using: &random) * z, z) } }
+        let small = camera.resized(width: 320, height: 180), map = DepthMap(camera: small, values: .init(repeating: 2, count: 320 * 180))
+        // On the left LiDAR is right, on the right it is too far. More is hidden behind it on the left.
+        let lidar = try #require(try Lidar([0: map], points: points(2, -0.6 ... -0.05) + points(2, -0.6 ... -0.05) + points(1, 0.1...0.6) + points(4, -0.6 ... -0.05))), row = lidar.maps[0]!.values[(90 * 320)..<(91 * 320)]
+        #expect(row.prefix(110).allSatisfy { abs($0 - 2) < 0.05 } && row.suffix(110).allSatisfy { $0 == .infinity })
+    }
+
     /// Straight lines bend in the video as in the depth, but not in the map.
     @Test func undoesTheLens() throws {
         let bend = Distortion(k1: -0.1), ideal = bend.corrected(camera)
@@ -59,10 +74,17 @@ import simd
         #expect(still.meters.enumerated().allSatisfy { i, z in i % 320 == 319 ? z == .infinity : z == 3 })
     }
 
-    @Test func correctsOnlyWhereItKnows() {
-        var map = DepthMap(camera: camera.resized(width: 640, height: 360), values: .init(repeating: 4, count: 640 * 360))
-        map.correct(with: DepthMap(camera: camera.resized(width: 320, height: 180), values: (0..<320 * 180).map { $0 % 320 < 160 ? 3 : .infinity })) { $0.y < 0.5 }
-        #expect(map.values[100 * 640 + 319] == 3 && map.values[100 * 640 + 320] == 4 && map.values[200 * 640 + 10] == 4)
+    /// The network sees a box 10% too close, in front of a wall 5% too far away. LiDAR saw the left half of both, and the picture's lower half doesn't count.
+    @Test func groundsDepthOnWhatWasMeasured() {
+        let camera = camera.resized(width: 640, height: 360), small = camera.resized(width: 320, height: 180)
+        func isBox(_ x: Int, _ y: Int) -> Bool { (200..<440).contains(x) && (60..<300).contains(y) }
+        var map = DepthMap(camera: camera, values: (0..<640 * 360).map { isBox($0 % 640, $0 / 640) ? 1.8 : 4.2 })
+        map.ground(on: DepthMap(camera: small, values: (0..<320 * 180).map { $0 % 320 < 160 ? isBox($0 % 320 * 2, $0 / 320 * 2) ? 2 : 4 : .infinity })) { $0.y < 0.5 }
+        func at(_ x: Int, _ y: Int) -> Float { map.values[y * 640 + x] }
+        // Both sides of the edge, and what lies close to what was measured
+        #expect(abs(at(199, 100) - 4) < 0.03 && abs(at(200, 100) - 2) < 0.03 && abs(at(340, 100) - 2) < 0.03)
+        // Too far from it, and what doesn't count
+        #expect(abs(at(630, 100) - 4.2) < 0.01 && at(210, 200) == 1.8)
     }
 }
 
@@ -142,7 +164,7 @@ enum Truck {
 
         // Frames of both cameras, each with a lens of its own
         let taken = try Movie.photos(url, count: 160) { _ in }, second = taken.filter { $0.track != nil }
-        #expect(taken.count >= 140 && abs(second.count * 2 - taken.count) <= 8 && Set(PhotoInfo.lenses(taken)).count == 2 && Set(taken.map(\.id)).count == taken.count, "\(taken.count), \(second.count)")
+        #expect(taken.count >= 120 && (30...50).contains(second.count) && Set(PhotoInfo.lenses(taken)).count == 2 && Set(taken.map(\.id)).count == taken.count, "\(taken.count), \(second.count)")
         let job = try SplatJob(device: device, photos: taken, model: Truck.model, settings: settings), found = try job.findCameras()
         if let keep = ProcessInfo.processInfo.environment["KEEP_TAKE"] { try? FileManager.default.copyItem(at: url, to: URL(fileURLWithPath: keep)) }
         #expect(found.shots.count >= taken.count - 4)

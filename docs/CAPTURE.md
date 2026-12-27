@@ -72,11 +72,16 @@ LiDAR was tried for placing frames too, as the depth of details that only one pl
 
 ## LiDAR in training
 
-1. `Lidar` reads the depth of each wide frame, corrects it for the lens, and drops edges and what is over 5 m away.
+1. `Lidar` reads the depth of each wide frame, corrects it for the lens, and drops edges and what is over 5 m away. It only goes with the
+   wide pictures: iOS gives it the same field of view and lens distortion as those.
 2. Photos alone don't tell how large a scene is. The matched points do: the depth of all frames is multiplied by the one factor that fits
-   them best. Frames that contradict it by over 10% are left out.
-3. Still splats start from LiDAR's points too, at most a third as many as there will be splats, and a depth loss holds splats to what it saw.
-4. In splats that move, it replaces Depth Anything 3's depth wherever it knows better.
+   them best.
+3. Parts that most matched points nearby are in front of are dropped, for LiDAR is [wrong up close](#how-far-to-trust-lidar). Frames that still contradict
+   the points by over 10% are left out.
+4. Still splats start from LiDAR's points too, at most a third as many as there will be splats, and a depth loss holds splats to what it saw.
+5. In splats that move, it grounds Depth Anything 3, which knows shapes well but distances less: each pixel moves by as much as the network was off
+   nearby, at about the same depth. So it keeps the network's edges, and also corrects what LiDAR missed. Neither Depth Anything 3 nor ZipDepth can
+   take depth as an input.
 
 `--lidar off` turns it off in the command-line tool. A test makes a take out of Truck's photos, with depth from a splat of 100 of them, 1%
 noise and an unknown scale. Training from 20 frames, over 3 seeds:
@@ -87,25 +92,67 @@ noise and an unknown scale. Training from 20 frames, over 3 seeds:
 | With LiDAR | 21.43 to 21.49 dB | 1.6 to 1.7% |
 
 That depth is better than a phone's, and knows of photos that training didn't see. So it shows that the way from file to splat works, not
-what real LiDAR gains. Step 4 has only been tested in parts, for lack of a recording.
+what real LiDAR gains.
 
-On takes from an iPhone 14 Pro, one run each: 21.25 to 22.70 dB on a 17 s take, where only 50 of 82 frames could be placed, and 23.34 to
-23.44 dB on a 36 s one. On other frames of the first, with every 8th held out, it gained 23.64 to 24.76 dB,
-and on an easy take it lost 26.40 to 26.22 dB: LiDAR helps where pictures alone don't tell enough. In the first, 18 of 31 depth maps contradicted the others and were left out, in the second 1 of 29.
+Three takes from an iPhone 14 Pro do. Of 160 frames, about 64 train and every 5th is held out, always the same ones. Means of the held-out frames, two runs each with LiDAR and one without:
 
-A splat made on the phone can be set up like on the Mac. The iPhone 14 Pro may use 4.3 GB of memory. One run each, on its latest take:
+| Take | Wide, without and with | Telephoto, without and with |
+|---|---|---|
+| 08:33, 17 s, much blur | 26.9 and 28.1 dB | 22.5 and 22.9 dB |
+| 08:44, 36 s | 24.5 and 25.1 dB | 27.2 and 27.5 dB |
+| 08:31, easy | 29.4 and 29.4 dB | 25.4 and 25.9 dB |
 
-| Settings | Pick frames | Network, details | Match, place | Train | Total | Most memory | Splats |
-|---|---|---|---|---|---|---|---|
-| Balanced: 80 frames, 960 pixels | 7 s | 10 s | 36 s | 95 s | 2.5 min | 2.6 GB | 424,000 |
-| Full: 120 frames, 1280 pixels | 8 s | 13 s | 66 s | 234 s | 5.4 min | 3.4 GB | 430,000 |
+Runs differ by up to 0.1 dB on wide frames, and 0.5 dB on telephoto ones.
 
-iOS ends work on the GPU of an app that isn't in front, so the splat pauses then, and goes on when the app is back.
+For step 5, a quarter of what LiDAR saw was hidden, and compared with what came out there. How far off depth was, for half of the pixels:
 
-The camera network must stay on the GPU there: MPSGraph's default brings in the Neural Engine, and all that came out was NaN.
+| Take | Depth Anything 3 | Times one factor | Grounded |
+|---|---|---|---|
+| 08:33 | 4.4% | 2.6% | 1.1% |
+| 08:44 | 2.4% | 2.1% | 0.7% |
+| 08:31 | 2.5% | 2.7% | 0.9% |
 
-To test on a phone from a Mac, launch a debug build with `xcrun devicectl device process launch --console` and `--environment-variables`:
-`GOSSAMER_RECORD` records for that many seconds, and `GOSSAMER_SPLAT` makes a splat of the latest take. Both print what happens.
+What that does for splats that move is not known: there is no real take of several phones yet.
+
+### How far to trust LiDAR
+
+Compared with points matched in the pictures alone, in the three takes:
+
+| Distance | LiDAR says |
+|---|---|
+| 0.7 to 1.5 m | The same, to 1% or so |
+| 1.5 to 2.5 m | 0 to 3% more |
+| 0.6 to 0.7 m | 3 to 19% more |
+| 0.5 to 0.6 m | 1.3 to 2.1 times as much |
+| 0.3 to 0.5 m | 2.1 to 2.5 times as much, sometimes 4.5 |
+
+It never says less than 0.700 m, and doesn't mark what is wrong. We found no source that mentions this, and don't know whether the sensor, iOS or the depth format is
+why. **To check with a tape measure:** something at 30, 50 and 100 cm, with each depth format.
+
+LiDAR and network depth line up to about 1 of LiDAR's 320 pixels, but fit best with LiDAR's picture 2% smaller. So takes now save what iOS says
+about the lens (`bend`), and whether it calls the depth absolute. Neither is used yet: Gossamer finds the distortion itself.
+
+### Tried without gain
+
+One or two runs each on the three takes:
+
+- **LiDAR in finding cameras**, as distances in the solver and for new points: the same quality, and 1 to 3 frames fewer placed. That was before wrong parts were dropped.
+- **A stronger or weaker depth loss**, 0.3 to 10 times: the same or worse.
+- **Smearing what splats show as the gyroscope says the frame was**, as the shutter is open for 8 ms: within 0.2 dB. The smear is real on the wide camera, 3 to
+  10 pixels, but the telephoto shows less of it than the gyroscope tells. Stabilizing the lens may be why.
+
+## Which frames
+
+Three wide ones for each of the telephoto camera. That sees little of the scene, and parts that few frames show turn into fog. With the same cameras
+and held-out frames, and 64 frames to train from:
+
+| Take | Wide, half and 3/4 of frames wide | Telephoto, half and 3/4 of frames wide |
+|---|---|---|
+| 08:33 | 25.9 and 28.4 dB | 24.1 and 22.5 dB |
+| 08:44 | 22.0 and 24.4 dB | 26.1 and 25.3 dB |
+| 08:31 | 29.2 and 30.2 dB | 27.0 and 25.2 dB |
+
+All telephoto frames on top of all wide ones made wide views 0.3 to 1.8 dB worse than none did: they take half of the training steps.
 
 ## From lens to disk
 

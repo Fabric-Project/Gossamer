@@ -55,6 +55,8 @@ public final class CameraRig: NSObject, @unchecked Sendable { // The session is 
     private var devices: [AVCaptureDevice] = []
     /// Only used on `queue`
     private var watch = FrameWatch()
+    /// How the wide lens bends the picture, and whether depth is absolute, as LiDAR's first depth told. Only used on `queue`
+    private(set) var bend: (center: SIMD2<Float>, shares: [Float])?, depthIsAbsolute: Bool?
     private var coordinator: AVCaptureDevice.RotationCoordinator?
     private var observers: [any NSObjectProtocol] = [], pressure: NSKeyValueObservation?
 
@@ -148,7 +150,7 @@ public final class CameraRig: NSObject, @unchecked Sendable { // The session is 
                 if session.canAddOutput(output) {
                     session.addOutputWithNoConnections(output)
                     let connection = AVCaptureConnection(inputPorts: [port], output: output)
-                    if session.canAddConnection(connection) { session.addConnection(connection); depthOutput = output } else { session.removeOutput(output) }
+                    if session.canAddConnection(connection) { session.addConnection(connection); depthOutput = output; queue.async { [self] in (bend, depthIsAbsolute) = (nil, nil) } } else { session.removeOutput(output) }
                 }
             }
             addMicrophone()
@@ -357,6 +359,15 @@ extension CameraRig: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAudi
         } else if depthOutput != nil { watch.missed("no depth") }
         if let depthOutput, let depth = data.synchronizedData(for: depthOutput) as? AVCaptureSynchronizedDepthData, !depth.depthDataWasDropped {
             let found = depth.depthData
+            if depthIsAbsolute == nil {
+                depthIsAbsolute = found.depthDataAccuracy == .absolute
+                CaptureLog.note("depth \(found.depthDataAccuracy == .absolute ? "absolute" : "relative"), \(found.depthDataQuality == .high ? "high" : "low") quality, \(found.isDepthDataFiltered ? "" : "un")filtered, lens \(found.cameraCalibrationData == nil ? "unknown" : "known")")
+            }
+            if bend == nil, let lens = found.cameraCalibrationData, let table = lens.lensDistortionLookupTable, let size = devices.first.map({ CMVideoFormatDescriptionGetDimensions($0.activeFormat.formatDescription) }) {
+                // The table leads from corrected places to those in the video, says AVCameraCalibrationData.h, unlike the inverse one.
+                bend = (SIMD2(Float(lens.lensDistortionCenter.x), Float(lens.lensDistortionCenter.y)) * Float(size.width) / Float(lens.intrinsicMatrixReferenceDimensions.width),
+                        table.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) })
+            }
             // LiDAR only gives other formats if this one was refused, and converting makes a copy.
             output?.depth(found.depthDataType == kCVPixelFormatType_DepthFloat16 ? found.depthDataMap : found.converting(toDepthDataType: kCVPixelFormatType_DepthFloat16).depthDataMap, depth.timestamp)
         }

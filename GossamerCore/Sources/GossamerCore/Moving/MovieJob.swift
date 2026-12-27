@@ -206,7 +206,7 @@ public final class MovieJob {
         }
         var maps = try depth(views)
         log.append(String(format: "depth of the room times %.3f to match the points", DepthMap.fit(&maps, to: found.points.map(\.position))))
-        // LiDAR knows better than the network, as far as it reaches.
+        // The network knows shapes, and LiDAR how far away they are.
         let captures = settings.usesLidar ? try concurrentMap(used) { i in try CaptureFile(movies.movies[shots[i].photo]).flatMap { $0.depth == nil ? nil : $0 } } : []
         let still = try concurrentMap(captures.count) { i -> DepthMap? in
             let start = movies.starts[shots[i].photo], times = (0..<20).map { CMTime(seconds: start + (Double($0) + 0.5) * movies.length / 20, preferredTimescale: 60000) }
@@ -215,7 +215,7 @@ public final class MovieJob {
         let measured = Dictionary(uniqueKeysWithValues: still.enumerated().compactMap { i, map in map.map { (i, $0) } })
         let lidar = measured.isEmpty ? nil : try Lidar(measured, points: found.points.map(\.position))
         if let lidar {
-            for (i, map) in lidar.maps { let hidden = isHidden(i); maps[i].correct(with: map) { !hidden($0) } }
+            for (i, map) in lidar.maps { let hidden = isHidden(i); maps[i].ground(on: map) { !hidden($0) } }
             log.append(String(format: "LiDAR of \(lidar.maps.count) cameras, %.3f units per meter, \(lidar.contradicting) left out", lidar.scale))
         } else if !measured.isEmpty { log.append("LiDAR left out, for it doesn't fit the points") }
         let room = DepthMap.thinned(maps.indices.flatMap { i in maps[i].points(views[i].picture, isHidden: isHidden(i)) })
@@ -230,8 +230,9 @@ public final class MovieJob {
             if let lidar {
                 for i in lidar.maps.keys {
                     guard let picture = pictures[i][k], var map = Lidar.map(picture, shots[i], ideal: ideal[i]) else { continue }
-                    map.values = map.values.map { $0 * lidar.scale }
-                    own[i].correct(with: map)
+                    // Whoever is in front of something too close is closer still.
+                    for p in map.values.indices { map.values[p] = measured[i]!.values[p].isFinite && !lidar.maps[i]!.values[p].isFinite ? .infinity : map.values[p] * lidar.scale }
+                    own[i].ground(on: map)
                 }
             }
             for i in own.indices { own[i].markPeople { outlines[k][i][core: $0] == 1 } }

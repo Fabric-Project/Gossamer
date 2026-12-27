@@ -58,8 +58,10 @@ public final class TakeRecorder: @unchecked Sendable { // Everything happens on 
             do {
                 var lenses = cameras.lenses
                 for i in lenses.indices { if let seen = latest[i], let focal = seen.focal { (lenses[i].focal, lenses[i].center) = (focal, seen.center) } }
-                let info = CaptureInfo(take: new.take.id, phone: phone.id, phoneName: phone.name, model: phone.model, isMain: phone.isMain, start: new.take.start, clockError: new.error,
+                if let bend = self.cameras.bend, !lenses.isEmpty { (lenses[0].bendCenter, lenses[0].bend) = (bend.center, bend.shares) }
+                var info = CaptureInfo(take: new.take.id, phone: phone.id, phoneName: phone.name, model: phone.model, isMain: phone.isMain, start: new.take.start, clockError: new.error,
                                        date: new.take.date, lenses: lenses)
+                info.depthIsAbsolute = self.cameras.depthIsAbsolute
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                 var setup = CaptureWriter.Setup(url: folder.appending(path: Self.fileName(info)), info: info, frameRate: cameras.frameRate, depth: cameras.depth, hasSound: cameras.hasSound,
                                                 clock: self.cameras.clock, start: new.start)

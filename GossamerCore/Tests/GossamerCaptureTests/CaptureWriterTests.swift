@@ -55,10 +55,12 @@ import Testing
     /// Frames come 10 ms after each full 1/30 s of the take. From 0.2 s before it to 0.2 s after.
     static func write(seconds: Double, to url: URL, quarterTurns: Int = 0) async throws -> CaptureInfo {
         let start = hostNanoseconds() + 400_000_000, stop = start + Int64(seconds * 1e9), host = CMClockGetHostTimeClock()
-        let info = CaptureInfo(take: UUID(), phone: UUID(), phoneName: "Anna", model: "iPhone 16 Pro", isMain: false, start: 987_654_321_000, clockError: 700_000,
+        var info = CaptureInfo(take: UUID(), phone: UUID(), phoneName: "Anna", model: "iPhone 16 Pro", isMain: false, start: 987_654_321_000, clockError: 700_000,
                                date: Date(timeIntervalSince1970: 86400 * 20000 + 3600), lenses: [
                                 .init(name: .wide, width: size.width, height: size.height, focal: [500, 500], center: [320, 240]),
                                 .init(name: .telephoto, width: size.width, height: size.height, focal: [1500, 1500], center: [320, 240], fromFirst: [1, 0, 0, 10, 0, 1, 0, 0, 0, 0, 1, 0])])
+        (info.lenses[0].bendCenter, info.lenses[0].bend) = ([321, 239], [0, 0.01, 0.02])
+        info.depthIsAbsolute = true
         var setup = CaptureWriter.Setup(url: url, info: info, frameRate: 30, depth: depthSize, hasSound: true, clock: host, start: start)
         setup.quarterTurns = quarterTurns
         let writer = try CaptureWriter(setup)

@@ -15,6 +15,9 @@ public struct CaptureInfo: Codable, Sendable, Equatable {
         public var focal, center: SIMD2<Float>?
         /// Where the first camera's points are for this one: 3 rows of a 3 x 4 matrix, with the shift in millimeters. Nil if the phone didn't tell.
         public var fromFirst: [Float]?
+        /// How the lens bends the picture, if the phone told: around where, in stored pixels, and by which share of their distance from there the video
+        /// has things farther out than they'd be without that. Evenly spaced, from the middle to the farthest corner. LiDAR's depth is bent the same.
+        public var bendCenter: SIMD2<Float>?, bend: [Float]?
 
         public init(name: LensName, width: Int, height: Int, focal: SIMD2<Float>? = nil, center: SIMD2<Float>? = nil, fromFirst: [Float]? = nil) {
             (self.name, self.width, self.height, self.focal, self.center, self.fromFirst) = (name, width, height, focal, center, fromFirst)
@@ -35,6 +38,8 @@ public struct CaptureInfo: Codable, Sendable, Equatable {
     /// The same moment by the main phone's calendar
     public var date: Date
     public var lenses: [Lens]
+    /// Whether the phone called LiDAR's depth absolute, which means meters, and not relative. Nil if there is none, or it didn't tell.
+    public var depthIsAbsolute: Bool?
 
     public init(take: UUID, phone: UUID, phoneName: String, model: String, isMain: Bool, start: Int64, clockError: Int64, date: Date, lenses: [Lens]) {
         (self.take, self.phone, self.phoneName, self.model, self.isMain) = (take, phone, phoneName, model, isMain)

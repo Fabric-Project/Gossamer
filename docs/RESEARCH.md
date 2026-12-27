@@ -123,6 +123,9 @@ A 36 s take on an M1 Max, one run each. Most of the time goes to finding cameras
 | Train, with preparing | 52 | 20 | Stays |
 | **Total** | **155** | **36** | About 37 s and 12 s less, before faster matching and solving |
 
+On an iPhone 14 Pro with 80 frames, finding cameras takes 53 of 148 s, and training most of the rest. So poses save the most on a Mac with many
+frames, and a third at most on the phone.
+
 ## Files
 
 | | What it does | What it could do for Gossamer | Catch | Status |

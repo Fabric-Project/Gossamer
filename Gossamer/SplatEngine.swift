@@ -48,6 +48,9 @@ final class SplatEngine: @unchecked Sendable {
     private static let queue = DispatchQueue(label: "local.gossamer.engine", qos: .userInitiated)
     private var queue: DispatchQueue { Self.queue }
     private let isStopped = Atomic(false)
+    /// Guarded by `resumed`
+    private var isPaused = false
+    private let resumed = NSCondition()
     private let viewport: Viewport
     private var trainer: Trainer? // Only used on `queue`
     /// Where to look from for a picture of the splat
@@ -57,7 +60,18 @@ final class SplatEngine: @unchecked Sendable {
 
     init(viewport: Viewport) { self.viewport = viewport }
 
-    func stop() { isStopped.store(true, ordering: .relaxed) }
+    func stop() {
+        isStopped.store(true, ordering: .relaxed)
+        pause(false)
+    }
+
+    /// Holds the job, or lets it go on. iOS ends all work on the GPU that an app starts while it isn't in front.
+    func pause(_ pauses: Bool) {
+        resumed.withLock {
+            isPaused = pauses
+            resumed.broadcast()
+        }
+    }
 
     func start(_ work: Work, report: @escaping @Sendable (Event) -> Void) {
         queue.async { [self] in
@@ -96,7 +110,11 @@ final class SplatEngine: @unchecked Sendable {
         }
     }
 
-    private func checkStopped() throws { if isStopped.load(ordering: .relaxed) { throw Stopped() } }
+    /// Also waits while the job is paused.
+    private func checkStopped() throws {
+        resumed.withLock { while isPaused, !isStopped.load(ordering: .relaxed) { resumed.wait() } }
+        if isStopped.load(ordering: .relaxed) { throw Stopped() }
+    }
 
     private static func model(_ name: String) throws -> URL {
         guard let url = Bundle.main.url(forResource: name, withExtension: "safetensors") else { throw GossamerError.model("no \(name) in the app") }
@@ -168,6 +186,7 @@ final class SplatEngine: @unchecked Sendable {
     }
 
     private func finish(_ trainer: Trainer, _ report: (Event) -> Void) throws {
+        try checkStopped()
         self.trainer = trainer
         viewport.needsDrawing.store(true, ordering: .relaxed)
         _ = try viewport.draw(trainer)

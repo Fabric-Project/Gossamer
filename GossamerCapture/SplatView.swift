@@ -8,6 +8,7 @@ struct SplatView: View, SettingControls {
     let take: CaptureModel.Saved
     @State private var maker = SplatMaker()
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
 
     /// Whether there is nothing to see in 3D yet
     private var isChoosing: Bool { switch maker.step { case .picking, .choosing: true; default: false } }
@@ -43,6 +44,7 @@ struct SplatView: View, SettingControls {
         #endif
         .onChange(of: model.splatOptions.frames) { maker.pick(take.url, frames: model.splatOptions.frames) }
         .onChange(of: maker.exported) { model.refresh() }
+        .onChange(of: phase) { maker.pause(phase != .active) }
         .onDisappear {
             maker.stop()
             model.pauseCameras(false)
@@ -90,7 +92,7 @@ struct SplatView: View, SettingControls {
             case .picking(let share): ProgressView("Picking the sharpest frames…", value: share)
             case .choosing:
                 wide("Make Splat") { maker.make(take.url, model.splatOptions) }.buttonStyle(.borderedProminent)
-                note("Takes a few minutes and warms up this iPhone. Keep Gossamer Capture open.")
+                note("Takes a few minutes and warms up this iPhone. Pauses while you use another app.")
             case .working(let title, let share, let remaining):
                 ProgressView(value: share) { Text(title) } currentValueLabel: { if remaining > 0 { Text("About \(Duration.seconds(remaining.rounded()), format: .units(width: .wide, maximumUnitCount: 1)) left") } }
                 if maker.splatCount > 0 { Text("\(maker.splatCount.formatted()) splats").font(.caption).monospacedDigit().foregroundStyle(.secondary) }

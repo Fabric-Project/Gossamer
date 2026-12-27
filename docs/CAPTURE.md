@@ -14,8 +14,8 @@ view of a moving scene together with other iPhones (4D), for Gossamer on a Mac t
 | Sound | Uncompressed, one channel | For lining up movies by sound, codecs would add their own delay |
 | LiDAR in training | Starting points, and a depth loss | See below |
 
-Not in this version: matching shutters between phones (they stay up to half a frame apart, and the file says by how much), cameras found from
-motion data (it is only recorded), copying takes from phone to phone, the second camera in splats that move (Gossamer takes only the wide one).
+Not in this version: matching shutters between phones (they stay up to half a frame apart, and the file says by how much), camera poses
+recorded while filming, copying takes from phone to phone, the second camera in splats that move (Gossamer takes only the wide one).
 
 ## Parts
 
@@ -93,8 +93,16 @@ On takes from an iPhone 14 Pro, one run each: 21.25 to 22.70 dB on a 17 s take, 
 23.44 dB on a 36 s one. On other frames of the first, with every 8th held out, it gained 23.64 to 24.76 dB,
 and on an easy take it lost 26.40 to 26.22 dB: LiDAR helps where pictures alone don't tell enough. In the first, 18 of 31 depth maps contradicted the others and were left out, in the second 1 of 29.
 
-A splat made on the phone uses 80 frames, 960 pixels and at most 500,000 splats. An iPhone 14 Pro needed 2.3 GB of memory at most for 300,000, of the 4.3 GB that
-it may use. The camera network must stay on the GPU there: MPSGraph's default brings in the Neural Engine, and all that came out was NaN.
+A splat made on the phone can be set up like on the Mac. The iPhone 14 Pro may use 4.3 GB of memory. One run each, on its latest take:
+
+| Settings | Pick frames | Network, details | Match, place | Train | Total | Most memory | Splats |
+|---|---|---|---|---|---|---|---|
+| Balanced: 80 frames, 960 pixels | 7 s | 10 s | 36 s | 95 s | 2.5 min | 2.6 GB | 424,000 |
+| Full: 120 frames, 1280 pixels | 8 s | 13 s | 66 s | 234 s | 5.4 min | 3.4 GB | 430,000 |
+
+iOS ends work on the GPU of an app that isn't in front, so the splat pauses then, and goes on when the app is back.
+
+The camera network must stay on the GPU there: MPSGraph's default brings in the Neural Engine, and all that came out was NaN.
 
 To test on a phone from a Mac, launch a debug build with `xcrun devicectl device process launch --console` and `--environment-variables`:
 `GOSSAMER_RECORD` records for that many seconds, and `GOSSAMER_SPLAT` makes a splat of the latest take. Both print what happens.

@@ -55,6 +55,9 @@ struct SplatOptions: Equatable {
     @ObservationIgnored let viewport = Viewport()
     @ObservationIgnored private var engine: SplatEngine?
     @ObservationIgnored private var picking: Task<Void, Never>?
+    /// What to pick again when the app is back in front
+    @ObservationIgnored private var interrupted: (movie: URL, frames: Int)?
+    @ObservationIgnored private var picked: (movie: URL, frames: Int)?
 
     #if DEBUG
     @ObservationIgnored private var told = ""
@@ -90,6 +93,8 @@ struct SplatOptions: Equatable {
     func pick(_ movie: URL, frames: Int) {
         guard engine == nil else { return }
         picking?.cancel()
+        picked = (movie, frames)
+        UIApplication.shared.isIdleTimerDisabled = true
         (step, photos, statuses, selection) = (.picking(0), [], [], nil)
         picking = Task {
             let work = Task.detached(priority: .userInitiated) {
@@ -101,7 +106,7 @@ struct SplatOptions: Equatable {
             let found = await withTaskCancellationHandler { try? await work.value } onCancel: { work.cancel() }
             guard !Task.isCancelled else { return }
             photos = found ?? []
-            step = photos.isEmpty ? .failed("This movie can't be read.") : .choosing
+            finish(photos.isEmpty ? .failed("This movie can't be read.") : .choosing)
         }
     }
 
@@ -155,6 +160,18 @@ struct SplatOptions: Equatable {
     private func export(_ movie: URL) {
         let url = movie.deletingPathExtension().appendingPathExtension("ply")
         engine?.export(to: url, picture: CaptureModel.picture(of: url)) { [weak self] error in Task { @MainActor in if error == nil { self?.exported = url } } }
+    }
+
+    /// Holds the work while the app isn't in front, as iOS allows no work on the GPU then. Picking frames is short, and starts over.
+    func pause(_ pauses: Bool) {
+        engine?.pause(pauses)
+        if pauses, case .picking = step {
+            picking?.cancel()
+            interrupted = picked
+        } else if !pauses, let again = interrupted {
+            interrupted = nil
+            pick(again.movie, frames: again.frames)
+        }
     }
 
     func stop() {

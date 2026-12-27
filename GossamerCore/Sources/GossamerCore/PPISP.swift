@@ -86,7 +86,15 @@ final class PPISP {
     private let gpu: GPU
     private let develop, developGradient: MTLComputePipelineState
 
-    /// `lenses` tells for each photo which lens took it, counted from 0.
+    /// The settings of a photo whose light must be multiplied by `gain` to match the others. Training sees each photo only a few times, too few
+    /// to find large differences from nothing.
+    static func photo(matching gain: SIMD3<Float>) -> [Double] {
+        let made = (0..<3).map { pow(Double(gain[$0]), -1 / 2.2) }, sum = made.reduce(0, +) // About what a change of light does to sRGB values
+        let red = made[0] / sum - 1.0 / 3, green = made[1] / sum - 1.0 / 3, (a, b, c) = strengths[3], size = a * c - b * b
+        return [log2(sum / 3), 0, 0, 0, 0, 0, 0, (c * red - b * green) / size, (a * green - b * red) / size]
+    }
+
+    /// `lenses` tells for each photo which lens took it, counted from 0. `start` holds 9 values per photo.
     init(gpu: GPU, lenses: [Int], start: [Double]? = nil) throws {
         self.gpu = gpu
         develop = try gpu.pipeline("develop", in: "PPISP")
@@ -94,8 +102,7 @@ final class PPISP {
         photos = lenses.count
         self.lenses = (lenses.max() ?? 0) + 1
         usualLens = Dictionary(grouping: lenses) { $0 }.max { ($0.value.count, $1.key) < ($1.value.count, $0.key) }?.key ?? 0
-        let plain = [Double](repeating: 0, count: photos * Self.photoCount) + (0..<self.lenses).flatMap { _ in Self.plainLens }
-        parameters = start ?? plain
+        parameters = (start ?? [Double](repeating: 0, count: photos * Self.photoCount)) + (0..<self.lenses).flatMap { _ in Self.plainLens }
         moments = [Double](repeating: 0, count: parameters.count)
         squares = moments
     }

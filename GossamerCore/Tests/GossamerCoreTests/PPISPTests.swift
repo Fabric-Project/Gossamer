@@ -99,6 +99,14 @@ private func reference(_ rgb: [Double], at uv: SIMD2<Double>, photo: [Double], l
         }
     }
 
+    /// A photo with less light must be developed darker by as much, and gray must take on its tint.
+    @Test func startsFromMeasuredDifferences() throws {
+        let gain = SIMD3<Float>(1.6, 1.3, 1.1), settings = PPISP.Settings(photo: PPISP.photo(matching: gain)[...], lens: PPISP.plainLens[...])
+        let made = settings.develop(SIMD3(repeating: 0.5))
+        for c in 0..<3 { #expect(abs(made[c] - 0.5 * pow(gain[c], -1 / 2.2)) < 0.002, "\(made)") }
+        #expect(PPISP.photo(matching: .one).allSatisfy { abs($0) < 1e-6 })
+    }
+
     /// Photos of a flat wall that differ only by what the camera did. That must be found again, for the most part.
     @Test func findsVignettingAndExposure() throws {
         let (w, h) = (48, 32), isp = try PPISP(gpu: gpu, lenses: [0, 0, 0, 0]), stops = [-0.3, 0.1, 0.4, -0.2]

@@ -1,7 +1,7 @@
 import Foundation
 import simd
 
-/// Evens out exposure and white balance. A camera that adjusts itself between photos shows the same detail in other colors,
+/// Measures how exposure and white balance differ between photos, which is where `PPISP` starts. A camera that adjusts itself between photos shows the same detail in other colors,
 /// so the details that photos share tell by how much each one is off.
 enum ColorMatch {
     /// sRGB values to light and back, 0...1.
@@ -12,7 +12,7 @@ enum ColorMatch {
         SIMD3((0..<3).map { value(adjust(light(color[$0] / 255), gain[$0])) * 255 })
     }
 
-    /// The same as `adjust` in Photos.metal. White stays white when a photo is darkened, for it may have been any brightness.
+    /// White stays white when a photo is darkened, for it may have been any brightness.
     static func adjust(_ light: Float, _ gain: Float) -> Float {
         let t = min(max((light - 0.8) / 0.2, 0), 1)
         return min(light * gain + max(1 - gain, 0) * t * t * (3 - 2 * t), 1)

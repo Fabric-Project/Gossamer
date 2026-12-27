@@ -10,12 +10,12 @@ func fail(_ message: String) -> Never {
 }
 let usage = """
 usage: gossamer <photos, movies or folders> --model model [--size 1600|full] [--output splats.ply] [--limit photos]
-            [--hold-out 8] [--dssim 1] [--coverage 0.7] [--colmap scene folder] [--images images] [--cameras folder] [--colors ppisp|match|both|off]
+            [--hold-out 8] [--dssim 1] [--coverage 0.7] [--colmap scene folder] [--images images] [--cameras folder] [--colors off]
             [--matches fast|balanced|high] [--retries 0|1|2] [--stretch 1] [--train off]
 --hold-out leaves every nth photo out of training and compares it with a render. --colmap compares the cameras with COLMAP's.
 --cameras saves the cameras in COLMAP's format. --matches is how many details are compared to find the cameras, and
 --retries how often photos that could not be tied to the rest are placed again. --stretch 3 trains 3 times as long.
---colors is what to do about exposure, white balance and vignetting: learn them, or only match colors before training.
+--colors off doesn't correct exposure, white balance, vignetting and tone curve.
 """
 var arguments = Array(CommandLine.arguments.dropFirst())
 if arguments.first == "dump-network" { // For Scripts/check-vggt-mu.py
@@ -48,8 +48,8 @@ do {
     if let share = values["--dssim"].flatMap(Float.init) { (settings.training.loss.dssim, settings.training.loss.l1) = (share, 1 - share) }
     if let coverage = values["--coverage"].flatMap(Float.init) { settings.training.coverage = coverage }
     if let name = values["--colors"] {
-        guard let colors = ColorCorrection(rawValue: name) else { fail(usage) }
-        settings.colors = colors
+        guard name == "off" else { fail(usage) }
+        settings.training.learnsCameras = false
     }
     if let name = values["--matches"] {
         guard let matches = MatchCount(rawValue: name) else { fail(usage) }
@@ -75,7 +75,7 @@ do {
                      lens[0].camera.focal.x, lens[0].camera.focal.y, lens[0].distortion.k1, lens[0].distortion.k2))
     }
     let changes = found.shots.map { max($0.gain.max(), 1 / $0.gain.min()) - 1 }.sorted(), support = found.shots.map(\.support).sorted()
-    print(String(format: "  colors evened out by %.1f%% median, %.1f%% at most; points per photo %d least, %d median", changes[changes.count / 2] * 100, changes.last! * 100, support[0], support[support.count / 2]))
+    print(String(format: "  colors differ by %.1f%% median, %.1f%% at most; points per photo %d least, %d median", changes[changes.count / 2] * 100, changes.last! * 100, support[0], support[support.count / 2]))
     found.leftOut.forEach { print("  left out: \(photos[$0.photo].name), \($0.reason)") }
     if let folder = values["--colmap"] {
         let scene = try ColmapScene(folder: URL(fileURLWithPath: folder), images: values["--images"] ?? "images", holdOut: false)

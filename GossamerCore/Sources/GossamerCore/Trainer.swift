@@ -34,6 +34,8 @@ struct TrainingPhoto: Sendable {
     var lens = 0
     /// In stops, compared with the other photos. 0 if unknown.
     var exposure: Float = 0
+    /// What to multiply its light by to match the other photos, as far as known.
+    var gain = SIMD3<Float>.one
 }
 
 /// Fits splats to posed photos with the InstantGS schedule.
@@ -90,7 +92,7 @@ public final class Trainer {
         targets = photos.indices.map { i in
             levels.map { Target(photo: i, lens: photos[i].lens, exposure: photos[i].exposure, camera: photos[i].camera.resized(width: $0[i].width, height: $0[i].height), pixels: $0[i].pixels) }
         }
-        cameras = options.learnsCameras ? try PPISP(gpu: gpu, lenses: photos.map(\.lens)) : nil
+        cameras = options.learnsCameras ? try PPISP(gpu: gpu, lenses: photos.map(\.lens), start: photos.flatMap { PPISP.photo(matching: $0.gain) }) : nil
         state = try TrainingState(device: gpu.device, geometry: initialSplats(points).flatMap(\.floats), rest: nil, step: 0)
     }
 

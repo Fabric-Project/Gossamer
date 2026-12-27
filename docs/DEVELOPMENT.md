@@ -111,8 +111,6 @@ photos, movies are ignored, because every Live Photo comes with one.
 - **Pose Match Count:** compare up to 8,192 (Fast), 12,288 (Balanced) or 16,384 (High) details per photo to find the cameras. Fast
   placed as many photos as Balanced, or more, on all scenes tried.
 - **Pose Retry:** how often to try again with photos that could not be tied to the rest. It takes no time if there are none.
-- **Color Correction:** learn what the cameras did to the light (PPISP), only even out exposure and white balance before training,
-  judging by the details that photos share (Match), or leave the photos as they are (Off).
 
 **Photo match** in the result is how close the splat comes to the photos it learned from, in dB. That is higher than for held-out
 photos, and only compares splats of the same photos.
@@ -132,17 +130,22 @@ The splat then shows the scene evenly lit, without dark corners. The .ply can't 
 Different from the authors' version: training is 30 times shorter, so the learning rate is 5 times higher. The controller sees 90 x 90
 pixels, and learns after the splats rather than during the last fifth of training. Where values are cut off, gradients still pass if they lead back.
 
+Training sees each photo only a few times, too few to find a large difference in exposure. So exposure and white balance start from what the
+details that photos share say about them, measured while finding the cameras.
+
 PSNR of held-out photos in dB, one run each. In the last two columns, each render's colors are fitted to the photo first, which leaves
 vignetting and detail:
 
-| Scene | Off | Match | PPISP | Off, fitted | PPISP, fitted |
-|---|---|---|---|---|---|
-| Truck | 25.78 | 25.26 | **27.17** | 26.00 | **27.23** |
-| Bonsai | 31.87 | 29.61 | **32.89** | 32.56 | **33.36** |
-| iPhone movie | 22.70 | 21.96 | 22.76 | 22.95 | 23.01 |
+| Scene | Off | PPISP | Off, fitted | PPISP, fitted |
+|---|---|---|---|---|
+| Truck | 25.78 | **27.15** | 26.00 | **27.23** |
+| Bonsai | 31.87 | **32.89** | 32.56 | **33.34** |
+| iPhone movie | 22.70 | 22.85 | 22.95 | 23.08 |
+| Truck, training photos made up to 1 stop brighter or darker | 23.61 | 23.37 | 24.47 | **26.87** |
 
-Match changes the photos it trains on, so it is only fair to compare it fitted: 26.00, 32.56 and 23.02 dB, no better than Off. The iPhone
-already corrects its lens, so little is left to learn.
+The iPhone already corrects its lens, so little is left to learn. In the last row, the controller can't predict random exposures.
+Evening out the photos before training instead, as Gossamer did before, came out no better than Off, fitted: 26.00 on Truck, 32.56 on Bonsai and
+23.02 on the movie.
 
 It adds 0.3 s to Truck's 19.4 s of training, and 1.4 s to Bonsai's 28.4 s. The controller takes another 11 s, which the app doesn't need.
 

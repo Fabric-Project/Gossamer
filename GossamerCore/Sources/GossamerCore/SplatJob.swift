@@ -32,6 +32,7 @@ public struct HeldPhoto: Sendable {
     /// For `Trainer.render`
     public var lens: Int
     public var exposure: Float
+    var part = PPISP.Part()
 }
 
 /// Photos in, splat out. Runs on the caller's thread; `report` may throw to stop.
@@ -78,7 +79,8 @@ public final class SplatJob {
         var ready: [TrainingPhoto] = [], held: [HeldPhoto] = []
         let lenses = PhotoInfo.lenses(photos.infos), stated = found.shots.compactMap { photos.infos[$0.photo].exposure }
         let usual = stated.reduce(0, +) / Double(max(stated.count, 1)), tells = stated.count == found.shots.count
-        try photos.process(found.shots.map(\.photo), { i in
+        var sources: [String: Int] = [:]
+        try photos.process(found.shots.map(\.photo), lens: { shots[$0]!.fisheye }, { i in
             let shot = shots[i]!, size = self.photos.size(i, longestSide: self.settings.longestSide)
             let view: ImageProcessor.View = shot.distortion == Distortion() ? .crop(origin: .zero, size: [Float(shot.camera.width), Float(shot.camera.height)])
                 : .corrected(camera: shot.camera, distortion: shot.distortion, ideal: ideal[i]!)
@@ -87,8 +89,11 @@ public final class SplatJob {
             for (i, image) in batch {
                 let camera = ideal[i]!.resized(width: image.width, height: image.height)
                 let exposure = tells ? Float(self.photos.infos[i].exposure! - usual) : 0
-                if holdOut.contains(i) { held.append(HeldPhoto(image: image, camera: camera, lens: lenses[i], exposure: exposure)) }
-                else { ready.append(TrainingPhoto(image: image, camera: camera, lens: lenses[i], exposure: exposure, gain: shots[i]!.gain)) }
+                let info = self.photos.infos[i], fisheye = shots[i]!.fisheye.map { (side: info.cut!.side, lens: $0) }
+                if holdOut.contains(i) { held.append(HeldPhoto(image: image, camera: camera, lens: lenses[i], exposure: exposure, part: fisheye.map { .init(camera, $0.side, of: $0.lens) } ?? .init())); continue }
+                let source = sources[info.source] ?? sources.count
+                sources[info.source] = source
+                ready.append(TrainingPhoto(image: image, camera: camera, lens: lenses[i], exposure: exposure, gain: shots[i]!.gain, source: source, fisheye: fisheye))
             }
         }
         photos.forget()

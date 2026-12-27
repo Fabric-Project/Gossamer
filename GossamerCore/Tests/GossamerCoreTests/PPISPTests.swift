@@ -56,6 +56,23 @@ private func reference(_ rgb: [Double], at uv: SIMD2<Double>, photo: [Double], l
         #expect(zip(plain, e.image).allSatisfy { simd_reduce_max(simd_abs($0 - $1)) < 1e-4 }, "changes nothing at first")
     }
 
+    /// The parts of a fisheye photo are darkened by where they were in the whole.
+    @Test func darkensPartsLikeTheWhole() throws {
+        let e = example(), isp = try PPISP(gpu: gpu, lenses: [0]), camera = Camera(focal: [20, 20], center: [Float(width) / 3, Float(height) / 2], width: width, height: height)
+        var lens = Fisheye(width: 800, height: 600)
+        lens.distortion.k1 = -0.04
+        for side in [Panorama.Side.front, .left] {
+            let output = try isp.encodeDevelop(gpu.upload(e.image, as: "in"), .init(photo: e.photo[...], lens: e.lens[...]), width: width, height: height, part: .init(camera, side, of: lens))
+                .array(of: SIMD4<Float>.self, count: width * height)
+            for i in output.indices {
+                let p = SIMD2(Float(i % width), Float(i / width)) + 0.5, d = side.turn.transpose * SIMD3((p - camera.center) / camera.focal, 1), at = (lens.project(d) - [400, 300]) / 800
+                guard simd_reduce_max(simd_abs(at)) < 0.5 else { continue }
+                let expected = reference((0..<3).map { Double(e.image[i][$0]) }, at: SIMD2<Double>(at), photo: e.photo, lens: e.lens)
+                for c in 0..<3 { #expect(abs(Double(output[i][c]) - expected[c]) < 1e-4) }
+            }
+        }
+    }
+
     @Test func gradientsMatchDifferences() throws {
         let e = example(), isp = try PPISP(gpu: gpu, lenses: [0], start: e.photo + e.lens)
         _ = try isp.encodeGradient(gpu.upload(e.image, as: "in"), gpu.upload(e.weights, as: "weights"), photo: 0, lens: 0, width: width, height: height)

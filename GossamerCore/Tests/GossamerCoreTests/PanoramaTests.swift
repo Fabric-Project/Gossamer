@@ -38,11 +38,11 @@ import Testing
                                                             space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)?.makeImage() }
         }
         let whole = Self.painted(width: 512)
-        #expect(Panorama.isOne(width: 4000, height: 2000) { image(whole) })
-        #expect(!Panorama.isOne(width: 4000, height: 2250) { image(whole) })
+        #expect(Panorama.isOne(width: 4000, height: 2000, small: image(whole)!))
+        #expect(!Panorama.isOne(width: 4000, height: 2250, small: image(whole)!))
         let row = (0..<512).flatMap { x in [UInt8](repeating: UInt8(x / 2), count: 4) }
         let ramp = Photo(width: 512, height: 256, rgba: [[UInt8]](repeating: row, count: 256).flatMap { $0 }) // Its left and right edges differ
-        #expect(!Panorama.isOne(width: 4000, height: 2000) { image(ramp) })
+        #expect(!Panorama.isOne(width: 4000, height: 2000, small: image(ramp)!))
     }
 
     /// Eight panoramas of random points, whose cameras start slightly wrong. The sides must stay a cube.

@@ -7,9 +7,11 @@ struct Resample {
     float2 cropOrigin, cropSize;
     // Lens correction: the camera to imitate, and the one that took the photo.
     float2 focalOut, centerOut, focalIn, centerIn, distortion;
-    uint isBicubic, correctsLens, tableSize;
-    // From directions in a side of a panorama to those in the panorama
+    uint isBicubic, correctsLens, tableSize, keepsMask;
+    // From directions in a side of a panorama or fisheye photo to those in the whole
     float3x3 side;
+    // Where a fisheye photo shows something: center and radius
+    float4 circle;
 };
 
 static float cubic(float x) {
@@ -32,6 +34,28 @@ static float3 convert(float3 color, device const float4* table, uint n) {
     return sum;
 }
 
+/// The stored pixels around `center`, for output pixels that are `stretch` of them wide. Alpha is 0 if any is.
+static uchar4 sampled(constant Resample& u, device const uchar4* source, device const float4* table, float2 center, float2 stretch) {
+    float2 support = stretch * (u.isBicubic ? 2.0f : 1.0f);
+    int2 first = clamp(int2(floor(center - support + 0.5f)), int2(0), int2(u.stored) - 1);
+    int2 end = clamp(int2(floor(center + support + 0.5f)), first + 1, int2(u.stored));
+    float4 sum = 0;
+    float total = 0;
+    for (int y = first.y; y < end.y; y++) {
+        float dy = (float(y) + 0.5f - center.y) / stretch.y, wy = u.isBicubic ? cubic(dy) : max(0.0f, 1 - abs(dy));
+        if (wy == 0) continue;
+        for (int x = first.x; x < end.x; x++) {
+            float dx = (float(x) + 0.5f - center.x) / stretch.x, w = wy * (u.isBicubic ? cubic(dx) : max(0.0f, 1 - abs(dx)));
+            sum += w * float4(source[y * int(u.stored.x) + x]);
+            total += w;
+        }
+    }
+    float4 mean = total > 1e-6f ? clamp(sum / total, 0.0f, 255.0f) : 0;
+    float3 color = mean.rgb;
+    if (u.tableSize > 0) color = clamp(convert(color / 255, table, u.tableSize), 0.0f, 1.0f) * 255;
+    return uchar4(uchar3(color + 0.5f), u.keepsMask && mean.a < 254.5f ? 0 : 255);
+}
+
 /// Turns a photo upright, crops or corrects its lens, resizes it and converts its colors, reading the stored pixels once.
 /// When shrinking, the filter widens to cover every pixel, like Pillow and PyTorch's antialiased resizing.
 kernel void resample(constant Resample& u [[buffer(0)]], device const uchar4* source [[buffer(1)]], device uchar4* output [[buffer(2)]],
@@ -48,23 +72,21 @@ kernel void resample(constant Resample& u [[buffer(0)]], device const uchar4* so
     }
     float2 center = u.column0 * upright.x + u.column1 * upright.y + u.offset;
     float2 stretch = max(abs(u.column0 * scale.x + u.column1 * scale.y), 1.0f);
-    float2 support = stretch * (u.isBicubic ? 2.0f : 1.0f);
-    int2 first = clamp(int2(floor(center - support + 0.5f)), int2(0), int2(u.stored) - 1);
-    int2 end = clamp(int2(floor(center + support + 0.5f)), first + 1, int2(u.stored));
-    float3 sum = 0;
-    float total = 0;
-    for (int y = first.y; y < end.y; y++) {
-        float dy = (float(y) + 0.5f - center.y) / stretch.y, wy = u.isBicubic ? cubic(dy) : max(0.0f, 1 - abs(dy));
-        if (wy == 0) continue;
-        for (int x = first.x; x < end.x; x++) {
-            float dx = (float(x) + 0.5f - center.x) / stretch.x, w = wy * (u.isBicubic ? cubic(dx) : max(0.0f, 1 - abs(dx)));
-            sum += w * float3(source[y * int(u.stored.x) + x].rgb);
-            total += w;
-        }
-    }
-    float3 color = total > 1e-6f ? clamp(sum / total, 0.0f, 255.0f) : 0;
-    if (u.tableSize > 0) color = clamp(convert(color / 255, table, u.tableSize), 0.0f, 1.0f) * 255;
-    output[id.y * u.output.x + id.x] = uchar4(uchar3(color + 0.5f), 255);
+    output[id.y * u.output.x + id.x] = sampled(u, source, table, center, stretch);
+}
+
+/// Looks at part of a fisheye photo as a flat camera would. Beyond where the photo ends, its edge goes on, with an alpha of 0.
+kernel void unbend(constant Resample& u [[buffer(0)]], device const uchar4* source [[buffer(1)]], device uchar4* output [[buffer(2)]],
+                   device const float4* table [[buffer(3)]], uint2 id [[thread_position_in_grid]]) {
+    float3 d = u.side * float3((float2(id) + 0.5f - u.centerOut) / u.focalOut, 1);
+    float across = length(d.xy), angle = min(atan2(across, d.z), 2.6f), r2 = angle * angle;
+    float2 at = u.centerIn + u.focalIn * d.xy * (angle / max(across, 1e-9f) * (1 + r2 * (u.distortion.x + r2 * u.distortion.y)));
+    float2 inside = u.circle.xy + (at - u.circle.xy) * min(1.0f, u.circle.z / max(distance(at, u.circle.xy), 1e-6f));
+    inside = clamp(inside, 0.5f, u.cropSize - 0.5f);
+    bool isSeen = distance(inside, at) < 1e-3f && angle < 2.6f && 1 + r2 * (3 * u.distortion.x + r2 * 5 * u.distortion.y) > 0.1f;
+    float2 scale = u.focalIn / (u.focalOut * length(d));
+    uchar4 color = sampled(u, source, table, u.column0 * inside.x + u.column1 * inside.y + u.offset, max(abs(u.column0 * scale.x + u.column1 * scale.y), 1.0f));
+    output[id.y * u.output.x + id.x] = uchar4(color.rgb, isSeen ? 255 : 0);
 }
 
 /// Looks at part of a panorama as a flat camera would.

@@ -35,7 +35,7 @@ import Testing
         var rng = SeededGenerator(state: 5)
         // The rendered image can exceed 1, and is not clamped.
         let image = (0..<width * height * 3).map { _ in Double.random(in: 0...1.2, using: &rng) }
-        let target = Photo(width: width, height: height, rgba: (0..<width * height * 4).map { _ in .random(in: 0...255, using: &rng) })
+        let target = Photo(width: width, height: height, rgba: (0..<width * height * 4).map { $0 % 4 == 3 ? 255 : .random(in: 0...255, using: &rng) })
         let y = (0..<width * height * 3).map { Double(target.rgba[$0 / 3 * 4 + $0 % 3]) / 255 }
         let weights = LossWeights(l1: 0.35, l2: 6, dssim: 0.65)
 

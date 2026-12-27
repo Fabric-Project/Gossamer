@@ -10,16 +10,21 @@ public struct PhotoInfo: Sendable, Identifiable {
     /// Photos with equal settings were taken with the same lens, zoom and crop, so one description of the lens fits them all.
     struct Lens: Hashable, Sendable {
         var width, height: Int
+        /// Camera and lens, if the file names them
         var model: String
+        /// The movie, for those from one
+        var movie = ""
         var focalLength, focalLength35: Double
+        /// Whether flat pictures were cut from it. Width and height are always those of the whole photo.
+        var isCut = false
     }
 
     /// The photo, or the movie it is a frame of.
     public let url: URL
     /// Where in the movie the frame is.
     public let time: CMTime?
-    /// Which side of a panorama this is, if it is one.
-    let side: Panorama.Side?
+    /// Which part of a panorama or fisheye photo this is, if it is one.
+    let cut: Cut?
     /// Upright size in pixels.
     public let width, height: Int
     let lens: Lens
@@ -32,7 +37,7 @@ public struct PhotoInfo: Sendable, Identifiable {
               let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let w = info[kCGImagePropertyPixelWidth] as? Int, let h = info[kCGImagePropertyPixelHeight] as? Int, w > 0, h > 0
         else { throw GossamerError.scene("\(url.lastPathComponent) can't be read") }
-        (self.url, time, side) = (url, nil, nil)
+        (self.url, time, cut) = (url, nil, nil)
         orientation = (info[kCGImagePropertyOrientation] as? UInt32).flatMap(CGImagePropertyOrientation.init) ?? .up
         (width, height) = orientation.swapsAxes ? (h, w) : (w, h)
         let exif = info[kCGImagePropertyExifDictionary] as? [CFString: Any], tiff = info[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
@@ -43,29 +48,29 @@ public struct PhotoInfo: Sendable, Identifiable {
                     focalLength: number(kCGImagePropertyExifFocalLength), focalLength35: number(kCGImagePropertyExifFocalLenIn35mmFilm))
     }
 
-    init(movie: URL, time: CMTime, width: Int, height: Int) {
-        (url, self.time, side, self.width, self.height, orientation) = (movie, time, nil, width, height, .up)
-        lens = Lens(width: width, height: height, model: movie.path, focalLength: 0, focalLength35: 0)
+    init(movie: URL, time: CMTime, width: Int, height: Int, camera: String = "", focal35: Double = 0) {
+        (url, self.time, cut, self.width, self.height, orientation) = (movie, time, nil, width, height, .up)
+        lens = Lens(width: width, height: height, model: camera, movie: movie.path, focalLength: 0, focalLength35: focal35)
         exposure = nil
     }
 
-    private init(_ side: Panorama.Side, of whole: PhotoInfo) {
-        let edge = Panorama.edge(width: whole.width)
-        (url, time, self.side, width, height, orientation, exposure) = (whole.url, whole.time, side, edge, edge, .up, whole.exposure)
-        lens = Lens(width: edge, height: edge, model: whole.lens.model + " side", focalLength: 0, focalLength35: 0)
+    /// The part `cut` of a photo, or all of it.
+    init(_ cut: Cut?, of info: PhotoInfo) {
+        (url, time, self.cut, orientation, exposure) = (info.url, info.time, cut, info.orientation, info.exposure)
+        (width, height) = (cut?.width ?? info.lens.width, cut?.height ?? info.lens.height)
+        var lens = info.lens
+        lens.isCut = cut != nil
+        self.lens = lens
     }
 
-    /// The six sides if this is a panorama, else just this.
-    func sides(isPanorama: Bool) -> [PhotoInfo] { isPanorama ? Panorama.Side.allCases.map { PhotoInfo($0, of: self) } : [self] }
-
-    /// What to decode for it. The sides of a panorama have it in common.
+    /// What to decode for it. The parts of one photo have it in common.
     var source: String { url.standardizedFileURL.path + (time.map { "@\($0.seconds)" } ?? "") }
-    public var id: String { source + (side.map { "#\($0.name)" } ?? "") }
+    public var id: String { source + (cut.map { "#\($0.side.name)" } ?? "") }
 
     /// The file's name, with the time for frames of a movie.
     public var name: String {
         let place = time.map { String(format: " at %d:%04.1f", Int($0.seconds) / 60, $0.seconds.truncatingRemainder(dividingBy: 60)) } ?? ""
-        return url.lastPathComponent + place + (side.map { ", \($0.name)" } ?? "")
+        return url.lastPathComponent + place + (cut.map { ", \($0.side.name)" } ?? "")
     }
 
     /// Numbers the lenses, from 0.
@@ -80,17 +85,23 @@ public struct PhotoInfo: Sendable, Identifiable {
 
     /// A small upright copy to show. Blocks while it reads.
     public func thumbnail(longestSide: Int) -> CGImage? {
-        guard let side else { return whole(longestSide: longestSide) }
-        return whole(longestSide: longestSide * 3).flatMap { Panorama.show(side, of: $0, edge: longestSide) }
+        guard let cut else { return whole(longestSide: longestSide) }
+        return whole(longestSide: longestSide * 3).flatMap { cut.show($0, longestSide: longestSide) }
     }
 
-    private func whole(longestSide: Int) -> CGImage? {
+    func whole(longestSide: Int) -> CGImage? {
         if let time { return try? Movie.frames(url, [time], longestSide: longestSide)[0] }
         return CGImageSourceCreateWithURL(url as CFURL, nil).flatMap {
             CGImageSourceCreateThumbnailAtIndex($0, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
                                                         kCGImageSourceThumbnailMaxPixelSize: longestSide] as CFDictionary)
         }
     }
+}
+
+/// What took the photos. Without a choice, Gossamer finds out itself.
+public enum LensKind: String, CaseIterable, Sendable {
+    case automatic, normal, fisheye
+    case panorama = "360"
 }
 
 extension CGImagePropertyOrientation {
@@ -181,8 +192,9 @@ enum ColorTable {
 extension PhotoInfo {
     /// Adds all photos and movies among `items`, and in the folders among them, to the `known` photos, in the order Finder
     /// sorts their names. Of a movie, the best frames are taken. In a folder with photos, movies are ignored, for Live Photos
-    /// come with one each. Other files are ignored too; `unreadable` names files that are damaged. `progress` may throw to stop.
-    public static func collect(_ items: [URL], adding known: [PhotoInfo] = [], progress: (Double) throws -> Void) rethrows -> (photos: [PhotoInfo], unreadable: [String]) {
+    /// come with one each. Other files are ignored too; `unreadable` names files that are damaged or show things in a way that
+    /// Gossamer doesn't know. `progress` may throw to stop.
+    public static func collect(_ items: [URL], adding known: [PhotoInfo] = [], lens: LensKind = .automatic, progress: (Double) throws -> Void) rethrows -> (photos: [PhotoInfo], unreadable: [String]) {
         func isA(_ type: UTType) -> (URL) -> Bool { { UTType(filenameExtension: $0.pathExtension)?.conforms(to: type) ?? false } }
         var files: [URL] = [], movies: [URL] = []
         for item in items {
@@ -195,30 +207,78 @@ extension PhotoInfo {
         var seen = Set(known.map(\.url.standardizedFileURL.path))
         files = files.filter { seen.insert($0.standardizedFileURL.path).inserted }
         movies = movies.filter { seen.insert($0.standardizedFileURL.path).inserted }
-        let new = files, read = try! concurrentMap(new.count) { i -> [PhotoInfo]? in
-            guard let photo = try? PhotoInfo(new[i]) else { return nil }
-            return photo.sides(isPanorama: Panorama.isOne(width: photo.width, height: photo.height) { photo.whole(longestSide: 512) })
-        }
-        var photos = known + read.compactMap { $0 }.joined(), unreadable = zip(new, read).filter { $0.1 == nil }.map(\.0.lastPathComponent)
+        let new = files, read = try! concurrentMap(new.count) { try? PhotoInfo(new[$0]) }, arranged = arrange(read.compactMap { $0 }, as: lens)
+        var photos = known + arranged.photos, unreadable = zip(new, read).filter { $0.1 == nil }.map(\.0.lastPathComponent) + arranged.unknown
         for (i, movie) in movies.enumerated() {
             var stop: (any Error)?
             do {
-                photos += try Movie.photos(movie) { share in
+                photos += try Movie.photos(movie, lens) { share in
                     do { try progress((Double(i) + share) / Double(movies.count)) } catch { stop = error; throw error }
                 }
             } catch { if stop == nil { unreadable.append(movie.lastPathComponent) } }
             if stop != nil { try progress(1) } // Throws again, as whoever stopped still wants to
         }
+        sort(&photos)
+        return (photos, unreadable)
+    }
+
+    private static func sort(_ photos: inout [PhotoInfo]) {
         photos.sort {
             let order = $0.url.path.localizedStandardCompare($1.url.path)
             guard order == .orderedSame else { return order == .orderedAscending }
             let (a, b) = ($0.time ?? .zero, $1.time ?? .zero)
-            return a == b ? $0.side?.rawValue ?? 0 < $1.side?.rawValue ?? 0 : a < b
+            return a == b ? $0.cut?.side.rawValue ?? 0 < $1.cut?.side.rawValue ?? 0 : a < b
         }
-        return (photos, unreadable)
     }
 
-    public static func collect(_ items: [URL], adding known: [PhotoInfo] = []) -> (photos: [PhotoInfo], unreadable: [String]) {
-        collect(items, adding: known) { _ in }
+    public static func collect(_ items: [URL], adding known: [PhotoInfo] = [], lens: LensKind = .automatic) -> (photos: [PhotoInfo], unreadable: [String]) {
+        collect(items, adding: known, lens: lens) { _ in }
+    }
+
+    /// The same photos, taken with another kind of lens than thought.
+    public static func changed(_ photos: [PhotoInfo], to lens: LensKind) -> [PhotoInfo] {
+        var seen = Set<String>(), result = arrange(photos.filter { seen.insert($0.source).inserted }.map { PhotoInfo(nil, of: $0) }, as: lens).photos
+        sort(&result)
+        return result
+    }
+
+    /// Cuts flat pictures from panoramas and fisheye photos among whole ones. What the files say decides, then how some photos of each lens
+    /// look. `unknown` names files that need something else.
+    static func arrange(_ photos: [PhotoInfo], as kind: LensKind) -> (photos: [PhotoInfo], unknown: [String]) {
+        let urls = Array(Set(photos.map(\.url))), movies = Set(photos.filter { $0.time != nil }.map(\.url))
+        var labels: [URL: Projection] = [:]
+        if kind == .automatic {
+            let read = try! concurrentMap(urls.count) { i -> Projection? in movies.contains(urls[i]) ? Projection.read(movie: urls[i]) : Projection.read(photo: urls[i]) }
+            for (url, label) in zip(urls, read) { labels[url] = label }
+        }
+        var result: [PhotoInfo] = [], unknown = Set<String>()
+        for (lens, all) in Dictionary(grouping: photos, by: \.lens) {
+            let own = all.filter { labels[$0.url] != .unknown }, open = own.filter { labels[$0.url] == nil }
+            unknown.formUnion(all.filter { labels[$0.url] == .unknown }.map(\.url.lastPathComponent))
+            func looks<T: Sendable>(_ most: Int = 3, _ see: @Sendable (CGImage) -> T?) -> [T?] {
+                let count = min(most, open.count), some = (0..<count).map { (k: Int) -> PhotoInfo in open[(2 * k + 1) * open.count / (2 * count)] }
+                return try! concurrentMap(count) { i -> T? in some[i].whole(longestSide: 512).flatMap(see) }
+            }
+            let isWide = abs(lens.width - 2 * lens.height) <= 2
+            var isPanorama = kind == .panorama && isWide, fisheye: Fisheye?
+            if kind == .automatic, isWide, !open.isEmpty {
+                let seen = looks { Panorama.isOne(width: lens.width, height: lens.height, small: $0) ? true : nil }
+                isPanorama = seen.count { $0 != nil } * 2 > seen.count
+            }
+            let name = lens.model.lowercased(), says = ["fisheye", "fish-eye", "fish eye"].contains { (word: String) -> Bool in name.contains(word) }
+            if kind == .fisheye || kind == .automatic && !isPanorama && !open.isEmpty {
+                let circles = looks { Fisheye.Circle(in: $0) }.compactMap { $0 }.sorted { $0.radius < $1.radius }, isCircle = circles.count * 2 > min(3, open.count)
+                let circle = isCircle ? circles[circles.count / 2] : nil, size = Float(lens.width)
+                if kind == .fisheye || isCircle || says {
+                    fisheye = Fisheye(width: lens.width, height: lens.height, circle: circle.map { .init(middle: $0.middle * size, radius: $0.radius * size) }, focal35: lens.focalLength35)
+                }
+            }
+            let sides = Panorama.cuts(width: lens.width), flat = fisheye?.cuts() ?? []
+            for photo in own {
+                let label = labels[photo.url], cuts: [Cut] = label == .panorama || label == nil && isPanorama ? sides : label == nil ? flat : []
+                result += cuts.isEmpty ? [photo] : cuts.map { PhotoInfo($0, of: photo) }
+            }
+        }
+        return (result, unknown.sorted())
     }
 }

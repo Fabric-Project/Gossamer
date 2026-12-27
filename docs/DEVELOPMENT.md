@@ -102,12 +102,28 @@ details seen in only two of them hold the scene together, so the solver uses tho
 Of a movie, Gossamer takes frames evenly spaced along the camera's way rather than in time, so pauses add nothing. In a folder with
 photos, movies are ignored, because every Live Photo comes with one.
 
-**360° pictures** (equirectangular, twice as wide as high) are recognized by how their edges fit together. Each becomes the six sides of a cube, which
+**360° pictures** (equirectangular, twice as wide as high) are recognized by their label, or else by how their edges fit together. Each becomes the six sides of a cube, which
 count as six photos. Their lens is known exactly, and the solver moves them as one, so sides without any detail, such as the sky, are placed too.
 VGGT-μ only places the fronts. Of a movie, only frames that can be read by themselves are looked at, about one per second, and at most about 100 are used.
 From a 4 minute 8K drone movie, 92 frames (552 sides) were all placed, with a median error of 0.5 px, and took 2:40 minutes to a splat on an M1 Max.
-Held-out sides that face the horizon reach 24.4 dB. Things close to the camera's way are blurry where it moved fast. Unstitched
-fisheye pictures are not supported yet.
+Held-out sides that face the horizon reach 24.4 dB. Things close to the camera's way are blurry where it moved fast.
+
+**Fisheye photos** become up to five flat pictures, like the sides of a cube, that leave out what the lens didn't see. The solver sees the whole photo
+instead, where a detail's distance from the center tells its angle (COLMAP's `RADIAL_FISHEYE` model). It finds focal length, center and bend. Training
+then cuts the pictures again with the solved lens, and ignores pixels without a picture. Vignetting is learned on the whole photo.
+Circles on black, and lenses with "fisheye" in their name, are recognized. Others, such as those of action cameras, need **Lens: Fisheye** (`--lens fisheye`).
+Tested with 60 photos cut from the drone movie as if by a known lens: a 190° circle, and one of 2560 x 1440 pixels that sees 150° across its diagonal.
+
+| Lens | Focal length, solved | k1, solved | Views placed | Held-out views |
+| --- | --- | --- | --- | --- |
+| Circle | 860, 859.8 | -0.040, -0.040 | 300 of 300 | 25.9 dB |
+| Full frame | 1204, 1204.6 | -0.040, -0.040 | 180 of 180 | 23.9 dB |
+
+As a normal lens, held-out photos of the second reach 17.5 dB. No photos of a real fisheye lens were tried yet.
+
+**What files say** (`Projection.swift`): Google's Spherical Video tags, versions 1 and 2, which macOS ignores; its Photo Sphere tags in photos; and Apple's projection
+and stereo tags. Cube maps, half panoramas (VR180) and pictures for two eyes are turned down. Of movies, camera, lens and focal length are read too.
+Raw files of 360° cameras (`.insv`, `.360`) are not supported yet.
 
 **Known issue:** photos can settle into slightly bent camera paths that still fit well. Of eight versions of one test movie, one, at
 8 Mbit/s, still ends up with cameras 17% of the scene's radius off. That was measured before photo centers were solved for.
@@ -115,6 +131,7 @@ fisheye pictures are not supported yet.
 ## Settings
 
 - **Image Size:** train on photos of up to 1000 pixels (Fast), 1600 (Balanced) or their full size.
+- **Lens:** what took the photos, if Gossamer doesn't see it itself.
 - **Pose Match Count:** compare up to 8,192 (Fast), 12,288 (Balanced) or 16,384 (High) details per photo to find the cameras. Fast
   placed as many photos as Balanced, or more, on all scenes tried.
 - **Pose Retry:** how often to try again with photos that could not be tied to the rest. It takes no time if there are none.

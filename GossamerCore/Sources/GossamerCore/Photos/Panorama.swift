@@ -27,21 +27,13 @@ enum Panorama {
     /// Pixels along the edge of a side, so that its middle is as sharp as the panorama.
     static func edge(width: Int) -> Int { max(2, Int((Double(width) / .pi / 2).rounded()) * 2) }
 
-    /// Whether a picture shows all directions. Few files say so, but it can be seen: such a picture is twice as wide as high, its left and right
+    /// Whether a picture shows all directions. Not all files say so, but it can be seen: such a picture is twice as wide as high, its left and right
     /// edges fit together, and its first and last rows each show a single point.
-    static func isOne(width: Int, height: Int, small: () -> CGImage?) -> Bool {
-        guard abs(width - 2 * height) <= 2, width >= 1000, let image = small() else { return false }
+    static func isOne(width: Int, height: Int, small image: CGImage) -> Bool {
+        guard abs(width - 2 * height) <= 2, width >= 1000 else { return false }
         let (w, h) = (256, 128)
-        var pixels = [UInt8](repeating: 0, count: w * h * 4)
-        let drawn = pixels.withUnsafeMutableBytes { bytes -> Bool in
-            guard let context = CGContext(data: bytes.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                          bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
-            context.interpolationQuality = .high
-            context.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
-            return true
-        }
-        guard drawn else { return false }
-        func gray(_ x: Int, _ y: Int) -> Float { let i = (y * w + x) * 4; return (Float(pixels[i]) + Float(pixels[i + 1]) + Float(pixels[i + 2])) / 3 }
+        guard let pixels = image.gray(width: w, height: h) else { return false }
+        func gray(_ x: Int, _ y: Int) -> Float { pixels[y * w + x] }
         func step(_ a: Int, _ b: Int) -> Float { (0..<h).reduce(0) { $0 + abs(gray(a, $1) - gray(b, $1)) } / Float(h) }
         let usual = (0..<w - 1).map { step($0, $0 + 1) }.sorted()[w * 9 / 10]
         func spread(_ y: Int) -> Float {
@@ -51,19 +43,30 @@ enum Panorama {
         return step(0, w - 1) < 2 * usual + 2 && spread(0) < 16 && spread(h - 1) < 16
     }
 
-    /// One side of a small panorama, to show.
-    static func show(_ side: Side, of image: CGImage, edge: Int) -> CGImage? {
-        let (w, h) = (image.width, image.height), space = CGColorSpace(name: CGColorSpace.sRGB)!, info = CGImageAlphaInfo.noneSkipLast.rawValue
-        var from = [UInt32](repeating: 0, count: w * h), to = [UInt32](repeating: 0, count: edge * edge)
-        from.withUnsafeMutableBytes { CGContext(data: $0.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: space, bitmapInfo: info)?.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h)) }
-        let turn = side.turn.transpose
-        for y in 0..<edge {
-            for x in 0..<edge {
-                let d = turn * SIMD3((Float(x) + 0.5) / Float(edge) * 2 - 1, (Float(y) + 0.5) / Float(edge) * 2 - 1, 1)
-                let u = (atan2(d.x, d.z) / (2 * .pi) + 0.5) * Float(w), v = (atan2(d.y, simd_length(SIMD2(d.x, d.z))) / .pi + 0.5) * Float(h)
-                to[y * edge + x] = from[min(Int(v), h - 1) * w + min(Int(u), w - 1)]
+    static func cuts(width: Int) -> [Cut] {
+        let edge = edge(width: width), half = Float(edge) / 2
+        return Side.allCases.map { Cut(side: $0, width: edge, height: edge, focal: half, center: [half, half], largest: edge, fisheye: nil) }
+    }
+}
+
+extension Cut {
+    /// The picture at a small size, from the whole photo at a small size.
+    func show(_ image: CGImage, longestSide: Int) -> CGImage? {
+        let scale = min(1, Float(longestSide) / Float(max(width, height))), (w, h) = (image.width, image.height)
+        let (wide, high) = (max(1, Int(Float(width) * scale)), max(1, Int(Float(height) * scale)))
+        guard let from = image.rgbx(width: w, height: h) else { return nil }
+        var to = [UInt8](repeating: 0, count: wide * high * 4)
+        let turn = side.turn.transpose, lens = fisheye.map { $0.scaled(Float(w) / Float($0.width)) }
+        for y in 0..<high {
+            for x in 0..<wide {
+                let d = turn * SIMD3((SIMD2(Float(x) + 0.5, Float(y) + 0.5) / scale - center) / focal, 1)
+                if let lens, !lens.sees(d) { continue }
+                let at = lens?.project(d) ?? SIMD2((atan2(d.x, d.z) / (2 * .pi) + 0.5) * Float(w), (atan2(d.y, simd_length(SIMD2(d.x, d.z))) / .pi + 0.5) * Float(h))
+                let i = (min(max(Int(at.y), 0), h - 1) * w + min(max(Int(at.x), 0), w - 1)) * 4
+                for c in 0..<4 { to[(y * wide + x) * 4 + c] = from[i + c] }
             }
         }
-        return to.withUnsafeMutableBytes { CGContext(data: $0.baseAddress, width: edge, height: edge, bitsPerComponent: 8, bytesPerRow: edge * 4, space: space, bitmapInfo: info)?.makeImage() }
+        return to.withUnsafeMutableBytes { CGContext(data: $0.baseAddress, width: wide, height: high, bitsPerComponent: 8, bytesPerRow: wide * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                                     bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)?.makeImage() }
     }
 }

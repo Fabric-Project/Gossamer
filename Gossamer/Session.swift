@@ -27,6 +27,18 @@ enum TrainingSize: String, CaseIterable, Identifiable {
     }
 }
 
+extension LensKind {
+    var title: String { self == .panorama ? "360°" : rawValue.capitalized }
+    var note: String {
+        switch self {
+        case .automatic: "Gossamer finds out from the file and the picture."
+        case .normal: "Straight lines look straight, or nearly."
+        case .fisheye: "Action cameras, and lenses that see 120° or more."
+        case .panorama: "Stitched pictures of all directions, twice as wide as high."
+        }
+    }
+}
+
 extension MatchCount {
     var title: String { rawValue.capitalized }
     var note: String {
@@ -62,6 +74,7 @@ enum PhotoStatus: Equatable {
     private(set) var readProgress = 0.0
     var size = TrainingSize.balanced
     var length = TrainingLength.normal
+    var lens = LensKind.automatic { didSet { if lens != oldValue { arrange() } } }
     var matches = MatchCount.fast
     /// How often photos that could not be tied to the rest are placed again.
     var retries = 1
@@ -155,10 +168,10 @@ enum PhotoStatus: Equatable {
             reset()
         }
         (isReading, readProgress) = (true, 0)
-        let known = photos
+        let known = photos, lens = lens
         reading = Task {
             let work = Task.detached {
-                try PhotoInfo.collect(urls, adding: known) { share in
+                try PhotoInfo.collect(urls, adding: known, lens: lens) { share in
                     try Task.checkCancellation()
                     Task { @MainActor in if self.isReading { self.readProgress = share } }
                 }
@@ -169,6 +182,19 @@ enum PhotoStatus: Equatable {
             photos = found.photos
             selection = nil
             unreadable = Array(Set(unreadable + found.unreadable)).sorted()
+        }
+    }
+
+    /// Cuts the photos chosen so far as `lens` needs it.
+    private func arrange() {
+        guard case .choosing = phase, !isReading, !photos.isEmpty else { return }
+        (isReading, readProgress) = (true, 0)
+        let known = photos, lens = lens
+        reading = Task {
+            let changed = await Task.detached { PhotoInfo.changed(known, to: lens) }.value
+            isReading = false
+            photos = changed
+            selection = nil
         }
     }
 
@@ -184,6 +210,7 @@ enum PhotoStatus: Equatable {
         engine = nil
         forgetResult()
         (phase, photos, unreadable, isSaved) = (.choosing, [], [], false)
+        lens = .automatic
     }
 
     // MARK: Making the splat

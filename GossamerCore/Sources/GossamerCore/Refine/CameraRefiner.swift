@@ -26,12 +26,16 @@ public final class CameraRefiner {
         /// a rig's photos is exactly that of `guess`.
         var rig: Int?
         var turn = matrix_identity_float3x3
+        /// If the rig is a fisheye photo, a guess of its lens, for the photo at the scale of `guess`. The same for all of a rig and lens.
+        var fisheye: Fisheye?
     }
 
     public struct Result: Sendable {
         /// Which of the given photos `views` are, and the distortion of their lenses. The views' cameras are free of it.
         public var photos: [Int]
         public var distortions: [Distortion]
+        /// Per view, the lens of the fisheye photo it is part of, if it is.
+        public var fisheyes: [Fisheye?]
         /// Per view, what to multiply its light by so that all photos agree on colors.
         public var gains: [SIMD3<Float>]
         /// Per view, how many points hold it in place.
@@ -92,20 +96,36 @@ public final class CameraRefiner {
             clock = Date()
         }
         // Photos that are placed together, one per group for most
-        var numbers: [Int: Int] = [:], groups: [[Int]] = [], groupOf: [Int] = []
+        var numbers: [Int: Int] = [:], groups: [[Int]] = [], own: [Int] = []
         for (i, shot) in shots.enumerated() {
-            if let rig = shot.rig, let known = numbers[rig] { groups[known].append(i); groupOf.append(known); continue }
+            if let rig = shot.rig, let known = numbers[rig] { groups[known].append(i); own.append(known); continue }
             if let rig = shot.rig { numbers[rig] = groups.count }
-            groupOf.append(groups.count)
+            own.append(groups.count)
             groups.append([i])
         }
-        let members = groups, turns = shots.map(\.turn), isExact = (0..<lensCount).map { l in shots.contains { $0.lens == l && $0.rig != nil } }
+        let members = groups, groupOf = own, turns = shots.map(\.turn), isExact = (0..<lensCount).map { l in shots.contains { $0.lens == l && $0.rig != nil } }
+        // Fisheye lenses, unlike the flat pictures cut from their photos, are solved for.
+        let isFisheye = (0..<lensCount).map { l in shots.contains { $0.lens == l && $0.fisheye != nil } }
+        var glass = groups.map { shots[$0[0]].fisheye }
         /// The camera of photo `i` if `camera` is that of `from`, in the same group.
         @Sendable func follow(_ i: Int, _ from: Int, _ camera: Camera) -> Camera {
             guard i != from else { return camera }
             let turn = turns[i] * turns[from].transpose, rows = (turn * simd_float3x3(rows: [camera.rotation.0, camera.rotation.1, camera.rotation.2])).transpose
-            var result = camera
+            var result = shots[i].guess // Of a rig, that is exact
             (result.rotation, result.translation) = ((rows[0], rows[1], rows[2]), turn * camera.translation)
+            return result
+        }
+        /// The camera of the whole fisheye photo that `i` is part of, but for its lens, and back.
+        @Sendable func unturned(_ i: Int, _ camera: Camera) -> Camera {
+            let back = turns[i].transpose, rows = (back * simd_float3x3(rows: [camera.rotation.0, camera.rotation.1, camera.rotation.2])).transpose
+            var result = camera
+            (result.rotation, result.translation) = ((rows[0], rows[1], rows[2]), back * camera.translation)
+            return result
+        }
+        @Sendable func turned(_ i: Int, _ whole: Camera) -> Camera {
+            let rows = (turns[i] * simd_float3x3(rows: [whole.rotation.0, whole.rotation.1, whole.rotation.2])).transpose
+            var result = shots[i].guess
+            (result.rotation, result.translation) = ((rows[0], rows[1], rows[2]), turns[i] * whole.translation)
             return result
         }
         let given = start.compactMap { $0 }
@@ -128,6 +148,12 @@ public final class CameraRefiner {
             }
             let ratio = ratios.reduce(.zero, +) / Float(max(ratios.count, 1))
             for i in shots.indices where !isKnown[lensOf[i]] { templates[i].focal = shots[i].guess.focal * ratio }
+            for l in 0..<lensCount where isFisheye[l] { // Photos yet to be placed get what the others have
+                let own = members.indices.filter { lensOf[members[$0][0]] == l }, done = own.filter { cameras[members[$0][0]] != nil }
+                guard let first = done.first, var usual = glass[first] else { continue }
+                usual.center = done.map { glass[$0]!.center }.reduce(.zero, +) / Float(done.count)
+                for g in own where cameras[members[g][0]] == nil { glass[g] = usual }
+            }
         }
         setTemplates(start)
 
@@ -138,17 +164,33 @@ public final class CameraRefiner {
             features += try finder.find(batch.map(\.image), limit: count.details)
         }
         precondition(features.count == shots.count)
+        // From here on, details of fisheye photos are where they are in the whole photo. Those at its edge are not real.
+        for i in shots.indices {
+            guard let lens = shots[i].fisheye else { continue }
+            let camera = shots[i].guess, back = turns[i].transpose, all = features[i]
+            func ray(_ k: Int) -> SIMD3<Float> { back * SIMD3((all.positions[k] - camera.center) / camera.focal, 1) }
+            let real = all.positions.indices.filter { lens.sees(ray($0), margin: 2 + 3 * all.scales[$0]) }
+            features[i] = Features(positions: real.map { lens.project(ray($0)) }, scales: real.map { all.scales[$0] }, colors: real.map { all.colors[$0] },
+                                   descriptors: real.flatMap { all.descriptors[$0 * Features.descriptorSize..<($0 + 1) * Features.descriptorSize] })
+        }
         gpu.forget()
         lap("features")
         let raw = try FeatureMatcher(gpu: gpu, features: features).match(pairs) { try progress(0.2 + 0.4 * $0) }
         gpu.forget()
         lap("matching")
 
+        /// Where the flat picture `i` shows what a fisheye photo shows at `p`.
+        @Sendable func flat(_ p: SIMD2<Float>, _ i: Int, _ lens: Fisheye) -> SIMD2<Float> {
+            let d = turns[i] * lens.ray(p), camera = shots[i].guess
+            return SIMD2(d.x, d.y) / max(d.z, 1e-3) * camera.focal + camera.center
+        }
+
         /// Where the features would be without distortion. Everything but the solver works with these.
         var ideal = features.map(\.positions)
         func straighten() throws {
-            let now = distortions, lenses = templates, all = features
+            let now = distortions, lenses = templates, all = features, wide = glass
             ideal = try concurrentMap(all.count) { i in
+                if let lens = wide[groupOf[i]] { return all[i].positions.map { flat($0, i, lens) } }
                 let d = now[lensOf[i]], c = lenses[i]
                 return d == Distortion() ? all[i].positions : all[i].positions.map { d.undo(($0 - c.center) / c.focal) * c.focal + c.center }
             }
@@ -182,18 +224,35 @@ public final class CameraRefiner {
                 let solved = Self.useful(found)
                 guard solved.count >= 50 else { throw GossamerError.scene("Gossamer couldn't work out where these photos were taken. Take more of them, with a small step between one and the next, so that each shows most of what the one before does") }
                 var numbers = [Int](repeating: 0, count: cameras.count)
-                for (k, i) in placed.enumerated() { numbers[i] = k }
+                // The solver sees fisheye photos whole.
+                var solvedAs: [Int] = [], seen: [Int: Int] = [:]
+                for i in placed {
+                    if glass[groupOf[i]] != nil, let known = seen[groupOf[i]] { numbers[i] = known; continue }
+                    (numbers[i], seen[groupOf[i]]) = (solvedAs.count, solvedAs.count)
+                    solvedAs.append(i)
+                }
+                let given = solvedAs.map { i -> Camera in
+                    guard let lens = glass[groupOf[i]] else { return cameras[i]! }
+                    var whole = unturned(i, cameras[i]!)
+                    (whole.focal, whole.center, whole.width, whole.height) = (lens.focal, lens.center, lens.width, lens.height)
+                    return whole
+                }
                 var rigNumbers: [Int: Int] = [:]
-                let rigs = placed.map { i -> Int in
+                let rigs = solvedAs.map { i -> Int in
                     if let known = rigNumbers[groupOf[i]] { return known }
                     rigNumbers[groupOf[i]] = rigNumbers.count
                     return rigNumbers.count - 1
                 }
                 let renumbered = solved.map { Track(observations: $0.0.observations.map { var o = $0; o.position = features[o.photo].positions[o.feature]; o.photo = numbers[o.photo]; return o }) }
-                var solver = BundleAdjuster(cameras: placed.map { cameras[$0]! }, lenses: placed.map { lensOf[$0] }, distortions: distortions, bends: canBend, shifts: shifts, isExact: isExact, rigs: rigs, turns: placed.map { turns[$0] }, points: solved.map(\.1), tracks: renumbered)
+                var solver = BundleAdjuster(cameras: given, lenses: solvedAs.map { lensOf[$0] }, distortions: distortions, bends: zip(canBend, isFisheye).map { $0 || $1 }, shifts: shifts, isExact: zip(isExact, isFisheye).map { $0 && !$1 },
+                                            isFisheye: isFisheye, rigs: rigs, turns: solvedAs.map { glass[groupOf[$0]] == nil ? turns[$0] : matrix_identity_float3x3 }, points: solved.map(\.1), tracks: renumbered)
                 let length = (share.upperBound - share.lowerBound) / Double(rounds.count)
                 try solver.solve(scale: round.scale, iterations: iterations, until: until) { try progress(share.lowerBound + length * (Double(k) + $0)) }
-                for (i, camera) in zip(placed, solver.cameras) { cameras[i] = camera }
+                for (i, camera) in zip(solvedAs, solver.cameras) {
+                    guard glass[groupOf[i]] != nil else { cameras[i] = camera; continue }
+                    (glass[groupOf[i]]!.focal, glass[groupOf[i]]!.center, glass[groupOf[i]]!.distortion) = (camera.focal, camera.center, solver.distortions[lensOf[i]])
+                    for j in members[groupOf[i]] { cameras[j] = turned(j, camera) }
+                }
                 for l in Set(placed.map { lensOf[$0] }) { distortions[l] = solver.distortions[l] }
                 setTemplates(cameras)
                 try straighten()
@@ -240,6 +299,22 @@ public final class CameraRefiner {
                 log.append("matches kept per k1: " + counts.map { "\($0.k1): \($0.kept)" }.joined(separator: ", "))
                 if best.kept * 20 > counts[0].kept * 21 { distortions[l].k1 = best.k1 }
             }
+            for l in 0..<lensCount where isFisheye[l] { // How much the lens shows is only a guess too
+                let own = pairs.indices.filter { lensOf[pairs[$0].0] == l && lensOf[pairs[$0].1] == l && cameras[pairs[$0].0] != nil && cameras[pairs[$0].1] != nil }
+                    .sorted { raw[$0].count > raw[$1].count }.prefix(80)
+                guard own.count >= 5 else { continue }
+                let now = cameras, tried = Array(own), wide = glass
+                let counts = try [Float(1), 0.65, 0.72, 0.8, 0.9, 1.1, 1.22, 1.35].map { zoom -> (zoom: Float, kept: Int) in
+                    @Sendable func straight(_ p: SIMD2<Float>, _ i: Int) -> SIMD2<Float> { var lens = wide[groupOf[i]]!; lens.focal *= zoom; return flat(p, i, lens) }
+                    return (zoom, try concurrentMap(tried.count) { k in
+                        let i = tried[k], (a, b) = pairs[i]
+                        return PairGeometry.inliers(raw[i].map { straight(allFeatures[a].positions[$0.a], a) }, raw[i].map { straight(allFeatures[b].positions[$0.b], b) }, from: now[a]!, to: now[b]!).count
+                    }.reduce(0, +))
+                }
+                let best = counts.max { $0.kept < $1.kept }!
+                log.append("matches kept per fisheye focal length: " + counts.map { "\($0.zoom): \($0.kept)" }.joined(separator: ", "))
+                if best.kept * 50 > counts[0].kept * 51 { for g in glass.indices where lensOf[members[g][0]] == l { glass[g]!.focal *= best.zoom } }
+            }
             try straighten()
         }
         var tracks = try connect()
@@ -247,7 +322,7 @@ public final class CameraRefiner {
         try solve(&tracks, Self.approximate, share: 0.6...0.62)
         if bends {
             // Correcting less than half a pixel would only blur the photos.
-            for l in 0..<lensCount where isKnown[l] {
+            for l in 0..<lensCount where isKnown[l] && !isFisheye[l] {
                 let camera = templates[lensOf.firstIndex(of: l)!], shift = distortions[l].largestShift(camera)
                 log.append(String(format: "lens %d bends by up to %.1f px", l, shift))
                 if shift < 0.5 { (distortions[l], canBend[l]) = (Distortion(), false) }
@@ -384,11 +459,11 @@ public final class CameraRefiner {
         // Two sets of photos may each be right by themselves, but not where one is in the other. Then nothing between them
         // fits. Now that only the larger one is left, the rest can find their places in it.
         for _ in 0..<retries where dropped > 0 {
-            let before = (cameras, distortions, templates, isKnown, ideal, matches, tracks), count = placedCount()
+            let before = (cameras, distortions, templates, isKnown, ideal, matches, tracks, glass), count = placedCount()
             dropped = try place(beyond: count)
             log.append("placed again: \(count) photos before, \(placedCount()) now")
             if placedCount() <= count {
-                (cameras, distortions, templates, isKnown, ideal, matches, tracks) = before
+                (cameras, distortions, templates, isKnown, ideal, matches, tracks, glass) = before
                 break
             }
         }
@@ -414,7 +489,9 @@ public final class CameraRefiner {
         let unit = Similarity(scale: 5 / PoseComparison.median(depths), rotation: simd_quatf(ix: 0, iy: 0, iz: 0, r: 1), translation: .zero)
         for i in output.indices { output[i].position = unit.applied(to: output[i].position) }
         lap("last solve")
-        return Result(photos: placed, distortions: placed.map { distortions[lensOf[$0]] }, gains: placed.map { gains[$0] }, support: placed.map { support[$0] }, views: placed.map { .init(url: urls[$0], camera: unit.applied(to: final[$0]!)) }, points: output,
+        // Parts of one photo hold each other in place.
+        for group in members where group.count > 1 { let all = group.map { support[$0] }.reduce(0, +); for i in group { support[i] = all } }
+        return Result(photos: placed, distortions: placed.map { isFisheye[lensOf[$0]] ? Distortion() : distortions[lensOf[$0]] }, fisheyes: placed.map { glass[groupOf[$0]] }, gains: placed.map { gains[$0] }, support: placed.map { support[$0] }, views: placed.map { .init(url: urls[$0], camera: unit.applied(to: final[$0]!)) }, points: output,
                       medianError: PoseComparison.median(errors), leftOut: Self.explain(Set(urls.indices).subtracting(placed).sorted(), details: features.map(\.count), pairs: pairs, matches: raw.map(\.count)))
     }
 

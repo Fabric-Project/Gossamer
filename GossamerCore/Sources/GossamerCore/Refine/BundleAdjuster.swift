@@ -15,6 +15,8 @@ struct Track: Sendable {
 /// each photo, near where the others of that lens have theirs. Phones stabilize and align their crops, so it moves from photo to
 /// photo, and close up it may be far from the center of the image. Turning the camera looks almost the same, but not quite.
 ///
+/// Lenses in `isFisheye` place a detail by its angle instead of the tangent of it. See `Fisheye`.
+///
 /// Photos of one rig were taken at the same time and place, each turned by a known amount. They move as one.
 struct BundleAdjuster {
     /// `center` is the principal point, relative to the center of the image.
@@ -26,7 +28,7 @@ struct BundleAdjuster {
     private let template: [Camera]
     private let lensOf: [Int]
     private let bends: [Bool]
-    private let isExact: [Bool] // Per lens
+    private let isExact, isFisheye: [Bool] // Per lens
     private let rigOf: [Int]
     private let turns: [simd_double3x3]
     private let rigLens: [Int]
@@ -40,7 +42,7 @@ struct BundleAdjuster {
     /// `lenses` numbers each camera's lens. Lenses in `bends` have their distortion solved for, others keep it. Observations
     /// are where details appear in the photos, distortion included. Lenses in `isExact` keep all they have. `rigs` numbers the rigs from 0, and
     /// `turns` are from the rig to each camera.
-    init(cameras: [Camera], lenses: [Int]? = nil, distortions: [Distortion]? = nil, bends: [Bool]? = nil, shifts: Bool = false, isExact: [Bool]? = nil, rigs: [Int]? = nil, turns: [simd_float3x3]? = nil,
+    init(cameras: [Camera], lenses: [Int]? = nil, distortions: [Distortion]? = nil, bends: [Bool]? = nil, shifts: Bool = false, isExact: [Bool]? = nil, isFisheye: [Bool]? = nil, rigs: [Int]? = nil, turns: [simd_float3x3]? = nil,
          points: [SIMD3<Float>], tracks: [Track]) {
         self.shifts = shifts
         precondition(points.count == tracks.count)
@@ -50,6 +52,7 @@ struct BundleAdjuster {
         let count = distortions?.count ?? (lensOf.max() ?? 0) + 1
         self.bends = bends ?? [Bool](repeating: false, count: count)
         self.isExact = isExact ?? [Bool](repeating: false, count: count)
+        self.isFisheye = isFisheye ?? [Bool](repeating: false, count: count)
         let rigOf = rigs ?? Array(cameras.indices), own = turns?.map { t in simd_double3x3(SIMD3(t[0]), SIMD3(t[1]), SIMD3(t[2])) } ?? [simd_double3x3](repeating: matrix_identity_double3x3, count: cameras.count)
         (self.rigOf, self.turns) = (rigOf, own)
         var firsts = [Int](repeating: -1, count: (rigOf.max() ?? -1) + 1)
@@ -130,6 +133,12 @@ struct BundleAdjuster {
         try! concurrentMap(Self.chunks) { body($0, n * $0 / Self.chunks..<n * ($0 + 1) / Self.chunks) }
     }
 
+    /// Which way `p` is from a camera's axis, as far as the angle to it. Nil if it is too far behind.
+    private static func angles(_ p: SIMD3<Double>) -> SIMD2<Double>? {
+        let across = SIMD2(p.x, p.y), far = simd_length(across), angle = atan2(far, p.z)
+        return angle < 2.6 ? across * (far > 1e-9 ? angle / far : 1 / p.z) : nil
+    }
+
     private func cost(_ s: State, _ scale: Double) -> Double {
         let fits: [Double] = parallel { (range: Range<Int>) -> Double in
             var sum = 0.0
@@ -138,8 +147,8 @@ struct BundleAdjuster {
                     let photo = Int(photos[o]), pose = s.poses[rigOf[photo]], p = turns[photo] * (pose.r * s.points[i] + pose.t), lens = s.lenses[lensOf[photo]]
                     // A point behind a camera, or so far to the side that the distortion folds back, counts as very wrong.
                     var squared = 1e12
-                    if p.z > 1e-6 {
-                        let u = SIMD2(p.x, p.y) / p.z, r2 = simd_length_squared(u)
+                    if let u = isFisheye[lensOf[photo]] ? Self.angles(p) : p.z > 1e-6 ? SIMD2(p.x, p.y) / p.z : nil {
+                        let r2 = simd_length_squared(u)
                         if 1 + r2 * (3 * lens.z + 5 * lens.w * r2) > 0.1 {
                             squared = simd_length_squared(lens.lowHalf * u * (1 + r2 * (lens.z + r2 * lens.w)) + pose.center - pixels[o])
                         }
@@ -179,13 +188,19 @@ struct BundleAdjuster {
         struct Row { var turn, shift, point, center: Half; var lens: (LensValues, LensValues); var error: SIMD2<Double> }
         @Sendable func row(_ o: Int, _ x: SIMD3<Double>) -> Row? {
             let photo = Int(photos[o]), pose = state.poses[rigOf[photo]], own = pose.r * x + pose.t, p = turns[photo] * own, l = lensOf[photo], lens = state.lenses[l]
-            guard p.z > 1e-6 else { return nil }
-            let u = SIMD2(p.x, p.y) / p.z, r2 = simd_length_squared(u), bend = 1 + r2 * (lens.z + r2 * lens.w), f = lens.lowHalf
+            guard let u = isFisheye[l] ? Self.angles(p) : p.z > 1e-6 ? SIMD2(p.x, p.y) / p.z : nil else { return nil }
+            let r2 = simd_length_squared(u), bend = 1 + r2 * (lens.z + r2 * lens.w), f = lens.lowHalf
             guard 1 + r2 * (3 * lens.z + 5 * lens.w * r2) > 0.1 else { return nil }
             let error = f * u * bend + pose.center - pixels[o], w = (1 / (1 + simd_length_squared(error) / (scale * scale))).squareRoot()
             // How the bent ray follows the straight one
             let g = 2 * (lens.z + 2 * lens.w * r2), xx = f.x * (bend + g * u.x * u.x), yy = f.y * (bend + g * u.y * u.y), xy = g * u.x * u.y
-            let dx = SIMD3(xx, f.x * xy, -xx * u.x - f.x * xy * u.y) * (w / p.z), dy = SIMD3(f.y * xy, yy, -f.y * xy * u.x - yy * u.y) * (w / p.z)
+            var dx = SIMD3(xx, f.x * xy, -xx * u.x - f.x * xy * u.y) * (w / p.z), dy = SIMD3(f.y * xy, yy, -f.y * xy * u.x - yy * u.y) * (w / p.z)
+            if isFisheye[l] {
+                let across2 = p.x * p.x + p.y * p.y, all = across2 + p.z * p.z
+                let s = across2 > 1e-18 ? atan2(across2.squareRoot(), p.z) / across2.squareRoot() : 1 / p.z, q = across2 > 1e-8 * all ? (p.z / all - s) / across2 : -2 / (3 * p.z * p.z * p.z)
+                let ux = SIMD3(s + q * p.x * p.x, q * p.x * p.y, -p.x / all), uy = SIMD3(q * p.x * p.y, s + q * p.y * p.y, -p.y / all) // How the angles follow the point
+                (dx, dy) = ((xx * ux + f.x * xy * uy) * w, (f.y * xy * ux + yy * uy) * w)
+            }
             let level = turns[photo].transpose, (across, down) = (level * dx, level * dy) // By the rig
             let back = pose.r.transpose, k = bends[l] ? w * r2 : 0, free = isExact[l] ? 0 : w
             return Row(turn: (simd_cross(own, across), simd_cross(own, down)), shift: (across, down), point: (back * across, back * down), center: (SIMD3(free, 0, 0), SIMD3(0, free, 0)),

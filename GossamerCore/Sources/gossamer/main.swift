@@ -11,11 +11,11 @@ func fail(_ message: String) -> Never {
 let usage = """
 usage: gossamer <photos, movies or folders> --model model [--size 1600|full] [--output splats.ply] [--limit photos]
             [--hold-out 8] [--dssim 1] [--coverage 0.7] [--colmap scene folder] [--images images] [--cameras folder] [--colors off]
-            [--matches fast|balanced|high] [--retries 0|1|2] [--stretch 1] [--train off]
+            [--matches fast|balanced|high] [--retries 0|1|2] [--stretch 1] [--train off] [--lens automatic|normal|fisheye|360]
 --hold-out leaves every nth photo out of training and compares it with a render. --colmap compares the cameras with COLMAP's.
 --cameras saves the cameras in COLMAP's format. --matches is how many details are compared to find the cameras, and
 --retries how often photos that could not be tied to the rest are placed again. --stretch 3 trains 3 times as long.
---colors off doesn't correct exposure, white balance, vignetting and tone curve.
+--lens tells what took the photos, if Gossamer doesn't see it itself. --colors off doesn't correct exposure, white balance, vignetting and tone curve.
 """
 var arguments = Array(CommandLine.arguments.dropFirst())
 if arguments.first == "dump-network" { // For Scripts/check-vggt-mu.py
@@ -30,7 +30,7 @@ var values: [String: String] = [:], inputs: [URL] = []
 while let argument = arguments.first {
     arguments.removeFirst()
     if argument.hasPrefix("--") {
-        guard ["--model", "--size", "--output", "--limit", "--hold-out", "--dssim", "--coverage", "--colmap", "--images", "--cameras", "--colors", "--matches", "--retries", "--stretch", "--train"].contains(argument),
+        guard ["--model", "--size", "--output", "--limit", "--hold-out", "--dssim", "--coverage", "--colmap", "--images", "--cameras", "--colors", "--matches", "--retries", "--stretch", "--train", "--lens"].contains(argument),
               let value = arguments.first else { fail(usage) }
         arguments.removeFirst()
         values[argument] = value
@@ -40,7 +40,8 @@ guard !inputs.isEmpty, let model = values["--model"] else { fail(usage) }
 
 do {
     let device = MTLCreateSystemDefaultDevice()!, start = Date()
-    var (photos, unreadable) = PhotoInfo.collect(inputs)
+    guard let lens = LensKind(rawValue: values["--lens"] ?? "automatic") else { fail(usage) }
+    var (photos, unreadable) = PhotoInfo.collect(inputs, lens: lens)
     unreadable.forEach { print("\($0) can't be read") }
     if let limit = values["--limit"].flatMap(Int.init), limit < photos.count { photos = (0..<limit).map { photos[$0 * photos.count / limit] } }
     var settings = SplatSettings()
@@ -74,6 +75,9 @@ do {
         print(String(format: "  %d photos of %d x %d: focal %.1f %.1f, k1 %.4f, k2 %.4f", lens.count, lens[0].camera.width, lens[0].camera.height,
                      lens[0].camera.focal.x, lens[0].camera.focal.y, lens[0].distortion.k1, lens[0].distortion.k2))
     }
+    if let lens = found.shots.compactMap(\.fisheye).first {
+        print(String(format: "  fisheye lens of %d x %d: focal %.1f %.1f, center %.1f %.1f, k1 %.4f, k2 %.4f", lens.width, lens.height, lens.focal.x, lens.focal.y, lens.center.x, lens.center.y, lens.distortion.k1, lens.distortion.k2))
+    }
     let changes = found.shots.map { max($0.gain.max(), 1 / $0.gain.min()) - 1 }.sorted(), support = found.shots.map(\.support).sorted()
     print(String(format: "  colors differ by %.1f%% median, %.1f%% at most; points per photo %d least, %d median", changes[changes.count / 2] * 100, changes.last! * 100, support[0], support[support.count / 2]))
     found.leftOut.forEach { print("  left out: \(photos[$0.photo].name), \($0.reason)") }
@@ -101,7 +105,7 @@ do {
     print(String(format: "photos used for training: PSNR %.2f dB, measured in %.1f s", match, Date().timeIntervalSince(measuring)))
     if !held.isEmpty {
         try trainer.learnControllers()
-        let quality = try held.map { ImageQuality(try trainer.render($0.camera, lens: $0.lens, exposure: $0.exposure), $0.image.photo) }, count = Double(quality.count)
+        let quality = try held.map { ImageQuality(try trainer.render($0), $0.image.photo) }, count = Double(quality.count)
         print(String(format: "%d held-out photos: PSNR %.2f dB, SSIM %.3f", quality.count, quality.reduce(0) { $0 + $1.psnr } / count, quality.reduce(0) { $0 + $1.ssim } / count))
     }
 } catch { fail("\(error)") }

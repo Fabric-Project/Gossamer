@@ -8,6 +8,8 @@ struct Resample {
     // Lens correction: the camera to imitate, and the one that took the photo.
     float2 focalOut, centerOut, focalIn, centerIn, distortion;
     uint isBicubic, correctsLens, tableSize;
+    // From directions in a side of a panorama to those in the panorama
+    float3x3 side;
 };
 
 static float cubic(float x) {
@@ -58,6 +60,35 @@ kernel void resample(constant Resample& u [[buffer(0)]], device const uchar4* so
             float dx = (float(x) + 0.5f - center.x) / stretch.x, w = wy * (u.isBicubic ? cubic(dx) : max(0.0f, 1 - abs(dx)));
             sum += w * float3(source[y * int(u.stored.x) + x].rgb);
             total += w;
+        }
+    }
+    float3 color = total > 1e-6f ? clamp(sum / total, 0.0f, 255.0f) : 0;
+    if (u.tableSize > 0) color = clamp(convert(color / 255, table, u.tableSize), 0.0f, 1.0f) * 255;
+    output[id.y * u.output.x + id.x] = uchar4(uchar3(color + 0.5f), 255);
+}
+
+/// Looks at part of a panorama as a flat camera would.
+kernel void unroll(constant Resample& u [[buffer(0)]], device const uchar4* source [[buffer(1)]], device uchar4* output [[buffer(2)]],
+                   device const float4* table [[buffer(3)]], uint2 id [[thread_position_in_grid]]) {
+    float2 ray = (float2(id) + 0.5f - u.centerOut) / u.focalOut;
+    float3 d = u.side * float3(ray, 1);
+    float level = length(d.xz), far = length(d), perRadian = float(u.stored.x) / (2 * M_PI_F);
+    float2 center = float2(atan2(d.x, d.z), atan2(d.y, level)) * perRadian + float2(u.stored) / 2;
+    // Panorama pixels per output pixel. Toward the poles, ever more of them show the same direction.
+    float step = perRadian / (max(u.focalOut.x, u.focalOut.y) * far);
+    float2 stretch = max(float2(step * min(far / max(level, 1e-6f), 200.0f), step), 1.0f), support = stretch * (u.isBicubic ? 2.0f : 1.0f);
+    support.x = min(support.x, float(u.stored.x) / 2);
+    int2 first = int2(floor(center - support + 0.5f)), end = max(int2(floor(center + support + 0.5f)), first + 1);
+    int w = int(u.stored.x), h = int(u.stored.y);
+    float3 sum = 0;
+    float total = 0;
+    for (int y = max(first.y, 0); y < min(end.y, h); y++) {
+        float dy = (float(y) + 0.5f - center.y) / stretch.y, wy = u.isBicubic ? cubic(dy) : max(0.0f, 1 - abs(dy));
+        if (wy == 0) continue;
+        for (int x = first.x; x < end.x; x++) {
+            float dx = (float(x) + 0.5f - center.x) / stretch.x, weight = wy * (u.isBicubic ? cubic(dx) : max(0.0f, 1 - abs(dx)));
+            sum += weight * float3(source[y * w + (x % w + w) % w].rgb); // Around the back, the left edge follows the right one
+            total += weight;
         }
     }
     float3 color = total > 1e-6f ? clamp(sum / total, 0.0f, 255.0f) : 0;

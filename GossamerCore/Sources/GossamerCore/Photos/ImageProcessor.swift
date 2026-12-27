@@ -72,6 +72,7 @@ private struct ResampleUniforms {
     var cropOrigin, cropSize: SIMD2<Float>
     var focalOut = SIMD2<Float>(1, 1), centerOut = SIMD2<Float>.zero, focalIn = SIMD2<Float>(1, 1), centerIn = SIMD2<Float>.zero, distortion = SIMD2<Float>.zero
     var isBicubic: UInt32, correctsLens: UInt32 = 0, tableSize: UInt32 = 0
+    var side = matrix_identity_float3x3
 }
 
 /// Everything that happens to a photo's pixels, in one pass on the GPU.
@@ -82,15 +83,20 @@ final class ImageProcessor {
         case crop(origin: SIMD2<Float>, size: SIMD2<Float>)
         /// What `ideal` would have seen, from a photo that `camera` took through a lens with `distortion`. Both have the photo's upright size.
         case corrected(camera: Camera, distortion: Distortion, ideal: Camera)
+        /// A side of a panorama, or part of it, with these focal lengths and center in the output's pixels.
+        case side(Panorama.Side, focal: SIMD2<Float>, center: SIMD2<Float>)
+
+        var isSide: Bool { if case .side = self { true } else { false } }
     }
 
     let gpu: GPU
-    private let resample, show: MTLComputePipelineState
+    private let resample, unroll, show: MTLComputePipelineState
     private var tables: [(space: CGColorSpace, table: MTLBuffer?)] = []
 
     init(gpu: GPU) throws {
         self.gpu = gpu
         resample = try gpu.pipeline("resample", in: "Photos")
+        unroll = try gpu.pipeline("unroll", in: "Photos")
         show = try gpu.pipeline("present", in: "Photos")
     }
 
@@ -108,10 +114,11 @@ final class ImageProcessor {
                     let out = ideal.resized(width: width, height: height)
                     (u.focalOut, u.centerOut, u.focalIn, u.centerIn) = (out.focal, out.center, camera.focal, camera.center)
                     (u.distortion, u.correctsLens) = ([distortion.k1, distortion.k2], 1)
+                case .side(let side, let focal, let center): (u.focalOut, u.centerOut, u.side) = (focal, center, side.turn.transpose)
                 }
                 let colors = try photo.space.flatMap { try table(for: $0) }
                 if colors != nil { u.tableSize = UInt32(ColorTable.size) }
-                results.append(try encode(commands, &u, photo.pixels, colors, width, height))
+                results.append(try encode(commands, &u, photo.pixels, colors, width, height, view.isSide ? unroll : resample))
             }
         }
         return results
@@ -148,12 +155,12 @@ final class ImageProcessor {
         }
     }
 
-    private func encode(_ commands: MTLCommandBuffer, _ u: inout ResampleUniforms, _ source: MTLBuffer, _ table: MTLBuffer?, _ width: Int, _ height: Int) throws -> PixelImage {
+    private func encode(_ commands: MTLCommandBuffer, _ u: inout ResampleUniforms, _ source: MTLBuffer, _ table: MTLBuffer?, _ width: Int, _ height: Int, _ kernel: MTLComputePipelineState? = nil) throws -> PixelImage {
         guard let output = gpu.device.makeBuffer(length: width * height * 4, options: .storageModeShared) else {
             throw GossamerError.gpu("not enough memory for the photos")
         }
         try commands.compute { encoder in
-            encoder.set(resample, [1: source, 2: output, 3: table ?? source])
+            encoder.set(kernel ?? resample, [1: source, 2: output, 3: table ?? source])
             encoder.setBytes(&u, length: MemoryLayout<ResampleUniforms>.stride, index: 0)
             encoder.dispatchThreads(MTLSize(width: width, height: height, depth: 1), threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1))
         }

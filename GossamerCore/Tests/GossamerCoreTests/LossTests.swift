@@ -40,8 +40,11 @@ import Testing
         let weights = LossWeights(l1: 0.35, l2: 6, dssim: 0.65)
 
         let pixels = (0..<width * height).map { SIMD4(Float(image[$0 * 3]), Float(image[$0 * 3 + 1]), Float(image[$0 * 3 + 2]), 0) }
-        let output = try Loss(gpu: gpu).encodeGradient(image: gpu.upload(pixels, as: "test image"), target: gpu.upload(target.rgba, as: "test target"),
+        let loss = try Loss(gpu: gpu)
+        let output = try loss.encodeGradient(image: gpu.upload(pixels, as: "test image"), target: gpu.upload(target.rgba, as: "test target"),
                                                        width: width, height: height, weights: weights)
+        #expect(abs(Double(loss.takeTotal()) - Self.reference(image, y, width: width, height: height, weights: weights)) < 1e-4)
+        #expect(loss.takeTotal() == 0, "each loss counts once")
         let actual = output.array(of: SIMD4<Float>.self, count: width * height)
         var worst = 0.0, largest = 0.0
         for k in image.indices {

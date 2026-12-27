@@ -1,3 +1,4 @@
+import Charts
 import GossamerCore
 import simd
 import SwiftUI
@@ -214,6 +215,9 @@ private extension PhotoStatus {
 /// All photos in the order they were taken, marked by what became of them.
 private struct PhotoArea: View {
     @Bindable var session: Session
+    @State private var columns = 1
+    @FocusState private var isFocused: Bool
+    private static let smallest = 96.0, spacing = 6.0, margin = 10.0
 
     var body: some View {
         let aspect = Self.usualAspect(session.photos), problems = session.problems, shown = session.showsProblems ? problems : Array(session.photos.indices)
@@ -247,16 +251,27 @@ private struct PhotoArea: View {
             Divider()
             ScrollViewReader { reader in
                 ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 96, maximum: 140), spacing: 6)], spacing: 6) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: Self.smallest, maximum: 140), spacing: Self.spacing)], spacing: Self.spacing) {
                         ForEach(shown, id: \.self) { i in
                             let photo = session.photos[i]
                             Button { session.select(i) } label: { Color.clear.aspectRatio(aspect, contentMode: .fit).overlay { Thumbnail(photo: photo, status: session.status(i), isSelected: session.selection == i).id(photo.id) }.contentShape(Rectangle()) }
                                 .buttonStyle(.plain).id(i)
                         }
                     }
-                    .padding(10)
+                    .padding(Self.margin)
+                    .onGeometryChange(for: Double.self) { $0.size.width } action: { columns = max(Int(($0 - 2 * Self.margin + Self.spacing) / (Self.smallest + Self.spacing)), 1) }
                 }
-                .onChange(of: session.selection) { _, i in if let i { withAnimation { reader.scrollTo(i) } } }
+                .focusable().focusEffectDisabled().focused($isFocused)
+                .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow], phases: [.down, .repeat]) { press in
+                    session.move(press.key == .leftArrow ? -1 : press.key == .rightArrow ? 1 : press.key == .upArrow ? -columns : columns)
+                    return .handled
+                }
+                .onAppear { isFocused = true }
+                .onChange(of: session.selection) { _, i in
+                    guard let i else { return }
+                    isFocused = true
+                    withAnimation { reader.scrollTo(i) }
+                }
             }
         }
         .background(Color(nsColor: .windowBackgroundColor))
@@ -320,6 +335,31 @@ private struct Thumbnail: View {
     }
 }
 
+/// How the splat got closer to its photos.
+private struct LossGraph: View {
+    let losses: [(share: Double, loss: Double)]
+
+    /// The first steps start so high that the rest would look flat.
+    private var top: Double { (losses.dropFirst(min(5, losses.count - 1)).map(\.loss).max() ?? 1) * 1.15 }
+
+    var body: some View {
+        if losses.count > 1 {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Loss").font(.headline)
+                    Spacer()
+                    InfoButton(title: "Loss", text: "How far the splat still is from its photos. Lower is better. It jumps up on the way when training turns to larger pictures, which show more detail to learn, or adds and removes splats.")
+                }
+                Chart(losses, id: \.share) { LineMark(x: .value("Done", $0.share), y: .value("Loss", $0.loss)).foregroundStyle(.blue) }
+                    .chartXScale(domain: 0...1).chartXAxis(.hidden).chartYScale(domain: 0...top).chartPlotStyle { $0.clipped() }
+                    .chartYAxis { AxisMarks(values: .automatic(desiredCount: 3)) }
+                    .frame(height: 90)
+                    .accessibilityLabel("Loss while training")
+            }
+        }
+    }
+}
+
 /// Explains a setting in a small window of its own.
 private struct InfoButton: View {
     let title, text: String
@@ -358,11 +398,16 @@ private struct Sidebar: View {
     @ViewBuilder private var choosing: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                choice("Preset", $session.preset, Preset.allCases, session.preset == nil ? "Your own mix of settings." : "Sets everything below but the lens.",
+                choice("Preset", $session.preset, Preset.allCases, session.preset == nil ? "Your own mix of settings." : "Sets image size, matches, retries and steps.",
                        "Fast is for a quick look. Balanced suits most photos. Full uses every pixel, the most matches and the longest training: it takes several times as long, and the most memory.") { $0.rawValue }
                 Divider()
                 choice("Image Type / Lens", $session.lens, LensKind.allCases, session.lens.note,
                        "What took the pictures. Automatic reads the file, then looks at the picture. Choose Fisheye yourself for action cameras, which it can't always tell. Gossamer then works out exactly how the lens bends things.") { $0.title }.disabled(session.isReading)
+                if session.hasMovies {
+                    choice("Movie Frames", $session.frames, [nil, 100, 200, 400] as [Int?], session.frames == nil ? "Goes by how far the camera moves." : "Aims for \(session.frames!) sharp frames per movie.",
+                           "How many frames to take of each movie, the sharpest ones, evenly along the camera's way. More can fill gaps, but finding the cameras takes longer. A short or still movie may give fewer. A 360° frame becomes six pictures, so there are 200 at most.") { $0.map { "\($0)" } ?? "Auto" }
+                        .disabled(session.isReading)
+                }
                 choice("Image Size", $session.size, TrainingSize.allCases, session.size.note,
                        "How large the pictures are that the splat learns from. Larger ones show finer detail, but take longer and need more memory. Finding the cameras does not depend on it.") { $0.rawValue }
                 choice("Pose Match Count", $session.matches, MatchCount.allCases, session.matches.note,
@@ -371,6 +416,13 @@ private struct Sidebar: View {
                        "Some pictures can't be tied to the rest at first. This is how often Gossamer tries again once it knows more. It takes no time if all of them fit.") { "\($0)" }
                 choice("Training Steps", $session.length, TrainingLength.allCases, session.length.note,
                        "How long the splat learns from the pictures. More steps bring out more detail. The time grows with them.") { $0.title }
+                choice("Color Detail (SH)", $session.degree, [0, 1, 2, 3], Self.degreeNote(session.degree),
+                       "How much a color may change with the direction you look from, as on shiny things. This is the degree of the spherical harmonics. Lower ones make smaller files.") { "\($0)" }
+                choice("Splat Count", $session.splats, [nil, 250_000, 500_000, 1_000_000, 2_000_000] as [Int?],
+                       session.splats == nil ? "As many as the pictures ask for." : "Aims for \(session.splats!.formatted()). The result may differ.",
+                       "How many splats to aim for. With fewer, they go where they are needed most, and the file gets smaller. More take longer and need more memory, and don't always look better.") {
+                    $0.map { $0 < 1_000_000 ? "\($0 / 1000)K" : "\($0 / 1_000_000)M" } ?? "Auto"
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -380,6 +432,15 @@ private struct Sidebar: View {
             wide("Make Splat") { session.start() }.buttonStyle(.borderedProminent).tint(.blue).foregroundStyle(.white).controlSize(.large).keyboardShortcut(.defaultAction)
                 .disabled(session.photos.count < 3 || session.isReading)
             note(Self.duration(session.estimate))
+        }
+    }
+
+    private static func degreeNote(_ degree: Int) -> String {
+        switch degree {
+        case 0: "The same color from everywhere. Files are 73% smaller."
+        case 1: "Soft changes with direction. Files are 58% smaller."
+        case 2: "Clearer changes with direction. Files are 34% smaller."
+        default: "The most shine and reflections."
         }
     }
 
@@ -410,9 +471,11 @@ private struct Sidebar: View {
                 row("Time so far", Duration.seconds(max(now.date.timeIntervalSince(session.began), 0)).formatted(.time(pattern: .minuteSecond)))
                 if let progress = session.progress { row("Time left", Self.duration(progress.remaining)) }
                 if session.splatCount > 0 { row("Splats", session.splatCount.formatted()) }
+                if let last = session.losses.last { row("Loss", last.loss.formatted(.number.precision(.fractionLength(3)))) }
             }
             .font(.callout)
         }
+        LossGraph(losses: session.losses)
         leftOut
         Spacer()
         if session.hasCameras { hint }
@@ -426,6 +489,7 @@ private struct Sidebar: View {
         }
         leftOut
         details
+        LossGraph(losses: session.losses)
         Spacer()
         hint
         VStack(spacing: 8) {
@@ -486,6 +550,9 @@ private struct Sidebar: View {
                 if let match = session.photoMatch {
                     row("Photo match", String(format: "%.1f dB", match))
                         .help("How close the splat comes to the photos it learned from (PSNR). Higher is closer. Compare it only between splats of the same photos: with more photos to satisfy it can drop, though the splat got better.")
+                }
+                if let loss = session.finalLoss {
+                    row("Final loss", loss.formatted(.number.precision(.fractionLength(3)))).help("What training made as small as it could: how far the splat is from its photos. Lower is closer. Compare it only between splats of the same photos and image size.")
                 }
                 row("Camera fit", (found.medianError < 0.5 ? "Very good" : found.medianError < 1 ? "Good" : "Rough") + String(format: ", %.1f px off", found.medianError))
                 row("Lens correction", found.largestCorrection > 0 ? String(format: "Up to %.1f%% of width", found.largestCorrection * 100) : "Not needed")

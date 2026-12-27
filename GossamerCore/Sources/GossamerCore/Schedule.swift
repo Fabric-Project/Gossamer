@@ -13,6 +13,8 @@ struct Schedule: Sendable {
     }
 
     var stretch = 1
+    /// The highest degree of the harmonics, which let colors depend on the direction.
+    var maxDegree = 3
     var iterations: Int { 1000 * stretch }
     /// Final opacities and scales are averages over the iterations after this one.
     var averagingStart: Int { 750 * stretch }
@@ -20,7 +22,9 @@ struct Schedule: Sendable {
 
     func batch(_ i: Int) -> Int { i < 800 * stretch ? 4 : 2 }
     func downscale(_ i: Int) -> Int { i < 400 * stretch ? 4 : i < 600 * stretch ? 2 : 1 }
-    func degree(_ i: Int) -> Int { i < 150 * stretch ? 0 : i < 350 * stretch ? 1 : i < 550 * stretch ? 2 : 3 }
+    func degree(_ i: Int) -> Int { min(i < 150 * stretch ? 0 : i < 350 * stretch ? 1 : i < 550 * stretch ? 2 : 3, maxDegree) }
+    /// How often splats will still split along their longest axis, from iteration `i` on.
+    func splitsLeft(_ i: Int) -> Int { (i..<iterations).count { event($0) == .longAxisSplit } }
 
     func event(_ i: Int) -> Event? {
         guard i % stretch == 0 else { return nil }

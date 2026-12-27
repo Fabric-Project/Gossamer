@@ -3,7 +3,7 @@ import GossamerCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Settings that go together. The lens is not one of them, for it depends on the photos.
+/// Settings that go together. The others depend on the photos, or on what the splat is for.
 enum Preset: String, CaseIterable {
     case fast = "Fast", balanced = "Balanced", full = "Full"
 
@@ -91,6 +91,12 @@ enum PhotoStatus: Equatable {
     var matches = MatchCount.fast
     /// How often photos that could not be tied to the rest are placed again.
     var retries = 1
+    /// How many frames to take of a movie, or nil to go by how far the camera moves.
+    var frames: Int? { didSet { if frames != oldValue { pickFrames() } } }
+    /// The highest degree of spherical harmonics.
+    var degree = 3
+    /// How many splats to aim for, or nil for as many as the photos ask for.
+    var splats: Int?
     /// The preset that all settings are those of, or nil if none.
     var preset: Preset? {
         get { Preset.allCases.first { $0.values == (size, matches, retries, length) } }
@@ -111,6 +117,9 @@ enum PhotoStatus: Equatable {
     var showsCameras = true { didSet { viewport.showCameras(showsCameras) } }
     /// Seconds the finished splat took.
     private(set) var duration = 0.0
+    /// How far the splat was from its photos while it learned, by share of the training done.
+    private(set) var losses: [(share: Double, loss: Double)] = []
+    private(set) var finalLoss: Double?
     /// How close the finished splat comes to its photos, in dB.
     private(set) var photoMatch: Double?
     private(set) var isSaved = false
@@ -136,7 +145,7 @@ enum PhotoStatus: Equatable {
     var settings: SplatSettings {
         var settings = SplatSettings()
         (settings.longestSide, settings.matches, settings.retries) = (size.longestSide, matches, retries)
-        settings.training.stretch = length.rawValue
+        (settings.training.stretch, settings.training.degree, settings.training.splats) = (length.rawValue, degree, splats)
         return settings
     }
 
@@ -162,9 +171,17 @@ enum PhotoStatus: Equatable {
         select(listed[(i + by + listed.count) % listed.count])
     }
 
+    /// Moves the selection in the list of photos, but not past its ends.
+    func move(_ by: Int) {
+        let listed = showsProblems ? problems : Array(photos.indices)
+        guard let selection, let i = listed.firstIndex(of: selection) else { return select(listed.first) }
+        if listed.indices.contains(i + by) { select(listed[i + by]) }
+    }
+
     private func forgetResult() {
         viewport.clear()
         viewport.showCameras(showsCameras)
+        (losses, finalLoss) = ([], nil)
         (progress, found, statuses, hasCameras, selection, showsProblems, splatCount, photoMatch) = (nil, nil, [], false, nil, false, 0, nil)
     }
 
@@ -186,11 +203,23 @@ enum PhotoStatus: Equatable {
             if wouldLoseWork && !confirmLosingWork(action: "Start Over") { return }
             reset()
         }
+        read(urls, adding: photos)
+    }
+
+    var hasMovies: Bool { photos.contains { $0.time != nil } }
+
+    /// Picks the frames of all movies again.
+    private func pickFrames() {
+        guard case .choosing = phase, !isReading, hasMovies else { return }
+        read(Array(Set(photos.filter { $0.time != nil }.map(\.url))), adding: photos.filter { $0.time == nil })
+    }
+
+    private func read(_ urls: [URL], adding known: [PhotoInfo]) {
         (isReading, readProgress) = (true, 0)
-        let known = photos, lens = lens
+        let lens = lens, frames = frames
         reading = Task {
             let work = Task.detached {
-                try PhotoInfo.collect(urls, adding: known, lens: lens) { share in
+                try PhotoInfo.collect(urls, adding: known, lens: lens, frames: frames) { share in
                     try Task.checkCancellation()
                     Task { @MainActor in if self.isReading { self.readProgress = share } }
                 }
@@ -250,8 +279,10 @@ enum PhotoStatus: Equatable {
                     self.statuses = self.photos.indices.map { known.contains($0) ? .used : .waiting }
                     self.hasCameras = true
                 case .placed(let found): self.placed(found)
-                case .training(let count): self.splatCount = count
-                case .finished(let count, let match): (self.splatCount, self.photoMatch, self.phase, self.duration) = (count, match, .finished, Date().timeIntervalSince(self.began))
+                case .training(let count, let loss, let share):
+                    self.splatCount = count
+                    self.losses.append((share, loss))
+                case .finished(let count, let match, let loss): (self.splatCount, self.photoMatch, self.finalLoss, self.phase, self.duration) = (count, match, loss, .finished, Date().timeIntervalSince(self.began))
                 case .failed(let message): self.phase = .failed(message)
                 case .stopped: break
                 }

@@ -25,7 +25,8 @@ static int neighbor(uint2 size, uint2 p, uint k, thread float& weight) {
 
 kernel void lossWindows(constant LossUniforms& u [[buffer(0)]], device const float4* image [[buffer(1)]],
                         device const uint* targets [[buffer(2)]], device WindowGradient* windows [[buffer(3)]],
-                        uint i [[thread_position_in_grid]]) {
+                        device atomic_float* totals [[buffer(4)]], uint i [[thread_position_in_grid]],
+                        uint group [[threadgroup_position_in_grid]]) {
     uint2 p = uint2(i % u.size.x, i / u.size.x);
     float3 mx = 0, my = 0, xx = 0, yy = 0, xy = 0;
     for (uint k = 0; k < 9; ++k) {
@@ -42,6 +43,12 @@ kernel void lossWindows(constant LossUniforms& u [[buffer(0)]], device const flo
     float3 a1 = 2 * mx * my + kC1, a2 = 2 * (xy - mx * my) + kC2;
     float3 b1 = mx * mx + my * my + kC1, b2 = (xx - mx * mx) + (yy - my * my) + kC2;
     float3 inverse = 1 / (b1 * b2), ssim = a1 * a2 * inverse;
+    if (shows(targets[i])) {
+        float3 d = image[i].xyz - targetColor(targets[i]);
+        float sum = simd_sum(dot(u.l1 * abs(d) + u.l2 * d * d + u.dssim * (1 - ssim), 1.0f));
+        // Adding to one place only would make all wait for each other.
+        if (simd_is_first()) atomic_fetch_add_explicit(&totals[group % 4096], sum / (3.0f * u.size.x * u.size.y), memory_order_relaxed);
+    }
     float3 dXX = -ssim / b2, dXY = 2 * a1 * inverse;
     windows[i].xx = dXX;
     windows[i].xy = dXY;

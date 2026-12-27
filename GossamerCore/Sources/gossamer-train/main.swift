@@ -9,14 +9,14 @@ func fail(_ message: String) -> Never {
     exit(1)
 }
 
-let usage = "usage: gossamer-train <scene folder> [--images images] [--dssim 1] [--coverage 0.7] [--seed 0] [--ppisp 1] [--output splats.ply] [--renders folder] [--profile 1] [--sparse folder with .bin files]"
+let usage = "usage: gossamer-train <scene folder> [--images images] [--dssim 1] [--coverage 0.7] [--seed 0] [--ppisp 1] [--output splats.ply] [--renders folder] [--profile 1] [--sparse folder with .bin files] [--degree 3] [--splats count]"
 var arguments = Array(CommandLine.arguments.dropFirst())
 var values: [String: String] = [:]
 var folder: String?
 while let argument = arguments.first {
     arguments.removeFirst()
     if argument.hasPrefix("--") {
-        guard ["--images", "--dssim", "--coverage", "--seed", "--ppisp", "--output", "--renders", "--profile", "--sparse"].contains(argument), let value = arguments.first else { fail(usage) }
+        guard ["--images", "--dssim", "--coverage", "--seed", "--ppisp", "--output", "--renders", "--profile", "--sparse", "--degree", "--splats"].contains(argument), let value = arguments.first else { fail(usage) }
         arguments.removeFirst()
         values[argument] = value
     } else {
@@ -35,6 +35,8 @@ options.loss.l1 = 1 - options.loss.dssim
 options.coverage = number("--coverage", 0.7)
 options.seed = UInt64(number("--seed", 0))
 options.learnsCameras = number("--ppisp", 0) != 0
+options.degree = Int(number("--degree", 3))
+if values["--splats"] != nil { options.splats = max(Int(number("--splats", 0)), 1) }
 
 do {
     var clock = Date()

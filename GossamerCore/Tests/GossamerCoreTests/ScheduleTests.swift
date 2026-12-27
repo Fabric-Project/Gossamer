@@ -10,6 +10,11 @@ import Testing
         #expect([1, 149, 150, 349, 350, 549, 550, 999].map(schedule.degree) == [0, 0, 1, 1, 2, 2, 3, 3])
     }
 
+    @Test func harmonicsStopAtTheHighestDegree() {
+        #expect((0...3).map { Schedule(maxDegree: $0).degree(999) } == [0, 1, 2, 3])
+        #expect([1, 150, 350, 550].map(Schedule(maxDegree: 1).degree) == [0, 1, 1, 1])
+    }
+
     @Test func densityEventsFollowInstantGS() {
         let events = (1..<1000).compactMap { i in schedule.event(i).map { (i, $0) } }
         #expect(events.filter { $0.1 == .structure }.map(\.0) == [200, 400, 600])

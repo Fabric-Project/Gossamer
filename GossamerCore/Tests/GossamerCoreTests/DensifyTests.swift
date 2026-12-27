@@ -102,6 +102,29 @@ import simd
         #expect(splats(state).map(\.dc.x).sorted() == [0, 2, 4, 5, 6, 7])
     }
 
+    /// Of six splats, 3, 4 and 5 have the gradients to split.
+    @Test(arguments: [(0, Int.max, [3, 4, 5]), (0, 8, [4, 5]), (0, 6, []), (11, .max, [1, 2, 3, 4, 5]), (100, .max, [1, 2, 3, 4, 5]), (11, 10, [2, 3, 4, 5])])
+    func aTargetDecidesHowManySplit(atLeast: Int, atMost: Int, split: [Int]) throws {
+        let state = try state((0..<6).map { splat(Float($0) * 10) })
+        for i in 0..<6 {
+            (state.densityRecords[i].gradientSum, state.densityRecords[i].absoluteGradientSum) = (Float(i) * 4e-4, Float(i) * 4e-4)
+            state.densityRecords[i].views = 1
+        }
+        try Densifier.splitLongAxes(state, step: 80, atLeast: atLeast, atMost: atMost)
+        #expect(splats(state).map { Int($0.dc.x) }.sorted() == (0..<6).flatMap { split.contains($0) ? [$0, $0] : [$0] })
+    }
+
+    /// All want a clone, but those with the largest gradients get theirs first.
+    @Test func structureEventStaysWithinTheTarget() throws {
+        let state = try state((0..<6).map { splat(Float($0) * 10, scale: [0.0005, 0.0005, 0.0005]) })
+        for i in 0..<6 {
+            (state.densityRecords[i].gradientSum, state.densityRecords[i].absoluteGradientSum) = (Float(i + 1) * 1e-3, Float(i + 1) * 1e-3)
+            (state.densityRecords[i].views, state.detailRecords[i].views) = (1, 10)
+        }
+        try Densifier.restructure(state, step: 200, radius: 1, removing: 0, atMost: 8)
+        #expect(splats(state).map { Int($0.dc.x) }.sorted() == [0, 1, 2, 3, 4, 4, 5, 5])
+    }
+
     @Test func opacityDecayAndPrune() throws {
         let state = try state([splat(0, opacity: 0.5), splat(10, opacity: 0.04), splat(20, opacity: 0.052)])
         try Densifier.prune(state)

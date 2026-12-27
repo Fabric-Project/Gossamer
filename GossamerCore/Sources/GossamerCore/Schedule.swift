@@ -1,6 +1,7 @@
 import Foundation
 
-/// What InstantGS does at each of its 1000 iterations. Iterations count from 1, and the last one is `iterations - 1`.
+/// What InstantGS does at each of its 1000 iterations, or `stretch` times as many. Iterations count from 1, and the last
+/// one is `iterations - 1`.
 struct Schedule: Sendable {
     enum Event: Equatable, Sendable {
         /// Splits, clones and prunes splats by how well they fit the detail in the photos.
@@ -11,17 +12,20 @@ struct Schedule: Sendable {
         case prune
     }
 
-    let iterations = 1000
+    var stretch = 1
+    var iterations: Int { 1000 * stretch }
     /// Final opacities and scales are averages over the iterations after this one.
-    let averagingStart = 750
+    var averagingStart: Int { 750 * stretch }
     let averagingDecay: Float = 0.98
 
-    func batch(_ i: Int) -> Int { i < 800 ? 4 : 2 }
-    func downscale(_ i: Int) -> Int { i < 400 ? 4 : i < 600 ? 2 : 1 }
-    func degree(_ i: Int) -> Int { i < 150 ? 0 : i < 350 ? 1 : i < 550 ? 2 : 3 }
+    func batch(_ i: Int) -> Int { i < 800 * stretch ? 4 : 2 }
+    func downscale(_ i: Int) -> Int { i < 400 * stretch ? 4 : i < 600 * stretch ? 2 : 1 }
+    func degree(_ i: Int) -> Int { i < 150 * stretch ? 0 : i < 350 * stretch ? 1 : i < 550 * stretch ? 2 : 3 }
 
     func event(_ i: Int) -> Event? {
-        switch i {
+        guard i % stretch == 0 else { return nil }
+        let i = i / stretch
+        return switch i {
         case 200, 400, 600: .structure
         case 80...680 where i % 40 == 0: .longAxisSplit
         case 250, 450, 650: .opacityDecay
@@ -30,8 +34,8 @@ struct Schedule: Sendable {
         }
     }
 
-    func collectsDensityStatistics(_ i: Int) -> Bool { i <= 680 }
-    func collectsDetailStatistics(_ i: Int) -> Bool { i <= 600 && i % 20 == 0 }
+    func collectsDensityStatistics(_ i: Int) -> Bool { i <= 680 * stretch }
+    func collectsDetailStatistics(_ i: Int) -> Bool { i <= 600 * stretch && i % 20 == 0 }
 
     func rates(_ i: Int, radius: Float) -> LearningRates {
         let t = Float(i) / Float(iterations)
@@ -41,7 +45,7 @@ struct Schedule: Sendable {
     }
 
     func penalties(_ i: Int) -> Penalties {
-        let afterStructure = i > 200 && i <= 700 ? (i - 1) % 200 + 1 : 0
-        return Penalties(scale: i <= 700 ? 1e-7 : 0, entropy: afterStructure <= 100 && afterStructure % 2 == 1 ? 0.03 : 0)
+        let step = (i - 1) / stretch + 1, afterStructure = step > 200 && step <= 700 ? (step - 1) % 200 + 1 : 0
+        return Penalties(scale: step <= 700 ? 1e-7 : 0, entropy: afterStructure > 0 && afterStructure <= 100 && i % 2 == 1 ? 0.03 : 0)
     }
 }

@@ -18,6 +18,15 @@ import Testing
         #expect(events.filter { $0.1 == .prune }.map(\.0) == [500, 750])
     }
 
+    /// Twice as long, everything comes twice as late, and each event still comes once.
+    @Test func stretchKeepsProportions() {
+        let long = Schedule(stretch: 2)
+        #expect(long.iterations == 2000 && long.averagingStart == 1500)
+        #expect((1..<1000).allSatisfy { long.event(2 * $0) == schedule.event($0) && long.event(2 * $0 - 1) == nil })
+        #expect((1..<1000).allSatisfy { long.downscale(2 * $0) == schedule.downscale($0) && long.degree(2 * $0) == schedule.degree($0) && long.batch(2 * $0) == schedule.batch($0) })
+        #expect(long.rates(1000, radius: 1).position == schedule.rates(500, radius: 1).position)
+    }
+
     @Test func ratesAndPenalties() {
         let first = schedule.rates(0, radius: 2), last = schedule.rates(1000, radius: 2)
         #expect(abs(first.position - 3.2e-4) < 1e-9 && abs(last.position - 1e-5) < 1e-9)

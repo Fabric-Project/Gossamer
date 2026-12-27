@@ -1,4 +1,6 @@
 import AVFoundation
+import CoreGraphics
+import Synchronization
 import simd
 
 /// Distances that LiDAR measured, upright.
@@ -15,6 +17,24 @@ public struct DepthPicture: Sendable {
         for y in 0..<width { for x in 0..<height { result.meters[y * height + x] = meters[(height - 1 - x) * width + y] } }
         return result.turned(count - 1)
     }
+
+    /// Near is red, and as far as LiDAR can be trusted is blue. Black where it is unknown or farther. Each color step is the same share of the distance.
+    public func image() -> CGImage? {
+        let nearest: Float = 0.25, range = log(Lidar.farthest / nearest)
+        var bytes = [UInt8](repeating: 255, count: width * height * 4)
+        for (i, z) in meters.enumerated() {
+            let x = 1 - max(log(z / nearest), 0) / range
+            // Google's Turbo colors, as the polynomials that Ruofei Du fitted to them
+            let a = SIMD4<Float>(1, x, x * x, x * x * x), b = SIMD2<Float>(a.w * x, a.w * x * x)
+            let color = z < Lidar.farthest ? SIMD3(simd_dot(a, [0.13572138, 4.61539260, -42.66032258, 132.13108234]) + simd_dot(b, [-152.94239396, 59.28637943]),
+                                                   simd_dot(a, [0.09140261, 2.19418839, 4.84296658, -14.18503333]) + simd_dot(b, [4.27729857, 2.82956604]),
+                                                   simd_dot(a, [0.10667330, 12.64194608, -60.58204836, 110.36276771]) + simd_dot(b, [-89.90310912, 27.34824973])) : .zero
+            for k in 0..<3 { bytes[i * 4 + k] = UInt8(min(max(color[k], 0), 1) * 255) }
+        }
+        guard let data = CGDataProvider(data: Data(bytes) as CFData), let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4, space: space,
+                       bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue), provider: data, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+    }
 }
 
 /// A movie made by Gossamer Capture, see docs/CAPTURE.md. Reading blocks.
@@ -25,12 +45,14 @@ public struct CaptureFile: Sendable {
     public let videos: [CMPersistentTrackID]
     /// Whether it has LiDAR's depth, which matches the first video
     public let depth: CMPersistentTrackID?
+    /// Whether it tells how the phone moved
+    public let hasMotion: Bool
     /// How often stored pixels have to be turned a quarter clockwise to be upright
     let quarterTurns: Int
 
     /// Nil for any other movie.
     public init?(_ url: URL) {
-        nonisolated(unsafe) var found: (info: CaptureInfo, videos: [CMPersistentTrackID], depth: CMPersistentTrackID?, transform: CGAffineTransform)?
+        nonisolated(unsafe) var found: (info: CaptureInfo, videos: [CMPersistentTrackID], depth: CMPersistentTrackID?, transform: CGAffineTransform, hasMotion: Bool)?
         try? Movie.wait {
             let asset = AVURLAsset(url: url)
             guard let item = AVMetadataItem.metadataItems(from: try await asset.loadMetadata(for: .quickTimeMetadata), filteredByIdentifier: AVMetadataIdentifier(CaptureKeys.info)).first,
@@ -43,20 +65,40 @@ public struct CaptureFile: Sendable {
                 if videos.isEmpty { transform = try await track.load(.preferredTransform) }
                 videos.append(track.trackID)
             }
+            var hasMotion = false
+            for track in try await asset.loadTracks(withMediaType: .metadata) {
+                for format in try await track.load(.formatDescriptions) where format.identifiers.contains(CaptureKeys.motion) { hasMotion = true }
+            }
             // A camera that never delivered leaves no track. It can't be the first one: without that, nothing is saved.
             guard !videos.isEmpty, videos.count <= info.lenses.count else { return }
             info.lenses.removeLast(info.lenses.count - videos.count)
-            found = (info, videos, depth, transform)
+            found = (info, videos, depth, transform, hasMotion)
         }
         guard let found else { return nil }
-        (self.url, info, videos, depth) = (url, found.info, found.videos, found.depth)
+        (self.url, info, videos, depth, hasMotion) = (url, found.info, found.videos, found.depth, found.hasMotion)
         let turn = found.transform
         quarterTurns = turn.b > 0.5 ? 1 : turn.a < -0.5 ? 2 : turn.b < -0.5 ? 3 : 0
     }
 
+    private static let known = Mutex<[String: CaptureFile?]>([:])
+
+    /// The same, but reads a movie only once, unless it changes.
+    public static func known(_ url: URL) -> CaptureFile? {
+        guard let changed = try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date else { return nil }
+        let key = "\(url.standardizedFileURL.path) \(changed.timeIntervalSince1970)"
+        if let file = known.withLock({ $0[key] }) { return file }
+        let file = CaptureFile(url)
+        known.withLock { $0[key] = .some(file) }
+        return file
+    }
+
+    /// What it has besides one picture and sound, such as "2 cameras, LiDAR, motion"
+    public var contents: String { [videos.count > 1 ? "\(videos.count) cameras" : nil, depth == nil ? nil : "LiDAR", hasMotion ? "motion" : nil].compactMap { $0 }.joined(separator: ", ") }
+
     /// What was measured closest to each of `times`, but at most `tolerance` seconds from it.
     public func depths(at times: [CMTime], tolerance: Double = 0.02) throws -> [DepthPicture?] {
-        guard let depth else { return times.map { _ in nil } }
+        guard let depth, let first = times.min(), let end = times.max() else { return times.map { _ in nil } }
+        let margin = CMTime(seconds: tolerance + 0.1, preferredTimescale: 600)
         var result = [DepthPicture?](repeating: nil, count: times.count)
         let order = times.indices.sorted { times[$0] < times[$1] }
         // Of the frames so far, the last one, for the next may be closer.
@@ -72,7 +114,7 @@ public struct CaptureFile: Sendable {
                 next += 1
             }
         }
-        try read(depth, media: .video, as: kCVPixelFormatType_DepthFloat16) { sample in
+        try read(depth, media: .video, as: kCVPixelFormatType_DepthFloat16, within: CMTimeRange(start: max(first - margin, .zero), end: end + margin)) { sample in
             guard let pixels = CMSampleBufferGetImageBuffer(sample) else { return true }
             let time = CMSampleBufferGetPresentationTimeStamp(sample)
             settle(before: time, pixels)
@@ -127,7 +169,7 @@ public struct CaptureFile: Sendable {
 
     /// Hands over the samples of a track, until `body` returns false. Without a `format` they come as they are stored, and their times don't count what
     /// is empty before the first one.
-    private func read(_ id: CMPersistentTrackID, media: AVMediaType, as format: OSType? = nil, _ body: (CMSampleBuffer) -> Bool) throws {
+    private func read(_ id: CMPersistentTrackID, media: AVMediaType, as format: OSType? = nil, within range: CMTimeRange? = nil, _ body: (CMSampleBuffer) -> Bool) throws {
         let failure = GossamerError.scene("\(url.lastPathComponent) can't be read"), asset = AVURLAsset(url: url)
         nonisolated(unsafe) var track: AVAssetTrack?
         try Movie.wait { track = try await asset.loadTracks(withMediaType: media).first { $0.trackID == id } }
@@ -136,6 +178,7 @@ public struct CaptureFile: Sendable {
         output.alwaysCopiesSampleData = false
         guard reader.canAdd(output) else { throw failure }
         reader.add(output)
+        if let range { reader.timeRange = range }
         guard reader.startReading() else { throw failure }
         while let sample = output.copyNextSampleBuffer() {
             guard CMSampleBufferGetNumSamples(sample) > 0 else { continue }

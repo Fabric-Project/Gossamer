@@ -35,7 +35,19 @@ enum CameraPlacement {
         }
         guard best.count >= 12 else { return nil }
 
-        var (_, r, t) = best
+        var start = camera
+        let rows = best.r.transpose
+        (start.rotation, start.translation) = ((SIMD3(rows[0]), SIMD3(rows[1]), SIMD3(rows[2])), SIMD3(best.t))
+        // Chance alone lets a few pairs agree, so ask for a fair number and a fair share.
+        guard let found = settle(start, points, positions, within: Float(limit)), found.inliers.count >= 25, found.inliers.count * 5 > n else { return nil }
+        return found
+    }
+
+    /// Moves a camera that is about right to where most points agree, and tells which those are.
+    private static func settle(_ camera: Camera, _ points: [SIMD3<Float>], _ positions: [SIMD2<Float>], within widest: Float) -> (camera: Camera, inliers: [Int])? {
+        let n = points.count, limit = Double(widest), focal = SIMD2<Double>(camera.focal)
+        let world = points.map { SIMD3<Double>($0) }, seen = positions.map { SIMD2<Double>($0 - camera.center) }
+        var r = camera.matrix, t = SIMD3<Double>(camera.translation)
         for scale in [limit / 2, limit / 4, 1, 1] {
             for _ in 0..<5 {
                 var ata = [Double](repeating: 0, count: 36), atb = [Double](repeating: 0, count: 6), j = atb
@@ -62,14 +74,51 @@ enum CameraPlacement {
                 (r, t) = (step * r, step * t + SIMD3(atb[3], atb[4], atb[5]))
             }
         }
-        // Chance alone lets a few pairs agree, so ask for a fair number and a fair share.
-        let inliers = (0..<n).filter { error(r, t, $0) < limit / 2 }
-        guard inliers.count >= 25, inliers.count * 5 > n else { return nil }
+        let inliers = (0..<n).filter { i in
+            let p = r * world[i] + t
+            return p.z > 1e-9 && simd_distance(focal * SIMD2(p.x, p.y) / p.z, seen[i]) < 4
+        }
         var result = camera
         let rows = r.transpose
-        result.rotation = (SIMD3(rows[0]), SIMD3(rows[1]), SIMD3(rows[2]))
-        result.translation = SIMD3(t)
+        (result.rotation, result.translation) = ((SIMD3(rows[0]), SIMD3(rows[1]), SIMD3(rows[2])), SIMD3(t))
         return (result, inliers)
+    }
+
+    /// The same for a photo of which is known how it is turned, to a few degrees. Two points are enough to tell where it was taken, so fewer matches do.
+    static func place(_ camera: Camera, turned turn: simd_float3x3, points: [SIMD3<Float>], positions: [SIMD2<Float>], limit: Float = 24) -> (camera: Camera, inliers: [Int])? {
+        let n = points.count
+        guard n >= 12 else { return nil }
+        var camera = camera
+        let rows = turn.transpose
+        camera.rotation = (rows[0], rows[1], rows[2])
+        let turned = points.map { turn * $0 }, rays = positions.map { simd_normalize(SIMD3(($0 - camera.center) / camera.focal, 1)) }
+        /// The shift that puts the points on their rays, or nil if they don't tell
+        func shift(_ used: [Int]) -> SIMD3<Float>? {
+            var m = simd_double3x3(0), v = SIMD3<Double>.zero
+            for i in used {
+                let d = SIMD3<Double>(rays[i]), across = matrix_identity_double3x3 - simd_double3x3(columns: (d * d.x, d * d.y, d * d.z))
+                m += across
+                v -= across * SIMD3<Double>(turned[i])
+            }
+            return abs(m.determinant) > 1e-7 * Double(used.count * used.count * used.count) ? SIMD3<Float>(m.inverse * v) : nil
+        }
+        func inliers(_ t: SIMD3<Float>) -> [Int] {
+            (0..<n).filter { i in
+                let p = turned[i] + t
+                return p.z > 1e-6 && simd_distance(SIMD2(p.x, p.y) / p.z * camera.focal + camera.center, positions[i]) < limit
+            }
+        }
+        var random = SeededRandom(state: 0), best: [Int] = []
+        for _ in 0..<300 {
+            let a = Int.random(in: 0..<n, using: &random), b = Int.random(in: 0..<n, using: &random)
+            guard a != b, let t = shift([a, b]) else { continue }
+            let found = inliers(t)
+            if found.count > best.count { best = found }
+        }
+        guard best.count >= 12, let t = shift(best) else { return nil }
+        camera.translation = t
+        guard let exact = settle(camera, points, positions, within: limit), TurnGuide.degrees(turn, simd_float3x3(exact.camera.matrix)) < 5 else { return nil }
+        return exact.inliers.count >= 12 && exact.inliers.count * 5 > n ? exact : nil
     }
 
     /// The up to 4 cameras that see three points along three rays (Grunert, 1841, as given by Haralick et al., 1994).

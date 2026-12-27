@@ -28,6 +28,8 @@ public final class CameraRefiner {
         var turn = matrix_identity_float3x3
         /// If the rig is a fisheye photo, a guess of its lens, for the photo at the scale of `guess`. The same for all of a rig and lens.
         var fisheye: Fisheye?
+        /// What the phone's sensors say, if one filmed it
+        var sensed: Sensed?
     }
 
     public struct Result: Sendable {
@@ -83,7 +85,7 @@ public final class CameraRefiner {
     /// times. `watch` sees the cameras and points as they improve.
     func refine(_ shots: [Shot], pairs: [(Int, Int)], bends: Bool, count: MatchCount = .fast, retries: Int = 1, progress report: @escaping (Double) throws -> Void = { _ in }, watch: (([Camera?], [ColmapScene.Point]) -> Void)? = nil,
                 load: (([(photo: Int, image: PixelImage)]) throws -> Void) throws -> Void) throws -> Result {
-        let urls = shots.map(\.url), start = shots.map(\.start), lensOf = shots.map(\.lens), lensCount = lensOf.max()! + 1
+        let urls = shots.map(\.url), sensed = shots.map(\.sensed), start = TurnGuide(sensed, shots.map(\.start)).corrected(shots.map(\.start)), lensOf = shots.map(\.lens), lensCount = lensOf.max()! + 1
         (timings, log) = ([], [])
         var clock = Date(), reached = 0.0
         func progress(_ share: Double) throws { // Placing photos again must not turn it back
@@ -347,7 +349,7 @@ public final class CameraRefiner {
             let solved = try Self.triangulate(tracks, now, limit: 4)
             var known = features.map { [SIMD3<Float>?](repeating: nil, count: $0.count) }
             for case let (track, position)? in solved { for o in track.observations { known[o.photo][o.feature] = position } }
-            let points = known
+            let points = known, guide = TurnGuide(sensed, now)
             return try concurrentMap(wanted.count) { k in
                 struct View { var photo: Int; var world: [SIMD3<Float>] = [], positions: [SIMD2<Float>] = [], details: [Int] = [] }
                 let group = members[wanted[k]], first = group[0]
@@ -379,6 +381,9 @@ public final class CameraRefiner {
                             if let result = CameraPlacement.place(other, points: v.world, positions: v.positions), result.inliers.count > own?.inliers.count ?? 0 { own = result }
                         }
                     }
+                    // Things can look alike elsewhere too, but the phone knows which way it was turned.
+                    if let result = own, let off = guide.error(of: v.photo, result.camera), off > 15 { own = nil }
+                    if own == nil, isSure[lensOf[v.photo]], let turn = guide.turn(of: v.photo) { own = CameraPlacement.place(lenses[v.photo], turned: turn, points: v.world, positions: v.positions) }
                     guard let own else { continue }
                     let camera = follow(first, v.photo, own.camera), inliers = views.count == 1 ? [own.inliers] : agreeing(camera, 4)
                     if inliers.map(\.count).reduce(0, +) > found?.inliers.map(\.count).reduce(0, +) ?? 0 { found = (camera, inliers) }
@@ -469,6 +474,8 @@ public final class CameraRefiner {
         }
 
         let final = cameras
+        let guide = TurnGuide(shots.map(\.sensed), final), off = final.indices.compactMap { i in final[i].flatMap { guide.error(of: i, $0) } }.sorted()
+        if !off.isEmpty { log.append(String(format: "turned otherwise than the phone says: %.2f median, %.2f at 90%%, %.1f max degrees, of %d photos", off[off.count / 2], off[off.count * 9 / 10], off.last!, off.count)) }
         let found = try Self.triangulate(tracks, final, limit: 2).compactMap { $0 }
         let placed = urls.indices.filter { final[$0] != nil }
         let shared = ColorMatch.gains(members.count, found.map { Track(observations: $0.0.observations.map { var o = $0; o.photo = groupOf[o.photo]; return o }) })

@@ -36,13 +36,15 @@ public struct PhotoInfo: Sendable, Identifiable {
     /// How much light the settings let in, in stops: twice the time or sensitivity is 1 more. Nil if the file doesn't tell.
     let exposure: Double?
     let orientation: CGImagePropertyOrientation
+    /// The movie it is from, if Gossamer Capture made that
+    public let capture: CaptureFile?
 
     public init(_ url: URL) throws {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let w = info[kCGImagePropertyPixelWidth] as? Int, let h = info[kCGImagePropertyPixelHeight] as? Int, w > 0, h > 0
         else { throw GossamerError.scene("\(url.lastPathComponent) can't be read") }
-        (self.url, time, track, cut) = (url, nil, nil, nil)
+        (self.url, time, track, cut, capture) = (url, nil, nil, nil, nil)
         orientation = (info[kCGImagePropertyOrientation] as? UInt32).flatMap(CGImagePropertyOrientation.init) ?? .up
         (width, height) = orientation.swapsAxes ? (h, w) : (w, h)
         let exif = info[kCGImagePropertyExifDictionary] as? [CFString: Any], tiff = info[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
@@ -55,13 +57,14 @@ public struct PhotoInfo: Sendable, Identifiable {
 
     init(movie: URL, track: CMPersistentTrackID? = nil, time: CMTime, width: Int, height: Int, camera: String = "", focal35: Double = 0) {
         (url, self.track, self.time, cut, self.width, self.height, orientation) = (movie, track, time, nil, width, height, .up)
+        capture = CaptureFile.known(movie)
         lens = Lens(width: width, height: height, model: camera, movie: movie.path, track: track, focalLength: 0, focalLength35: focal35)
         exposure = nil
     }
 
     /// The part `cut` of a photo, or all of it.
     init(_ cut: Cut?, of info: PhotoInfo) {
-        (url, time, track, self.cut, orientation, exposure) = (info.url, info.time, info.track, cut, info.orientation, info.exposure)
+        (url, time, track, self.cut, orientation, exposure, capture) = (info.url, info.time, info.track, cut, info.orientation, info.exposure, info.capture)
         (width, height) = (cut?.width ?? info.lens.width, cut?.height ?? info.lens.height)
         var lens = info.lens
         lens.isCut = cut != nil
@@ -87,6 +90,12 @@ public struct PhotoInfo: Sendable, Identifiable {
             return known.count - 1
         }
     }
+
+    /// Whether LiDAR measured what it shows
+    public var hasDepth: Bool { cut == nil && time != nil && capture?.depth != nil && (track == nil || track == capture?.videos[0]) }
+
+    /// What LiDAR measured, in colors: see `DepthPicture.image`. Blocks while it reads.
+    public func depthImage() -> CGImage? { hasDepth ? (try? capture!.depths(at: [time!]))?[0]?.image() : nil }
 
     /// A small upright copy to show. Blocks while it reads.
     public func thumbnail(longestSide: Int) -> CGImage? {

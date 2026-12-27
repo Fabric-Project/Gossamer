@@ -37,6 +37,8 @@ import UIKit
     private(set) var takes: [Saved] = []
     /// Made on this phone. They stay when their movie is deleted.
     private(set) var splats: [Saved] = []
+    /// What splats are made with. Stays the same from one to the next.
+    var splatOptions = SplatOptions()
     /// A movie that was just recorded in 3D mode, to make a splat of
     var fresh: Saved?
 
@@ -213,8 +215,16 @@ import UIKit
         (takes, splats) = (saved.filter { !$0.isSplat }, saved.filter(\.isSplat))
     }
 
+    /// Where the picture of a splat is kept, out of sight of the Files app
+    static func picture(of splat: URL) -> URL {
+        let folder = URL.applicationSupportDirectory.appending(path: "Pictures")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder.appending(path: splat.deletingPathExtension().lastPathComponent + ".png")
+    }
+
     func delete(_ take: Saved) {
         try? FileManager.default.removeItem(at: take.url)
+        if take.isSplat { try? FileManager.default.removeItem(at: Self.picture(of: take.url)) }
         refresh()
     }
 

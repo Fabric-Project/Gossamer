@@ -99,6 +99,30 @@ memory would not have helped, since the pixels being blended already stay in reg
 | [CoherentGS](https://arxiv.org/abs/2512.10369) | Repairs few and blurry photos with generative networks. | Shaky movies. | Invents detail, and needs two large networks. | Abstract read |
 | [S2D](https://arxiv.org/abs/2603.10893) | One-step diffusion that cleans up renders from few photos. | Sets of 20 to 30 photos. | Invents detail. | Abstract read |
 
+## Our own ideas
+
+Not from papers. All of them build on what [Gossamer Capture](CAPTURE.md) records. None is started.
+
+| | What it would do | Why it could work | What to find out first |
+|---|---|---|---|
+| Sharpen frames with the phone's motion | Tell from the accelerometer and gyroscope, together with a dense optical flow pass, how each pixel of each camera moved while the shutter was open. Then undo that blur frame by frame (deconvolution) before training. | The movie has every frame's exposure time and motion at 100 Hz or so. Turning alone moves all pixels in a known way; how far moving smears one depends on its depth, which LiDAR and flow tell. Blurry frames are dropped or left out today. | How much of the blur in real takes is camera motion, and whether undoing it beats picking sharper frames. Deconvolution can ring and add noise, which training may learn. The other way is to blur the splat's picture alike while training. |
+| Place cameras while filming | In 3D mode, track the phone as AR apps do (camera, motion and LiDAR), and record the camera's pose with every frame. Gossamer then starts from those cameras, on the phone and on a Mac. Show some of the depth meanwhile, so that one sees what is still missing. | It makes the first guess of the cameras unnecessary, and with it the network, which is most of what the phone must load. Every frame has a pose, not only some, and poses know meters. | How much time it saves, see [below](#where-the-time-goes). ARKit brings its own capture session, so it would replace ours, and the telephoto camera would be lost. The other way is our own tracking from motion and LiDAR next to both cameras. |
+
+### Where the time goes
+
+A 36 s take on an M1 Max, one run each. Most of the time goes to finding cameras, not to training.
+
+| Seconds | All 436 frames | 80 frames, the phone's settings | With a pose for every frame |
+|---|---|---|---|
+| Read the movie, pick frames | 8 | 9 | Not needed, if sharpness is recorded too |
+| Read frames, network | 11 | 2 | Not needed |
+| Find details | 12 | 2 | Stays |
+| Match them | 14 | 2 | Fewer pairs, as poses tell which frames see the same |
+| First solve, place the rest | 18 | 1 | Not needed |
+| Last solve | 40 | 1 | Stays, but starts closer |
+| Train, with preparing | 52 | 20 | Stays |
+| **Total** | **155** | **36** | About 37 s and 12 s less, before faster matching and solving |
+
 ## Files
 
 | | What it does | What it could do for Gossamer | Catch | Status |

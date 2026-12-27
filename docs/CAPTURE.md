@@ -46,6 +46,30 @@ What doesn't change is in the movie's metadata as JSON: phone, take, cameras, an
 `AVAssetWriter` fails with -17771 if one sample of a track lasts many seconds, or comes seconds after the others have moved on. So no
 track may stay silent: `CaptureWriter` ends samples of quiet tracks itself.
 
+## Motion in finding cameras
+
+`Sensed` reads how the phone was turned at each frame, and `TurnGuide` compares that with the cameras. Its gyroscope drifts, so it is only asked
+about frames close in time.
+
+1. The network's guesses are off by 2 to 7 degrees, or altogether wrong. The phone turns them right.
+2. A place that would turn a frame more than 15 degrees otherwise than the phone did is a mix-up of things that look alike, and is not used.
+3. Where matches are too few to find a camera from nothing, the known turn leaves only its position to find.
+4. Gravity says what is down, also for phones that stand still in 4D.
+
+`--motion off` turns this off in the command-line tool. On three takes from an iPhone 14 Pro, with the phone's settings, 80 frames and one run
+each, every 8th held out:
+
+| Take | Frames placed, without and with | Held-out, without and with |
+|---|---|---|
+| 08:31, easy | 77 and 80 of 80 | 26.72 and 26.22 dB |
+| 08:33, 17 s, much blur | 58 and 62 of 82 | 23.22 and 24.76 dB |
+| 08:44, 36 s | 67 and 68 of 82 | 23.94 and 23.77 dB |
+
+More frames placed also means more, and harder, frames held out, so the dB only compare roughly. What is still left out is nearly all from the
+telephoto camera, and blurred. From all frames of the 17 s take, 255 instead of 236 of 399 were placed.
+
+LiDAR was tried for placing frames too, as the depth of details that only one placed frame shows. It placed no more, so it is not used for that.
+
 ## LiDAR in training
 
 1. `Lidar` reads the depth of each wide frame, corrects it for the lens, and drops edges and what is over 5 m away.
@@ -66,9 +90,10 @@ That depth is better than a phone's, and knows of photos that training didn't se
 what real LiDAR gains. Step 4 has only been tested in parts, for lack of a recording.
 
 On takes from an iPhone 14 Pro, one run each: 21.25 to 22.70 dB on a 17 s take, where only 50 of 82 frames could be placed, and 23.34 to
-23.44 dB on a 36 s one. In the first, 18 of 31 depth maps contradicted the others and were left out, in the second 1 of 29.
+23.44 dB on a 36 s one. On other frames of the first, with every 8th held out, it gained 23.64 to 24.76 dB,
+and on an easy take it lost 26.40 to 26.22 dB: LiDAR helps where pictures alone don't tell enough. In the first, 18 of 31 depth maps contradicted the others and were left out, in the second 1 of 29.
 
-A splat made on the phone uses 80 frames, 960 pixels and 300,000 splats. An iPhone 14 Pro needs 2.3 GB of memory at most, of the 4.3 GB that
+A splat made on the phone uses 80 frames, 960 pixels and at most 500,000 splats. An iPhone 14 Pro needed 2.3 GB of memory at most for 300,000, of the 4.3 GB that
 it may use. The camera network must stay on the GPU there: MPSGraph's default brings in the Neural Engine, and all that came out was NaN.
 
 To test on a phone from a Mac, launch a debug build with `xcrun devicectl device process launch --console` and `--environment-variables`:

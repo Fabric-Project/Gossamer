@@ -50,6 +50,8 @@ final class SplatEngine: @unchecked Sendable {
     private let isStopped = Atomic(false)
     private let viewport: Viewport
     private var trainer: Trainer? // Only used on `queue`
+    /// Where to look from for a picture of the splat
+    private var front: Orbit?
     /// Of a moving splat
     private var clip: (frames: Int, rate: Double)?
 
@@ -119,6 +121,7 @@ final class SplatEngine: @unchecked Sendable {
             try checkStopped()
             viewport.show(PreviewScene(found))
             report(.placed(found))
+            front = Orbit(found)
             trainer = try job.makeTrainer(found).trainer
             try checkStopped()
             viewport.showSplat(from: Orbit(found)) { [weak self] in self?.redraw() }
@@ -179,11 +182,13 @@ final class SplatEngine: @unchecked Sendable {
         }
     }
 
-    func export(to url: URL, done: @escaping @Sendable (String?) -> Void) {
+    /// Also draws a small `picture` of a splat that stands still, if asked to.
+    func export(to url: URL, picture: URL? = nil, done: @escaping @Sendable (String?) -> Void) {
         queue.async { [self] in
             do {
                 guard let trainer else { throw GossamerError.scene("There is no splat to export") }
                 if let clip { try trainer.writeTrigsbin(to: url, frames: clip.frames, frameRate: clip.rate) } else { try trainer.write(to: url) }
+                if let picture, let front { try? trainer.render(front.camera(width: 320, height: 320)).writePNG(to: picture) }
                 done(nil)
             } catch { done(error.localizedDescription) }
         }

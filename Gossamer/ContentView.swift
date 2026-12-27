@@ -1,4 +1,3 @@
-import Charts
 import GossamerCore
 import simd
 import SwiftUI
@@ -136,9 +135,12 @@ private struct PhotoCard: View {
     let session: Session
     let index: Int
 
-    var body: some View {
-        let photo = session.photos[index], status = session.status(index), shot = session.found?.shots.first { $0.photo == index }
-        VStack(alignment: .leading, spacing: 8) {
+    /// SwiftUI may still draw the card of a photo that is gone, before it removes the card.
+    var body: some View { if session.photos.indices.contains(index) { card(session.photos[index]) } }
+
+    private func card(_ photo: PhotoInfo) -> some View {
+        let status = session.status(index), shot = session.found?.shots.first { $0.photo == index }
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Button("Previous Photo", systemImage: "chevron.left") { session.step(-1) }.help("Previous photo (⌘←)")
                 Button("Next Photo", systemImage: "chevron.right") { session.step(1) }.help("Next photo (⌘→)")
@@ -147,7 +149,12 @@ private struct PhotoCard: View {
                 Button("Close", systemImage: "xmark") { session.select(nil) }.keyboardShortcut(session.isWorking ? nil : .cancelAction).help("Close")
             }
             .labelStyle(.iconOnly).buttonStyle(.borderless)
-            Thumbnail(photo: photo, status: .waiting, isSelected: false, longestSide: 640).frame(maxWidth: .infinity, maxHeight: 280).id(photo.id)
+            HStack(spacing: 6) {
+                Thumbnail(photo: photo, status: .waiting, isSelected: false, longestSide: 640)
+                if photo.hasDepth { Thumbnail(photo: photo, status: .waiting, isSelected: false, isDepth: true) }
+            }
+            .frame(maxWidth: .infinity, maxHeight: 280).id(photo.id)
+            if let file = photo.capture { CaptureLabel(file: file).font(.caption).foregroundStyle(.secondary) }
             if let symbol = status.symbol {
                 Label(status.title, systemImage: symbol).font(.callout.weight(.semibold)).foregroundStyle(status.color)
             }
@@ -223,44 +230,6 @@ struct ReadingBar: View {
     }
 }
 
-extension PhotoStatus {
-    var symbol: String? {
-        switch self {
-        case .waiting: nil
-        case .used: "checkmark.circle.fill"
-        case .doubtful: "exclamationmark.triangle.fill"
-        case .leftOut: "xmark.circle.fill"
-        }
-    }
-
-    var color: Color { switch self { case .waiting: .secondary; case .used: .green; case .doubtful: .orange; case .leftOut: .red } }
-
-    var title: String {
-        switch self {
-        case .waiting: ""
-        case .used: "Used"
-        case .doubtful(.fewPoints): "Used, but loosely placed"
-        case .doubtful(.exposure): "Used, but exposed differently"
-        case .leftOut(.onlyMatchesLeftOut): "Left out: cut off from the rest"
-        case .leftOut(.noMatches): "Left out: no overlap"
-        case .leftOut(.unclear): "Left out: place unclear"
-        case .leftOut(.noDetail): "Left out: too little detail"
-        }
-    }
-
-    var advice: String? {
-        switch self {
-        case .waiting, .used: nil
-        case .doubtful(.fewPoints): "It shares little with the other photos, so its camera may be slightly off. More photos nearby would help."
-        case .doubtful(.exposure): "It is more than twice as bright or dark as the others. Gossamer evened that out, but some detail is lost. Lock the exposure when you can."
-        case .leftOut(.onlyMatchesLeftOut): "It overlaps with a few photos, but those are cut off from the others too. Photos taken in between would connect them."
-        case .leftOut(.noMatches): "No other photo shows enough of the same things. Take more photos nearby, with small steps in between."
-        case .leftOut(.unclear): "It shares some details with the others, but not enough to agree on one place. That happens when things look alike, or with too few photos nearby."
-        case .leftOut(.noDetail): "Blurry, dark, or of something plain, like a bare wall. Hold the camera steady, or include something with texture."
-        }
-    }
-}
-
 /// To put in more pictures or take them out, in the bar above them.
 struct AddRemoveButtons: View {
     let session: Session
@@ -283,7 +252,7 @@ private struct PhotoArea: View {
     private static let smallest = 96.0, spacing = 6.0, margin = 10.0
 
     var body: some View {
-        let aspect = Self.usualAspect(session.photos), problems = session.problems, shown = session.showsProblems ? problems : Array(session.photos.indices)
+        let aspect = Self.usualAspect(session.photos), problems = session.problems, shown = session.showsProblems ? problems : Array(session.photos.indices), tiles = PhotoTile.all(shown, of: session.photos)
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 if case .choosing = session.phase {
@@ -295,6 +264,7 @@ private struct PhotoArea: View {
                     }
                     .pickerStyle(.segmented).labelsHidden().fixedSize().disabled(problems.isEmpty && !session.showsProblems)
                 }
+                if let first = session.captures.first { CaptureLabel(file: first).foregroundStyle(.secondary).lineLimit(1) }
                 Spacer()
                 if session.isReading { ReadingBar(session: session) } else if session.found != nil {
                     tally(.used, session.statuses.count { $0 == .used }, "used")
@@ -311,10 +281,15 @@ private struct PhotoArea: View {
             ScrollViewReader { reader in
                 ScrollView {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: Self.smallest, maximum: 140), spacing: Self.spacing)], spacing: Self.spacing) {
-                        ForEach(shown, id: \.self) { i in
-                            let photo = session.photos[i]
-                            Button { session.select(i) } label: { Color.clear.aspectRatio(aspect, contentMode: .fit).overlay { Thumbnail(photo: photo, status: session.status(i), isSelected: session.selection == i).id(photo.id) }.contentShape(Rectangle()) }
-                                .buttonStyle(.plain).id(i)
+                        ForEach(tiles, id: \.self) { tile in
+                            if session.photos.indices.contains(tile.photo) { // SwiftUI may still draw photos that are gone.
+                                let photo = session.photos[tile.photo]
+                                Button { session.select(tile.photo) } label: {
+                                    Color.clear.aspectRatio(aspect, contentMode: .fit)
+                                        .overlay { Thumbnail(photo: photo, status: session.status(tile.photo), isSelected: session.selection == tile.photo, isDepth: tile.isDepth).id(photo.id) }.contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain).id(tile)
+                            }
                         }
                     }
                     .padding(Self.margin)
@@ -322,14 +297,17 @@ private struct PhotoArea: View {
                 }
                 .focusable().focusEffectDisabled().focused($isFocused)
                 .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow], phases: [.down, .repeat]) { press in
-                    session.move(press.key == .leftArrow ? -1 : press.key == .rightArrow ? 1 : press.key == .upArrow ? -columns : columns)
+                    if [.leftArrow, .rightArrow].contains(press.key) { session.move(press.key == .leftArrow ? -1 : 1); return .handled }
+                    // To the photo in the row above or below
+                    let at = tiles.firstIndex { $0.photo == session.selection } ?? 0, next = at + (press.key == .upArrow ? -columns : columns)
+                    if tiles.indices.contains(next) { session.select(tiles[next].photo) }
                     return .handled
                 }
                 .onAppear { isFocused = true }
                 .onChange(of: session.selection) { _, i in
                     guard let i else { return }
                     isFocused = true
-                    withAnimation { reader.scrollTo(i) }
+                    withAnimation { reader.scrollTo(PhotoTile(photo: i)) }
                 }
             }
         }
@@ -353,97 +331,7 @@ private struct PhotoArea: View {
     }
 }
 
-private struct Thumbnail: View {
-    let photo: PhotoInfo
-    let status: PhotoStatus
-    let isSelected: Bool
-    var longestSide = 320
-    @State private var image: CGImage?
-
-    /// Reading blocks, so it stays away from Swift's own threads.
-    private static let queue = {
-        let queue = OperationQueue()
-        (queue.maxConcurrentOperationCount, queue.qualityOfService) = (4, .utility)
-        return queue
-    }()
-
-    private var isLeftOut: Bool { if case .leftOut = status { true } else { false } }
-
-    var body: some View {
-        Color.secondary.opacity(0.12)
-            .aspectRatio(Double(photo.width) / Double(photo.height), contentMode: .fit)
-            .overlay { if let image { Image(decorative: image, scale: 1).resizable() } }
-            .opacity(isLeftOut ? 0.45 : 1)
-            .clipShape(RoundedRectangle(cornerRadius: 6))
-            .overlay {
-                if isSelected { RoundedRectangle(cornerRadius: 6).strokeBorder(.blue, lineWidth: 3) }
-                else if status.symbol != nil { RoundedRectangle(cornerRadius: 6).strokeBorder(status.color, lineWidth: status.needsAttention ? 2 : 1) }
-            }
-            .overlay(alignment: .bottomTrailing) {
-                if let symbol = status.symbol { Image(systemName: symbol).symbolRenderingMode(.palette).foregroundStyle(.white, status.color).font(.system(size: 13)).padding(5).shadow(radius: 1) }
-            }
-            .contentShape(Rectangle())
-            .accessibilityLabel(photo.name)
-            .accessibilityValue(status.title)
-            .help(status.title.isEmpty ? photo.name : "\(photo.name)\n\(status.title)")
-            .task(id: photo.id) { // Keeps the old picture until the new one is there
-                let new = await withCheckedContinuation { done in
-                    Self.queue.addOperation { [photo, longestSide] in done.resume(returning: photo.thumbnail(longestSide: longestSide)) }
-                }
-                if !Task.isCancelled { image = new }
-            }
-    }
-}
-
-/// How the splat got closer to its photos.
-private struct LossGraph: View {
-    let losses: [(share: Double, loss: Double)]
-
-    /// The first steps start so high that the rest would look flat.
-    private var top: Double { (losses.dropFirst(min(5, losses.count - 1)).map(\.loss).max() ?? 1) * 1.15 }
-
-    var body: some View {
-        if losses.count > 1 {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("Loss").font(.sectionTitle)
-                    Spacer()
-                    InfoButton(title: "Loss", text: "How far the splat still is from its photos. Lower is better. It jumps up on the way when training turns to larger pictures, which show more detail to learn, or adds and removes splats.")
-                }
-                Chart(losses, id: \.share) { LineMark(x: .value("Done", $0.share), y: .value("Loss", $0.loss)).foregroundStyle(.blue) }
-                    .chartXScale(domain: 0...1).chartXAxis(.hidden).chartYScale(domain: 0...top).chartPlotStyle { $0.clipped() }
-                    .chartYAxis { AxisMarks(values: .automatic(desiredCount: 3)) }
-                    .frame(height: 90)
-                    .accessibilityLabel("Loss while training")
-            }
-        }
-    }
-}
-
-/// Explains a setting in a small window of its own.
-private struct InfoButton: View {
-    let title, text: String
-    @State private var isShown = false
-
-    var body: some View {
-        Button("About \(title)", systemImage: "info.circle") { isShown = true }
-            .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary)
-            .popover(isPresented: $isShown, arrowEdge: .leading) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(title).font(.headline)
-                    Text(text).font(.callout).fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(14).frame(width: 260, alignment: .leading)
-            }
-    }
-}
-
-private extension Font {
-    /// Two sizes smaller than a headline
-    static let sectionTitle = Font.subheadline.weight(.semibold)
-}
-
-private struct Sidebar: View {
+private struct Sidebar: View, SettingControls {
     @Bindable var session: Session
 
     var body: some View {
@@ -504,7 +392,7 @@ private struct Sidebar: View {
     }
 
     @ViewBuilder private var splatSettings: some View {
-        choice("Color Detail (SH)", $session.degree, [0, 1, 2, 3], Self.degreeNote(session.degree),
+        choice("Color Detail (SH)", $session.degree, [0, 1, 2, 3], degreeNote(session.degree),
                "How much a color may change with the direction you look from, as on shiny things. This is the degree of the spherical harmonics. Lower ones make smaller files.") { "\($0)" }
         amount("Splat Density", $session.density, 0...1, usual: 0.5, densityNote,
                "How many splats to make, compared with what the scene asks for. That is known once part of the training is done. Fewer go where they are needed most, and make a smaller file. More take longer and need more memory, and don't always look better.")
@@ -562,63 +450,8 @@ private struct Sidebar: View {
         let share = TrainingOptions.splatShare(density: session.density)
         // Splats that move also fade where few cameras ask for them, so there is no telling how many are left.
         if session.movies != nil, share != 1 { return share < 1 ? "Fewer splats than the scene asks for." : "More splats than the scene asks for, up to about twice as many." }
-        return share == 1 ? "As many splats as the scene asks for." : "About \(share.formatted(.number.precision(.significantDigits(2))))× as many splats as the scene asks for."
+        return densityNote(session.density)
     }
-
-    private static func degreeNote(_ degree: Int) -> String {
-        switch degree {
-        case 0: "The same color from everywhere. Files are 73% smaller."
-        case 1: "Soft changes with direction. Files are 58% smaller."
-        case 2: "Clearer changes with direction. Files are 34% smaller."
-        default: "The most shine and reflections."
-        }
-    }
-
-    /// `text` is about the value that is chosen, `about` explains the setting on demand.
-    private func choice<Value: Hashable>(_ title: String, _ value: Binding<Value>, _ all: [Value], _ text: String, _ about: String, name: @escaping (Value) -> String) -> some View {
-        choice(title, Binding<Value?>(get: { value.wrappedValue }, set: { if let new = $0 { value.wrappedValue = new } }), all, text, about, name: name)
-    }
-
-    private func choice<Value: Hashable>(_ title: String, _ value: Binding<Value?>, _ all: [Value], _ text: String, _ about: String, name: @escaping (Value) -> String) -> some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack {
-                Text(title).font(title == "Preset" ? .headline : .sectionTitle)
-                Spacer()
-                InfoButton(title: title, text: about)
-            }
-            Picker(title, selection: value) { ForEach(all, id: \.self) { Text(name($0)).tag(Value?.some($0)) } }.pickerStyle(.segmented).labelsHidden().controlSize(.small)
-            note(text)
-        }
-    }
-
-    /// A slider whose steps feel alike: each multiplies what it stands for. It can't move if `range` is nil.
-    private func amount(_ title: String, _ value: Binding<Double>, _ range: ClosedRange<Double>?, usual: Double, _ text: String, _ about: String) -> some View {
-        let isLinear = range?.lowerBound == 0, bounds = range ?? 0...1
-        func place(_ x: Double) -> Double { isLinear ? x : log(max(x, 1e-9) / bounds.lowerBound) / log(bounds.upperBound / bounds.lowerBound) }
-        let place = Binding<Double>(get: { range == nil ? 0 : min(max(place(value.wrappedValue), 0), 1) }, set: { new in
-            let rest = min(max(place(usual), 0), 1)
-            value.wrappedValue = abs(new - rest) < 0.02 ? usual : isLinear ? (new * 100).rounded() / 100 : bounds.lowerBound * pow(bounds.upperBound / bounds.lowerBound, new)
-        })
-        return VStack(alignment: .leading, spacing: 9) {
-            HStack {
-                Text(title).font(.sectionTitle)
-                Spacer()
-                if value.wrappedValue == usual { Text("Auto").font(.caption).foregroundStyle(.secondary) } else {
-                    Button("Auto") { value.wrappedValue = usual }.buttonStyle(.link).font(.caption).help("Back to Auto")
-                }
-                InfoButton(title: title, text: about)
-            }
-            HStack(spacing: 8) {
-                Text("Less").font(.caption2).foregroundStyle(.secondary)
-                Slider(value: place, in: 0...1).labelsHidden().accessibilityLabel(title).accessibilityValue(text)
-                Text("More").font(.caption2).foregroundStyle(.secondary)
-            }
-            .controlSize(.small).disabled(range == nil)
-            note(text)
-        }
-    }
-
-    private func note(_ text: String) -> some View { Text(text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
 
     @ViewBuilder private var working: some View {
         Text("Making your splat").font(.title3.weight(.semibold))

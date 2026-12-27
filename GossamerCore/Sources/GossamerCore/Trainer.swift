@@ -18,6 +18,8 @@ public struct TrainingOptions: Sendable {
     public var splats: Int?
     /// From 0 to 1: a quarter to four times as many splats as the photos ask for, which is 0.5. Goes no further than memory allows.
     public var density = 0.5
+    /// Never more splats than this, whatever the photos ask for. A phone has less memory than the system says.
+    public var mostSplats: Int?
     /// Multiplies a splat's opacity each time a view sees it, so that only splats the photos keep asking for stay. Helps where cameras
     /// are few; 4C4D uses about 0.997.
     public var fade: Float = 1
@@ -94,6 +96,7 @@ public final class Trainer {
     private let depths: [(target: Target, nearness: Float)]
     /// How many splats to aim for, once known
     private var goal: Int?
+    private let most: Int
     /// How many there were after the last restructuring
     private var restructured = 0
     private var random: SeededRandom
@@ -121,7 +124,8 @@ public final class Trainer {
 
     init(gpu: GPU, photos: [TrainingPhoto], splats: [Splat], motion: [Motion]?, depths maps: [DepthMap] = [], options: TrainingOptions) throws {
         self.options = options
-        goal = options.splats
+        goal = options.splats.map { min($0, options.mostSplats ?? .max) }
+        most = options.mostSplats ?? .max
         schedule = Schedule(iterations: max(options.steps, 1000), maxDegree: min(max(options.degree, 0), 3))
         self.gpu = gpu
         processor = try ImageProcessor(gpu: gpu)
@@ -233,12 +237,12 @@ public final class Trainer {
             try gpu.commit(wait: true)
             switch event {
             case .structure:
-                try Densifier.restructure(state, step: i, radius: radius, removing: 0.25, atMost: goal ?? .max)
+                try Densifier.restructure(state, step: i, radius: radius, removing: 0.25, atMost: goal ?? most)
                 restructured = splatCount
             case .longAxisSplit:
                 // By the same factor each time, for early on it is not yet known where many splats are needed.
                 let left = schedule.splitsLeft(i), growth = goal.map { pow(max(Double($0) / Double(max(splatCount, 1)), 1), 1 / Double(left)) }
-                try Densifier.splitLongAxes(state, step: i, atLeast: growth.map { $0 > 1 ? Int(Double(splatCount) * $0) : 0 } ?? 0, atMost: goal ?? .max)
+                try Densifier.splitLongAxes(state, step: i, atLeast: growth.map { $0 > 1 ? Int(Double(splatCount) * $0) : 0 } ?? 0, atMost: goal ?? most)
                 if left == 5, options.splats == nil, options.density != 0.5 { goal = goalForDensity() }
             case .opacityDecay: Densifier.decayOpacity(state, step: i)
             case .prune: try Densifier.prune(state)
@@ -256,8 +260,8 @@ public final class Trainer {
         let usual = 1.2 * Double(splatCount) * Double(splatCount) / Double(max(restructured, 1))
         // Training takes about 2 KB per splat, and for a moment some more.
         let others = Double(gpu.device.currentAllocatedSize) - 2000 * Double(splatCount)
-        let most = (0.8 * Double(gpu.device.recommendedMaxWorkingSetSize) - others) / 2200
-        return Int(min(usual * TrainingOptions.splatShare(density: options.density), max(most, usual)))
+        let room = (0.8 * Double(gpu.device.recommendedMaxWorkingSetSize) - others) / 2200
+        return min(Int(min(usual * TrainingOptions.splatShare(density: options.density), max(room, usual))), most)
     }
 
     /// Uses the averaged scales and opacities, which are less noisy than the last ones.

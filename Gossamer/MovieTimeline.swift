@@ -155,7 +155,8 @@ struct MovieTimeline: View {
                 .frame(width: Self.names - 12, height: height)
                 .clipShape(RoundedRectangle(cornerRadius: 5))
                 .overlay(alignment: .bottomLeading) {
-                    Text(session.photos.indices.contains(i) ? session.name(of: session.photos[i]) : "").font(.caption2).lineLimit(1).truncationMode(.head)
+                    let photo = session.photos.indices.contains(i) ? session.photos[i] : nil
+                    (Text(photo?.capture == nil ? "" : "\(Image(systemName: CaptureLabel.symbol)) ") + Text(photo.map(session.name) ?? "")).font(.caption2).lineLimit(1).truncationMode(.head)
                         .padding(.horizontal, 5).padding(.vertical, 1).background(.regularMaterial, in: Capsule()).padding(3)
                 }
                 .overlay(alignment: .topTrailing) {

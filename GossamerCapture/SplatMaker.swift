@@ -4,11 +4,46 @@ import Observation
 import os
 import UIKit
 
+/// What a splat is made with: the same settings as in Gossamer on a Mac, as far as a phone has the memory and the time.
+struct SplatOptions: Equatable {
+    enum Preset: String, CaseIterable { case fast = "Fast", balanced = "Balanced", full = "Full" }
+
+    var frames = 80, longestSide = 960, retries = 1, degree = 3
+    var matches = MatchCount.fast
+    var stepsPerPhoto = TrainingOptions.usualStepsPerPhoto, density = 0.5
+    var usesLidar = true
+
+    static let allFrames = [40, 80, 120], allSides = [640, 960, 1280]
+
+    /// The preset that the settings it is about are those of, or nil if none
+    var preset: Preset? {
+        get { Preset.allCases.first { Self.values($0) == (longestSide, matches, retries, stepsPerPhoto) } }
+        set { if let newValue { (longestSide, matches, retries, stepsPerPhoto) = Self.values(newValue) } }
+    }
+
+    private static func values(_ preset: Preset) -> (Int, MatchCount, Int, Double) {
+        switch preset {
+        case .fast: (640, .fast, 0, TrainingOptions.usualStepsPerPhoto)
+        case .balanced: (960, .fast, 1, TrainingOptions.usualStepsPerPhoto)
+        case .full: (1280, .high, 2, 3 * TrainingOptions.usualStepsPerPhoto)
+        }
+    }
+
+    func steps(photos: Int) -> Int { TrainingOptions.steps(photos: photos, perPhoto: stepsPerPhoto) }
+
+    func settings(photos: Int) -> SplatSettings {
+        var settings = SplatSettings.phone
+        (settings.longestSide, settings.matches, settings.retries, settings.usesLidar) = (longestSide, matches, retries, usesLidar)
+        (settings.training.density, settings.training.degree, settings.training.steps) = (density, degree, steps(photos: photos))
+        return settings
+    }
+}
+
 /// Makes a splat of a take, on this phone.
 @MainActor @Observable final class SplatMaker {
-    enum Step: Equatable { case waiting, picking(Double), working(String, Double, remaining: Double), done(splats: Int), failed(String) }
+    enum Step: Equatable { case picking(Double), choosing, working(String, Double, remaining: Double), done(splats: Int), failed(String) }
 
-    private(set) var step = Step.waiting {
+    private(set) var step = Step.picking(0) {
         didSet {
             #if DEBUG
             let name = switch step { case .working(let title, let share, _): "\(title) \(Int(share * 10) * 10)%"; case .picking(let share): "picking \(Int(share * 10) * 10)%"; default: "\(step)" }
@@ -32,40 +67,64 @@ import UIKit
     }
     #endif
 
-    /// More photos would take minutes, and more memory than a phone has.
-    private nonisolated static let frames = 80
+    /// The frames of the movie that the splat learns from, and what became of each
+    private(set) var photos: [PhotoInfo] = []
+    private(set) var statuses: [PhotoStatus] = []
+    private(set) var selection: Int?
+    /// How far the splat was from its frames while it learned, by share of the training done
+    private(set) var losses: [(share: Double, loss: Double)] = []
+    private(set) var splatCount = 0
+    var showsCameras = true { didSet { viewport.showCameras(showsCameras) } }
 
-    func start(_ movie: URL) {
-        guard engine == nil, picking == nil else { return }
-        UIApplication.shared.isIdleTimerDisabled = true
-        step = .picking(0)
-        picking = Task { [weak self] in
-            let photos = await Self.photos(movie) { share in Task { @MainActor in if case .picking = self?.step { self?.step = .picking(share) } } }
-            guard let self, !Task.isCancelled else { return }
-            guard let photos else { finish(.failed("This movie can't be read.")); return }
-            make(photos, movie)
-        }
+    var problems: [Int] { statuses.indices.filter { statuses[$0].needsAttention } }
+    func status(_ photo: Int) -> PhotoStatus { statuses.indices.contains(photo) ? statuses[photo] : .waiting }
+    var isWorking: Bool { if case .working = step { true } else { false } }
+
+    /// Selects a frame, and looks through its camera if it has one.
+    func select(_ photo: Int?) {
+        selection = photo
+        viewport.visit(photo)
     }
 
-    private nonisolated static func photos(_ movie: URL, _ progress: @escaping @Sendable (Double) -> Void) async -> [PhotoInfo]? {
-        await withCheckedContinuation { next in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let photos = PhotoInfo.collect([movie], frames: frames) { progress($0) }.photos
-                next.resume(returning: photos.isEmpty ? nil : photos)
+    /// Looks for the sharpest frames.
+    func pick(_ movie: URL, frames: Int) {
+        guard engine == nil else { return }
+        picking?.cancel()
+        (step, photos, statuses, selection) = (.picking(0), [], [], nil)
+        picking = Task {
+            let work = Task.detached(priority: .userInitiated) {
+                try PhotoInfo.collect([movie], frames: frames) { share in
+                    try Task.checkCancellation()
+                    Task { @MainActor [weak self] in if case .picking(let known) = self?.step, share > known { self?.step = .picking(share) } }
+                }.photos
             }
+            let found = await withTaskCancellationHandler { try? await work.value } onCancel: { work.cancel() }
+            guard !Task.isCancelled else { return }
+            photos = found ?? []
+            step = photos.isEmpty ? .failed("This movie can't be read.") : .choosing
         }
     }
 
-    private func make(_ photos: [PhotoInfo], _ movie: URL) {
+    func make(_ movie: URL, _ options: SplatOptions) {
+        guard engine == nil, step == .choosing else { return }
+        UIApplication.shared.isIdleTimerDisabled = true
+        step = .working("Finding cameras", 0, remaining: 0)
         let engine = SplatEngine(viewport: viewport)
         self.engine = engine
-        engine.start(.photos(photos, .phone)) { [weak self] event in
+        engine.start(.photos(photos, options.settings(photos: photos.count))) { [weak self] event in
             Task { @MainActor in
                 guard let self, self.engine === engine else { return }
                 switch event {
                 case .progress(let p):
-                    let title = switch SplatStep(rawValue: p.step) { case .findingCameras: "Finding cameras"; case .placingPhotos: "Placing photos"; default: "Training" }
+                    let title = switch SplatStep(rawValue: p.step) { case .findingCameras: "Finding cameras"; case .placingPhotos: "Placing frames"; default: "Training" }
                     self.step = .working(title, p.fraction, remaining: p.remaining)
+                case .locating(let known): self.statuses = self.photos.indices.map { known.contains($0) ? .used : .waiting }
+                case .placed(let found):
+                    self.statuses = found.statuses(of: self.photos.count)
+                    self.viewport.mark(Set(found.shots.filter { found.doubt($0) != nil }.map(\.photo)))
+                case .training(let count, let loss, let share):
+                    self.splatCount = count
+                    self.losses.append((share, loss))
                 case .finished(let splats, _, _):
                     self.finish(.done(splats: splats))
                     self.export(movie)
@@ -76,6 +135,17 @@ import UIKit
         }
     }
 
+    /// Keeps the frames, so that other settings can be tried.
+    func changeSettings() {
+        engine?.stop()
+        engine = nil
+        UIApplication.shared.isIdleTimerDisabled = false
+        viewport.clear()
+        viewport.showCameras(showsCameras)
+        (statuses, selection, exported, losses, splatCount) = ([], nil, nil, [], 0)
+        step = photos.isEmpty ? .failed("This movie can't be read.") : .choosing
+    }
+
     private func finish(_ step: Step) {
         self.step = step
         UIApplication.shared.isIdleTimerDisabled = false
@@ -84,7 +154,7 @@ import UIKit
     /// Next to the movie, so that it can be shared and is not lost
     private func export(_ movie: URL) {
         let url = movie.deletingPathExtension().appendingPathExtension("ply")
-        engine?.export(to: url) { [weak self] error in Task { @MainActor in if error == nil { self?.exported = url } } }
+        engine?.export(to: url, picture: CaptureModel.picture(of: url)) { [weak self] error in Task { @MainActor in if error == nil { self?.exported = url } } }
     }
 
     func stop() {

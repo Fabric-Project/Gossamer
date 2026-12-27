@@ -79,6 +79,8 @@ public final class CameraFinder {
         public var matches = MatchCount.fast
         /// How often photos that could not be tied to the rest are placed again.
         public var retries = 1
+        /// Whether to go by how the phone was turned, which movies of Gossamer Capture tell.
+        public var usesMotion = true
         public init() {}
     }
 
@@ -124,6 +126,8 @@ public final class CameraFinder {
             return .init(url: infos[i].url, start: nil, guess: whole.resized(width: sizes[i].width, height: sizes[i].height), lens: lenses[i], rig: rigOf[i],
                          turn: cut?.side.turn ?? matrix_identity_float3x3, fisheye: cut?.fisheye?.scaled(scale(i)))
         }
+        let sensed = settings.usesMotion ? Sensed.read(infos) : all.map { _ in nil }
+        for i in all { shots[i].sensed = sensed[i] }
         for (i, camera) in guesses { shots[i].start = camera.resized(width: sizes[i].width, height: sizes[i].height) }
         let fronts = Dictionary(uniqueKeysWithValues: guesses.compactMap { i, _ in rigOf[i].map { ($0, shots[i].start!) } })
         for i in all { // The front is not turned
@@ -144,7 +148,8 @@ public final class CameraFinder {
         }) { try photos.resized(all, longestSide: self.settings.matchingSize, $0) }
         timings += refiner.timings
         log = refiner.log
-        let level = Self.leveling(found.views.map(\.camera), found.points.map(\.position))
+        let down = TurnGuide(sensed, all.map { i in found.photos.firstIndex(of: i).map { found.views[$0].camera } }).down
+        let level = Self.leveling(found.views.map(\.camera), found.points.map(\.position), down: down)
         let result = found.photos.enumerated().map { k, i -> Reconstruction.Shot in
             .init(photo: i, camera: level.applied(to: found.views[k].camera).resized(width: infos[i].width, height: infos[i].height), distortion: found.distortions[k],
                   fisheye: found.fisheyes[k].map { var lens = $0.scaled(1 / scale(i)); (lens.width, lens.height) = (infos[i].lens.width, infos[i].lens.height); return lens },
@@ -276,7 +281,8 @@ public final class CameraFinder {
             return ColmapScene.Point(position: position, color: SIMD3<UInt8>(color / Float(track.observations.count)))
         }
         let gains = ColorMatch.gains(all.count, tracks.map(\.0))
-        let scale = 5 / PoseComparison.median(depths), level = Self.leveling(found.cameras, points.map(\.position))
+        let scale = 5 / PoseComparison.median(depths), down = TurnGuide(Sensed.read(infos), found.cameras).down
+        let level = Self.leveling(found.cameras, points.map(\.position), down: down)
         let place = Similarity(scale: scale, rotation: level.rotation, translation: level.translation * scale)
         for i in points.indices { points[i].position = place.applied(to: points[i].position) }
         return Reconstruction(shots: all.map { i in
@@ -320,8 +326,9 @@ public final class CameraFinder {
     }
 
     /// Turns a scene so that up in the photos is up in it (-y, as in COLMAP's cameras), with its middle at the origin.
-    private static func leveling(_ cameras: [Camera], _ points: [SIMD3<Float>]) -> Similarity {
-        let down = cameras.map(\.rotation.1).reduce(.zero, +) / Float(cameras.count)
+    /// `down` is what phones measured, if they did.
+    private static func leveling(_ cameras: [Camera], _ points: [SIMD3<Float>], down: SIMD3<Float>? = nil) -> Similarity {
+        let down = down ?? cameras.map(\.rotation.1).reduce(.zero, +) / Float(cameras.count)
         // Photos taken in all directions have no common up.
         let turn = simd_length(down) > 0.3 ? simd_quatf(from: simd_normalize(down), to: [0, 1, 0]) : simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
         let middle = SIMD3((0..<3).map { k in PoseComparison.median(points.map { $0[k] }) })

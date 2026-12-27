@@ -43,29 +43,6 @@ extension LensKind {
     }
 }
 
-extension MatchCount {
-    var title: String { rawValue.capitalized }
-    var note: String {
-        switch self {
-        case .fast: "8,192 details per photo. Enough for most."
-        case .balanced: "12,288 details per photo. A little slower."
-        case .high: "16,384 details per photo. Slowest."
-        }
-    }
-}
-
-/// What became of a photo.
-enum PhotoStatus: Equatable {
-    /// Not known yet.
-    case waiting
-    case used
-    /// Used, but it may harm the splat.
-    case doubtful(Reconstruction.Doubt)
-    case leftOut(LeftOut.Reason)
-
-    var needsAttention: Bool { switch self { case .waiting, .used: false; case .doubtful, .leftOut: true } }
-}
-
 /// One splat from photos to export: what the window shows.
 @MainActor @Observable final class Session {
     enum Phase { case choosing, working, finished, failed(String) }
@@ -201,6 +178,8 @@ enum PhotoStatus: Equatable {
     }
 
     var problems: [Int] { statuses.indices.filter { statuses[$0].needsAttention } }
+    /// The movies that Gossamer Capture made
+    var captures: [CaptureFile] { var seen = Set<URL>(); return photos.compactMap(\.capture).filter { seen.insert($0.url).inserted } }
     var leftOutCount: Int { found?.leftOut.count ?? 0 }
     func status(_ photo: Int) -> PhotoStatus { statuses.indices.contains(photo) ? statuses[photo] : .waiting }
 
@@ -390,10 +369,7 @@ enum PhotoStatus: Equatable {
 
     private func placed(_ found: Reconstruction) {
         self.found = found
-        var statuses = [PhotoStatus](repeating: .waiting, count: photos.count)
-        for shot in found.shots { statuses[shot.photo] = found.doubt(shot).map { .doubtful($0) } ?? .used }
-        for photo in found.leftOut { statuses[photo.photo] = .leftOut(photo.reason) }
-        self.statuses = statuses
+        statuses = found.statuses(of: photos.count)
         viewport.mark(Set(found.shots.filter { found.doubt($0) != nil }.map(\.photo)))
     }
 

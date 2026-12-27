@@ -20,12 +20,14 @@ public struct SplatSettings: Sendable {
     public var usesLidar = true
     /// How much it counts if splats are nearer or farther than LiDAR says, see `TrainingOptions.depth`
     public var lidarWeight: Float = 0.5
+    /// The same movies tell how the phone was turned, which helps to find the cameras.
+    public var usesMotion = true
     public init() {}
 
     /// For an iPhone, where an app gets about 3 GB of memory
     public static var phone: SplatSettings {
         var settings = SplatSettings()
-        (settings.longestSide, settings.core, settings.matchingSize, settings.training.splats) = (960, 32, 1200, 300_000)
+        (settings.longestSide, settings.core, settings.matchingSize, settings.training.mostSplats) = (960, 32, 1200, 500_000)
         return settings
     }
 }
@@ -70,6 +72,7 @@ public final class SplatJob {
         self.photos = PhotoSet(photos, processor: try ImageProcessor(gpu: gpu))
         var finding = CameraFinder.Settings()
         (finding.matches, finding.retries, finding.core, finding.matchingSize) = (settings.matches, settings.retries, settings.core, settings.matchingSize)
+        finding.usesMotion = settings.usesMotion
         finder = try CameraFinder(device: device, model: model, settings: finding)
         estimate = Estimate(photos: photos, longestSide: settings.longestSide, matches: settings.matches, training: settings.training)
     }
@@ -120,7 +123,7 @@ public final class SplatJob {
         var options = settings.training, points = found.points, maps: [DepthMap] = []
         if let lidar, !pictures.isEmpty {
             // Most splats should still go where photos ask for them.
-            let measured = lidar.points(pictures, limit: (options.splats ?? 450_000) / 3)
+            let measured = lidar.points(pictures, limit: min(options.splats ?? 450_000, options.mostSplats ?? .max) / 3)
             (points, options.depth) = (points + measured, settings.lidarWeight)
             maps = pictures.keys.sorted().map { lidar.maps[$0]! }
             lidarLog = [String(format: "LiDAR: \(maps.count) maps, %.3f units per meter, \(measured.count) points besides \(found.points.count) matched ones", lidar.scale)

@@ -212,7 +212,8 @@ public final class CameraRig: NSObject, @unchecked Sendable { // The session is 
             }
             try apply(some, inputs, rate)
             guard let multi = session as? AVCaptureMultiCamSession else { return }
-            if multi.hardwareCost <= 1, multi.systemPressureCost <= 1 { return }
+            // Up to 1 it can go on forever, and above only for a while. Takes are short, so larger pictures are worth some of that. How long 2 lasts has yet to be measured.
+            if multi.hardwareCost <= 1, multi.systemPressureCost <= 2 { return }
             if multi.hardwareCost <= 1, fallback == nil { fallback = some }
         }
         guard let fallback else { throw Failure.tooMuch }

@@ -75,7 +75,8 @@ A splat made on the phone uses 80 frames, 960 pixels and 300,000 splats. On a Ma
 - `AVCaptureDataOutputSynchronizer` pairs depth with the wide frame of the same moment. The other camera has its own shutter, so waiting for it
   would only hold on to buffers.
 - Times are the camera's own. The session's clock may be the microphone's, so what comes from elsewhere is converted to it.
-- Formats must fit `hardwareCost`. If they don't, the next smaller ones are tried.
+- Formats must fit `hardwareCost`. If they don't, the next smaller ones are tried. `systemPressureCost` may go up to 2: takes are short, and
+  at 1, a phone that can't film forever would drop to small pictures. How long that lasts has yet to be measured on a phone.
 - Stabilization is off, for it bends the picture. Focus, exposure and white balance are locked while recording.
 - If the encoder falls behind, frames are dropped and counted. The camera is never blocked.
 

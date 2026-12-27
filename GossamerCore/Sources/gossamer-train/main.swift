@@ -9,14 +9,14 @@ func fail(_ message: String) -> Never {
     exit(1)
 }
 
-let usage = "usage: gossamer-train <scene folder> [--images images] [--dssim 1] [--coverage 0.7] [--seed 0] [--ppisp 1] [--output splats.ply] [--renders folder] [--profile 1] [--sparse folder with .bin files]"
+let usage = "usage: gossamer-train <scene folder> [--images images] [--dssim 1] [--coverage 0.7] [--seed 0] [--ppisp 1] [--output splats.ply] [--renders folder] [--profile 1] [--sparse folder with .bin files] [--degree 3] [--splats count] [--steps 1000] [--density 0.5]"
 var arguments = Array(CommandLine.arguments.dropFirst())
 var values: [String: String] = [:]
 var folder: String?
 while let argument = arguments.first {
     arguments.removeFirst()
     if argument.hasPrefix("--") {
-        guard ["--images", "--dssim", "--coverage", "--seed", "--ppisp", "--output", "--renders", "--profile", "--sparse"].contains(argument), let value = arguments.first else { fail(usage) }
+        guard ["--images", "--dssim", "--coverage", "--seed", "--ppisp", "--output", "--renders", "--profile", "--sparse", "--degree", "--splats", "--steps", "--density"].contains(argument), let value = arguments.first else { fail(usage) }
         arguments.removeFirst()
         values[argument] = value
     } else {
@@ -35,6 +35,10 @@ options.loss.l1 = 1 - options.loss.dssim
 options.coverage = number("--coverage", 0.7)
 options.seed = UInt64(number("--seed", 0))
 options.learnsCameras = number("--ppisp", 0) != 0
+options.degree = Int(number("--degree", 3))
+options.steps = Int(number("--steps", 1000))
+options.density = Double(number("--density", 0.5))
+if values["--splats"] != nil { options.splats = max(Int(number("--splats", 0)), 1) }
 
 do {
     var clock = Date()
@@ -51,9 +55,9 @@ do {
             print("GPU ms since the last report: " + spent.map { "\($0.key) \(Int($0.value))" }.joined(separator: ", "))
             before = now
         }
-        if p.iteration % 100 == 0 || p.iteration == 999 { print(String(format: "%4d  %8d splats  %6.1f s", p.iteration, p.splatCount, p.seconds)) }
+        if p.iteration % 100 == 0 || p.iteration == p.iterations - 1 { print(String(format: "%4d  %8d splats  %6.1f s", p.iteration, p.splatCount, p.seconds)) }
     }
-    print(String(format: "trained in %.1f s", lap()))
+    print(String(format: "trained in %.1f s, GPU memory %.1f GB", lap(), Double(MTLCreateSystemDefaultDevice()!.currentAllocatedSize) / 1e9))
     if let path = values["--output"] {
         try trainer.write(to: URL(fileURLWithPath: path))
         print(String(format: "saved \(path) in %.1f s", lap()))

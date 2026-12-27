@@ -32,4 +32,25 @@ import Testing
             }
         }
     }
+
+    /// Without the higher harmonics, the rest is where its names say.
+    @Test(arguments: [0, 1, 2]) func leavesOutHigherHarmonics(degree: Int) throws {
+        let splats = RasterizerTests.scene(count: 3), rest = RasterizerTests.rest(count: 3), rests = degree * (degree + 2)
+        let model = try SplatModel(device: MTLCreateSystemDefaultDevice()!, geometry: splats.flatMap(\.floats), rest: rest)
+        let url = FileManager.default.temporaryDirectory.appending(path: "gossamer-\(UUID().uuidString).ply")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try model.writePLY(to: url, degree: degree)
+
+        let data = try Data(contentsOf: url), end = try #require(data.range(of: Data("end_header\n".utf8))).upperBound
+        let names = String(decoding: data[..<end], as: UTF8.self).split(separator: "\n").filter { $0.hasPrefix("property float ") }.map { String($0.dropFirst(15)) }
+        #expect(names.count == 17 + 3 * rests && data.count == end + 3 * names.count * 4)
+        func value(_ i: Int, _ name: String) throws -> Float {
+            let column = try #require(names.firstIndex(of: name))
+            return data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: end + (i * names.count + column) * 4, as: Float.self) }
+        }
+        for i in 0..<3 {
+            #expect(try value(i, "opacity") == splats[i].opacityLogit && value(i, "scale_2") == splats[i].logScale.z && value(i, "rot_3") == splats[i].rotation.w)
+            for c in 0..<3 { for k in 0..<rests { #expect(try value(i, "f_rest_\(c * rests + k)") == rest[i * 45 + k * 3 + c]) } }
+        }
+    }
 }

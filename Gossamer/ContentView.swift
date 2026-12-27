@@ -1,3 +1,4 @@
+import Charts
 import GossamerCore
 import simd
 import SwiftUI
@@ -101,7 +102,7 @@ private struct PhotoCard: View {
                 Button("Close", systemImage: "xmark") { session.select(nil) }.keyboardShortcut(session.isWorking ? nil : .cancelAction).help("Close")
             }
             .labelStyle(.iconOnly).buttonStyle(.borderless)
-            Thumbnail(photo: photo, status: .waiting, isSelected: false, longestSide: 640).id(photo.id)
+            Thumbnail(photo: photo, status: .waiting, isSelected: false, longestSide: 640).frame(maxWidth: .infinity, maxHeight: 280).id(photo.id)
             if let symbol = status.symbol {
                 Label(status.title, systemImage: symbol).font(.callout.weight(.semibold)).foregroundStyle(status.color)
             }
@@ -111,8 +112,32 @@ private struct PhotoCard: View {
                 Text("Held in place by \(shot.support.formatted()) points" + (change > 0.02 ? ", colors evened out by up to \(Int((change * 100).rounded()))%" : ""))
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
+            PhotoDetails(photo: photo).id(photo.id)
         }
         .padding(10).frame(width: 250).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+    }
+}
+
+/// What the file says about the photo, on demand.
+private struct PhotoDetails: View {
+    let photo: PhotoInfo
+    @AppStorage("showsPhotoDetails") private var isShown = false
+    @State private var details: [PhotoDetail] = []
+
+    var body: some View {
+        DisclosureGroup("Info", isExpanded: $isShown) {
+            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 8, verticalSpacing: 3) {
+                ForEach(details) { detail in
+                    GridRow {
+                        Text(detail.name).foregroundStyle(.secondary).gridColumnAlignment(.trailing)
+                        Text(detail.value).textSelection(.enabled).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
+            .padding(.top, 4)
+        }
+        .font(.caption)
+        .task { details = await photo.details() }
     }
 }
 
@@ -127,6 +152,24 @@ private struct ReadingProgress: View {
                 ProgressView(value: session.readProgress).accessibilityLabel("Picking the sharpest frames")
             } else { ProgressView().controlSize(.small) }
             Button("Stop") { session.stopReading() }.keyboardShortcut(.cancelAction)
+        }
+    }
+}
+
+/// The same in one line, for the bar above the photos.
+private struct ReadingBar: View {
+    let session: Session
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if session.readProgress > 0 {
+                Text("Picking the sharpest frames…").foregroundStyle(.secondary)
+                ProgressView(value: session.readProgress).frame(width: 120).accessibilityLabel("Picking the sharpest frames")
+            } else {
+                Text("Reading…").foregroundStyle(.secondary)
+                ProgressView().controlSize(.small)
+            }
+            Button("Stop") { session.stopReading() }.controlSize(.small).keyboardShortcut(.cancelAction)
         }
     }
 }
@@ -172,40 +215,72 @@ private extension PhotoStatus {
 /// All photos in the order they were taken, marked by what became of them.
 private struct PhotoArea: View {
     @Bindable var session: Session
+    @State private var columns = 1
+    @FocusState private var isFocused: Bool
+    private static let smallest = 96.0, spacing = 6.0, margin = 10.0
 
     var body: some View {
-        let problems = session.problems, shown = session.showsProblems ? problems : Array(session.photos.indices)
+        let aspect = Self.usualAspect(session.photos), problems = session.problems, shown = session.showsProblems ? problems : Array(session.photos.indices)
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                Picker("Show", selection: $session.showsProblems) {
-                    Text("All \(session.photos.count.formatted())").tag(false)
-                    Text("Needs Attention \(problems.count.formatted())").tag(true)
+                if case .choosing = session.phase {
+                    HStack(spacing: 6) {
+                        Button("Add…", systemImage: "plus") { session.choosePhotos() }.help("Add photos or a movie (⌘O)")
+                        Button("Remove All", systemImage: "trash") { session.startOver() }.help("Remove all photos")
+                    }
+                    .controlSize(.small).disabled(session.isReading)
+                } else if session.found != nil {
+                    Picker("Show", selection: $session.showsProblems) {
+                        Text("All \(session.photos.count.formatted())").tag(false)
+                        Text("Needs Attention \(problems.count.formatted())").tag(true)
+                    }
+                    .pickerStyle(.segmented).labelsHidden().fixedSize().disabled(problems.isEmpty && !session.showsProblems)
                 }
-                .pickerStyle(.segmented).labelsHidden().fixedSize().disabled(problems.isEmpty && !session.showsProblems)
                 Spacer()
-                if session.found != nil {
+                if session.isReading { ReadingBar(session: session) } else if session.found != nil {
                     tally(.used, session.statuses.count { $0 == .used }, "used")
                     tally(.doubtful(.fewPoints), session.statuses.count { if case .doubtful = $0 { true } else { false } }, "used with doubts")
                     tally(.leftOut(.unclear), session.leftOutCount, "left out")
+                } else {
+                    if !session.unreadable.isEmpty { UnreadableButton(names: session.unreadable) }
+                    Text(session.count(session.photos.count)).foregroundStyle(.secondary).monospacedDigit()
                 }
             }
+            .frame(minHeight: 22)
             .font(.callout).padding(.horizontal, 12).padding(.vertical, 7)
             Divider()
             ScrollViewReader { reader in
                 ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 96, maximum: 140), spacing: 6)], spacing: 6) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: Self.smallest, maximum: 140), spacing: Self.spacing)], spacing: Self.spacing) {
                         ForEach(shown, id: \.self) { i in
                             let photo = session.photos[i]
-                            Button { session.select(i) } label: { Thumbnail(photo: photo, status: session.status(i), isSelected: session.selection == i).id(photo.id) }
+                            Button { session.select(i) } label: { Color.clear.aspectRatio(aspect, contentMode: .fit).overlay { Thumbnail(photo: photo, status: session.status(i), isSelected: session.selection == i).id(photo.id) }.contentShape(Rectangle()) }
                                 .buttonStyle(.plain).id(i)
                         }
                     }
-                    .padding(10)
+                    .padding(Self.margin)
+                    .onGeometryChange(for: Double.self) { $0.size.width } action: { columns = max(Int(($0 - 2 * Self.margin + Self.spacing) / (Self.smallest + Self.spacing)), 1) }
                 }
-                .onChange(of: session.selection) { _, i in if let i { withAnimation { reader.scrollTo(i) } } }
+                .focusable().focusEffectDisabled().focused($isFocused)
+                .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow], phases: [.down, .repeat]) { press in
+                    session.move(press.key == .leftArrow ? -1 : press.key == .rightArrow ? 1 : press.key == .upArrow ? -columns : columns)
+                    return .handled
+                }
+                .onAppear { isFocused = true }
+                .onChange(of: session.selection) { _, i in
+                    guard let i else { return }
+                    isFocused = true
+                    withAnimation { reader.scrollTo(i) }
+                }
             }
         }
         .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    /// Of most photos, so that those fill their place. Others fit inside it.
+    private static func usualAspect(_ photos: [PhotoInfo]) -> Double {
+        let counts = Dictionary(photos.map { (Double($0.width) / Double($0.height), 1) }, uniquingKeysWith: +)
+        return min(max(counts.max { ($0.value, $0.key) < ($1.value, $1.key) }?.key ?? 4 / 3, 0.6), 2)
     }
 
     @ViewBuilder private func tally(_ status: PhotoStatus, _ count: Int, _ what: String) -> some View {
@@ -237,8 +312,8 @@ private struct Thumbnail: View {
 
     var body: some View {
         Color.secondary.opacity(0.12)
-            .aspectRatio(4 / 3, contentMode: .fit)
-            .overlay { if let image { Image(decorative: image, scale: 1).resizable().scaledToFill() } }
+            .aspectRatio(Double(photo.width) / Double(photo.height), contentMode: .fit)
+            .overlay { if let image { Image(decorative: image, scale: 1).resizable() } }
             .opacity(isLeftOut ? 0.45 : 1)
             .clipShape(RoundedRectangle(cornerRadius: 6))
             .overlay {
@@ -260,6 +335,54 @@ private struct Thumbnail: View {
     }
 }
 
+/// How the splat got closer to its photos.
+private struct LossGraph: View {
+    let losses: [(share: Double, loss: Double)]
+
+    /// The first steps start so high that the rest would look flat.
+    private var top: Double { (losses.dropFirst(min(5, losses.count - 1)).map(\.loss).max() ?? 1) * 1.15 }
+
+    var body: some View {
+        if losses.count > 1 {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Loss").font(.sectionTitle)
+                    Spacer()
+                    InfoButton(title: "Loss", text: "How far the splat still is from its photos. Lower is better. It jumps up on the way when training turns to larger pictures, which show more detail to learn, or adds and removes splats.")
+                }
+                Chart(losses, id: \.share) { LineMark(x: .value("Done", $0.share), y: .value("Loss", $0.loss)).foregroundStyle(.blue) }
+                    .chartXScale(domain: 0...1).chartXAxis(.hidden).chartYScale(domain: 0...top).chartPlotStyle { $0.clipped() }
+                    .chartYAxis { AxisMarks(values: .automatic(desiredCount: 3)) }
+                    .frame(height: 90)
+                    .accessibilityLabel("Loss while training")
+            }
+        }
+    }
+}
+
+/// Explains a setting in a small window of its own.
+private struct InfoButton: View {
+    let title, text: String
+    @State private var isShown = false
+
+    var body: some View {
+        Button("About \(title)", systemImage: "info.circle") { isShown = true }
+            .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary)
+            .popover(isPresented: $isShown, arrowEdge: .leading) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(title).font(.headline)
+                    Text(text).font(.callout).fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(14).frame(width: 260, alignment: .leading)
+            }
+    }
+}
+
+private extension Font {
+    /// Two sizes smaller than a headline
+    static let sectionTitle = Font.subheadline.weight(.semibold)
+}
+
 private struct Sidebar: View {
     @Bindable var session: Session
 
@@ -278,47 +401,121 @@ private struct Sidebar: View {
 
 
     @ViewBuilder private var choosing: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(session.count(session.photos.count)).font(.title2.weight(.semibold))
-            NameList(title: "can't be read", names: session.unreadable)
-            if session.isReading { ReadingProgress(session: session).padding(.top, 8) }
-        }
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                choice("Image Size", $session.size, TrainingSize.allCases, session.size.note) { $0.rawValue }
-                choice("Training Steps", $session.length, TrainingLength.allCases, session.length.note) { $0.title }
-                choice("Lens", $session.lens, LensKind.allCases, session.lens.note) { $0.title }.disabled(session.isReading)
-                choice("Pose Match Count", $session.matches, MatchCount.allCases, session.matches.note) { $0.title }
-                choice("Pose Retry", $session.retries, [0, 1, 2], session.retries == 0 ? "Photos that don't fit at first are left out." : "Tries again to place photos that don't fit at first.") { "\($0)" }
-                if session.photos.count < 50 { note("With fewer than 50, some may be left out, and parts may be missing or blurry.") }
+            VStack(alignment: .leading, spacing: 24) {
+                choice("Preset", $session.preset, Preset.allCases, session.preset == nil ? "Your own mix of settings." : "Sets image size, matches, retries and steps.",
+                       "Fast is for a quick look. Balanced suits most photos. Full uses every pixel, the most matches and the longest training: it takes several times as long, and the most memory.") { $0.rawValue }
+                Divider()
+                choice("Image Type / Lens", $session.lens, LensKind.allCases, session.lens.note,
+                       "What took the pictures. Automatic reads the file, then looks at the picture. Choose Fisheye yourself for action cameras, which it can't always tell. Gossamer then works out exactly how the lens bends things.") { $0.title }.disabled(session.isReading)
+                if session.hasMovies {
+                    choice("Movie Frames", $session.frames, [nil, 100, 200, 400] as [Int?], session.frames == nil ? "Goes by how far the camera moves." : "Aims for \(session.frames!) sharp frames per movie.",
+                           "How many frames to take of each movie, the sharpest ones, evenly along the camera's way. More can fill gaps, but finding the cameras takes longer. A short or still movie may give fewer. A 360° frame becomes six pictures, so there are 200 at most.") { $0.map { "\($0)" } ?? "Auto" }
+                        .disabled(session.isReading)
+                }
+                choice("Image Size", $session.size, TrainingSize.allCases, session.size.note,
+                       "How large the pictures are that the splat learns from. Larger ones show finer detail, but take longer and need more memory. Finding the cameras does not depend on it.") { $0.rawValue }
+                choice("Pose Match Count", $session.matches, MatchCount.allCases, session.matches.note,
+                       "To find where each picture was taken, Gossamer looks for the same details in several of them. This is how many it compares. More can help if pictures overlap little.") { $0.title }
+                choice("Pose Retry", $session.retries, [0, 1, 2], session.retries == 0 ? "Pictures that don't fit at first are left out." : "Tries again to place pictures that don't fit at first.",
+                       "Some pictures can't be tied to the rest at first. This is how often Gossamer tries again once it knows more. It takes no time if all of them fit.") { "\($0)" }
+                amount("Training Steps", $session.stepsPerPhoto, session.stepsRange, usual: TrainingOptions.usualStepsPerPhoto, stepsNote,
+                       "How long the splat learns from the pictures. Auto takes 4 steps per picture, and at least 1,000, so that a large set gets as much attention as a small one. More brings out detail, but the time grows with it. With few pictures, more makes other views worse, so the slider stops before that.")
+                choice("Color Detail (SH)", $session.degree, [0, 1, 2, 3], Self.degreeNote(session.degree),
+                       "How much a color may change with the direction you look from, as on shiny things. This is the degree of the spherical harmonics. Lower ones make smaller files.") { "\($0)" }
+                amount("Splat Density", $session.density, 0...1, usual: 0.5, densityNote,
+                       "How many splats to make, compared with what the scene asks for. That is known once part of the training is done. Fewer go where they are needed most, and make a smaller file. More take longer and need more memory, and don't always look better.")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .scrollBounceBehavior(.basedOnSize)
-        Text(Self.duration(session.estimate)).foregroundStyle(.secondary)
         VStack(spacing: 8) {
-            wide("Make Splat") { session.start() }.buttonStyle(.borderedProminent).tint(.blue).foregroundStyle(.white).keyboardShortcut(.defaultAction).disabled(session.photos.count < 3 || session.isReading)
-            wide("Add Photos or Movie…") { session.choosePhotos() }.disabled(session.isReading)
-            wide("Remove All") { session.startOver() }.disabled(session.isReading)
+            if session.photos.count < 50 { note("With fewer than 50 pictures, some may be left out, and parts may be missing or blurry.").padding(.bottom, 4) }
+            wide("Make Splat") { session.start() }.buttonStyle(.borderedProminent).tint(.blue).foregroundStyle(.white).controlSize(.large).keyboardShortcut(.defaultAction)
+                .disabled(session.photos.count < 3 || session.isReading)
+            note(Self.duration(session.estimate))
         }
-        .controlSize(.large)
     }
 
-    private func choice<Value: Hashable>(_ title: String, _ value: Binding<Value>, _ all: [Value], _ text: String, name: @escaping (Value) -> String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.headline)
-            Picker(title, selection: value) { ForEach(all, id: \.self) { Text(name($0)).tag($0) } }.pickerStyle(.segmented).labelsHidden()
+    private var stepsNote: String {
+        guard !session.photos.isEmpty else { return "Depends on how many pictures there are." }
+        let looks = Int(TrainingOptions.looks(steps: session.steps, photos: session.photos.count).rounded())
+        return "\(session.steps.formatted()) steps for \(session.count(session.photos.count)). Sees each \(looks == 1 ? "once" : "about \(looks) times")."
+    }
+
+    private var densityNote: String {
+        let share = TrainingOptions.splatShare(density: session.density)
+        return share == 1 ? "As many splats as the scene asks for." : "About \(share.formatted(.number.precision(.significantDigits(2))))× as many splats as the scene asks for."
+    }
+
+    private static func degreeNote(_ degree: Int) -> String {
+        switch degree {
+        case 0: "The same color from everywhere. Files are 73% smaller."
+        case 1: "Soft changes with direction. Files are 58% smaller."
+        case 2: "Clearer changes with direction. Files are 34% smaller."
+        default: "The most shine and reflections."
+        }
+    }
+
+    /// `text` is about the value that is chosen, `about` explains the setting on demand.
+    private func choice<Value: Hashable>(_ title: String, _ value: Binding<Value>, _ all: [Value], _ text: String, _ about: String, name: @escaping (Value) -> String) -> some View {
+        choice(title, Binding<Value?>(get: { value.wrappedValue }, set: { if let new = $0 { value.wrappedValue = new } }), all, text, about, name: name)
+    }
+
+    private func choice<Value: Hashable>(_ title: String, _ value: Binding<Value?>, _ all: [Value], _ text: String, _ about: String, name: @escaping (Value) -> String) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Text(title).font(title == "Preset" ? .headline : .sectionTitle)
+                Spacer()
+                InfoButton(title: title, text: about)
+            }
+            Picker(title, selection: value) { ForEach(all, id: \.self) { Text(name($0)).tag(Value?.some($0)) } }.pickerStyle(.segmented).labelsHidden().controlSize(.small)
             note(text)
         }
     }
 
-    private func note(_ text: String) -> some View { Text(text).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+    /// A slider whose steps feel alike: each multiplies what it stands for. It can't move if `range` is nil.
+    private func amount(_ title: String, _ value: Binding<Double>, _ range: ClosedRange<Double>?, usual: Double, _ text: String, _ about: String) -> some View {
+        let isLinear = range?.lowerBound == 0, bounds = range ?? 0...1
+        func place(_ x: Double) -> Double { isLinear ? x : log(max(x, 1e-9) / bounds.lowerBound) / log(bounds.upperBound / bounds.lowerBound) }
+        let place = Binding<Double>(get: { range == nil ? 0 : min(max(place(value.wrappedValue), 0), 1) }, set: { new in
+            let rest = min(max(place(usual), 0), 1)
+            value.wrappedValue = abs(new - rest) < 0.02 ? usual : isLinear ? (new * 100).rounded() / 100 : bounds.lowerBound * pow(bounds.upperBound / bounds.lowerBound, new)
+        })
+        return VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Text(title).font(.sectionTitle)
+                Spacer()
+                if value.wrappedValue == usual { Text("Auto").font(.caption).foregroundStyle(.secondary) } else {
+                    Button("Auto") { value.wrappedValue = usual }.buttonStyle(.link).font(.caption).help("Back to Auto")
+                }
+                InfoButton(title: title, text: about)
+            }
+            HStack(spacing: 8) {
+                Text("Less").font(.caption2).foregroundStyle(.secondary)
+                Slider(value: place, in: 0...1).labelsHidden().accessibilityLabel(title).accessibilityValue(text)
+                Text("More").font(.caption2).foregroundStyle(.secondary)
+            }
+            .controlSize(.small).disabled(range == nil)
+            note(text)
+        }
+    }
+
+    private func note(_ text: String) -> some View { Text(text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
 
     @ViewBuilder private var working: some View {
-        Text("Making your splat").font(.title2.weight(.semibold))
+        Text("Making your splat").font(.title3.weight(.semibold))
         steps
-        if let progress = session.progress { Text("\(Self.duration(progress.remaining)) left").foregroundStyle(.secondary).monospacedDigit() }
-        if session.splatCount > 0 { Text("\(session.splatCount.formatted()) splats").foregroundStyle(.secondary).monospacedDigit() }
+        TimelineView(.periodic(from: session.began, by: 1)) { now in
+            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 5) {
+                row("Time so far", Duration.seconds(max(now.date.timeIntervalSince(session.began), 0)).formatted(.time(pattern: .minuteSecond)))
+                if let progress = session.progress { row("Time left", Self.duration(progress.remaining)) }
+                if session.splatCount > 0 { row("Splats", session.splatCount.formatted()) }
+                if let last = session.losses.last { row("Loss", last.loss.formatted(.number.precision(.fractionLength(3)))) }
+            }
+            .font(.callout)
+        }
+        LossGraph(losses: session.losses)
         leftOut
         Spacer()
         if session.hasCameras { hint }
@@ -327,11 +524,12 @@ private struct Sidebar: View {
 
     @ViewBuilder private var finished: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("Your splat is ready").font(.title2.weight(.semibold))
+            Text("Your splat is ready").font(.title3.weight(.semibold))
             Text("\(session.splatCount.formatted()) splats from \(session.count(session.photos.count - (session.leftOutCount)))").foregroundStyle(.secondary)
         }
         leftOut
         details
+        LossGraph(losses: session.losses)
         Spacer()
         hint
         VStack(spacing: 8) {
@@ -344,7 +542,7 @@ private struct Sidebar: View {
     }
 
     @ViewBuilder private func failed(_ message: String) -> some View {
-        Label("No splat this time", systemImage: "exclamationmark.triangle").font(.title2.weight(.semibold))
+        Label("No splat this time", systemImage: "exclamationmark.triangle").font(.title3.weight(.semibold))
         Text(message).fixedSize(horizontal: false, vertical: true)
         Spacer()
         VStack(spacing: 8) {
@@ -393,6 +591,9 @@ private struct Sidebar: View {
                     row("Photo match", String(format: "%.1f dB", match))
                         .help("How close the splat comes to the photos it learned from (PSNR). Higher is closer. Compare it only between splats of the same photos: with more photos to satisfy it can drop, though the splat got better.")
                 }
+                if let loss = session.finalLoss {
+                    row("Final loss", loss.formatted(.number.precision(.fractionLength(3)))).help("What training made as small as it could: how far the splat is from its photos. Lower is closer. Compare it only between splats of the same photos and image size.")
+                }
                 row("Camera fit", (found.medianError < 0.5 ? "Very good" : found.medianError < 1 ? "Good" : "Rough") + String(format: ", %.1f px off", found.medianError))
                 row("Lens correction", found.largestCorrection > 0 ? String(format: "Up to %.1f%% of width", found.largestCorrection * 100) : "Not needed")
                 row("Exposure differences", found.largestColorChange > 0.02 ? "Up to \(Int((found.largestColorChange * 100).rounded()))%" : "None")
@@ -418,19 +619,17 @@ private struct Sidebar: View {
 }
 
 /// "3 files can't be read", with their names on demand.
-private struct NameList: View {
-    let title: String
+private struct UnreadableButton: View {
     let names: [String]
+    @State private var isShown = false
 
     var body: some View {
-        if !names.isEmpty {
-            DisclosureGroup {
-                ScrollView { Text(names.joined(separator: "\n")).font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.frame(maxHeight: 120)
-            } label: {
-                Text("\(names.count) \(names.count == 1 ? "file" : "files") \(title)").font(.callout).fixedSize(horizontal: false, vertical: true)
+        Button("\(names.count.formatted()) \(names.count == 1 ? "file" : "files") can't be read", systemImage: "exclamationmark.triangle.fill") { isShown = true }
+            .buttonStyle(.borderless).foregroundStyle(.orange)
+            .popover(isPresented: $isShown) {
+                ScrollView { Text(names.joined(separator: "\n")).font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(14) }
+                    .frame(width: 260).frame(maxHeight: 200)
             }
-            .foregroundStyle(.secondary)
-        }
     }
 }
 

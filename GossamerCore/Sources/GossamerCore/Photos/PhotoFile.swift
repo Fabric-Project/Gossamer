@@ -191,10 +191,11 @@ enum ColorTable {
 
 extension PhotoInfo {
     /// Adds all photos and movies among `items`, and in the folders among them, to the `known` photos, in the order Finder
-    /// sorts their names. Of a movie, the best frames are taken. In a folder with photos, movies are ignored, for Live Photos
+    /// sorts their names. Of a movie, the best frames are taken,
+    /// about `frames` if given. In a folder with photos, movies are ignored, for Live Photos
     /// come with one each. Other files are ignored too; `unreadable` names files that are damaged or show things in a way that
     /// Gossamer doesn't know. `progress` may throw to stop.
-    public static func collect(_ items: [URL], adding known: [PhotoInfo] = [], lens: LensKind = .automatic, progress: (Double) throws -> Void) rethrows -> (photos: [PhotoInfo], unreadable: [String]) {
+    public static func collect(_ items: [URL], adding known: [PhotoInfo] = [], lens: LensKind = .automatic, frames: Int? = nil, progress: (Double) throws -> Void) rethrows -> (photos: [PhotoInfo], unreadable: [String]) {
         func isA(_ type: UTType) -> (URL) -> Bool { { UTType(filenameExtension: $0.pathExtension)?.conforms(to: type) ?? false } }
         var files: [URL] = [], movies: [URL] = []
         for item in items {
@@ -212,7 +213,7 @@ extension PhotoInfo {
         for (i, movie) in movies.enumerated() {
             var stop: (any Error)?
             do {
-                photos += try Movie.photos(movie, lens) { share in
+                photos += try Movie.photos(movie, lens, count: frames) { share in
                     do { try progress((Double(i) + share) / Double(movies.count)) } catch { stop = error; throw error }
                 }
             } catch { if stop == nil { unreadable.append(movie.lastPathComponent) } }
@@ -231,8 +232,8 @@ extension PhotoInfo {
         }
     }
 
-    public static func collect(_ items: [URL], adding known: [PhotoInfo] = [], lens: LensKind = .automatic) -> (photos: [PhotoInfo], unreadable: [String]) {
-        collect(items, adding: known, lens: lens) { _ in }
+    public static func collect(_ items: [URL], adding known: [PhotoInfo] = [], lens: LensKind = .automatic, frames: Int? = nil) -> (photos: [PhotoInfo], unreadable: [String]) {
+        collect(items, adding: known, lens: lens, frames: frames) { _ in }
     }
 
     /// The same photos, taken with another kind of lens than thought.

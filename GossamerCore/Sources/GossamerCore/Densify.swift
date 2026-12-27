@@ -18,15 +18,31 @@ enum Densifier {
     }
 
     /// Splits splats with large 2D gradients in two. Gradients that cancel out between pixels count more, because the
-    /// splat is then asked to be in several places at once.
-    static func splitLongAxes(_ state: TrainingState, step: Int) throws {
+    /// splat is then asked to be in several places at once. Those with the largest gradients go first if fewer or more have to
+    /// split to end up with `atLeast` to `atMost` splats.
+    static func splitLongAxes(_ state: TrainingState, step: Int, atLeast: Int = 0, atMost: Int = .max) throws {
         nonisolated(unsafe) let splats = state.splats, records = state.densityRecords
         let n = state.model.count
-        let (survivors, children) = collect(n) { i, survivors, children in
-            let record = records[i], splat = Splat(at: splats + i * Splat.floatCount), opacity = sigmoid(splat.opacityLogit)
-            let views = Float(max(record.views, 1)), gradient = record.gradientSum / views, absolute = record.absoluteGradientSum / views
+        @Sendable func need(_ i: Int) -> Float {
+            let record = records[i], views = Float(max(record.views, 1)), gradient = record.gradientSum / views, absolute = record.absoluteGradientSum / views
             let consistency = min(max((gradient + 1e-8) / (absolute + 1e-8), 0), 1)
-            guard absolute * (0.8 + 25 * pow(1 - consistency, 15)) >= 7.5e-4 else {
+            return absolute * (0.8 + 25 * pow(1 - consistency, 15))
+        }
+        var usual: Float = 7.5e-4
+        if atLeast > 0 || atMost < .max {
+            let needs = try concurrentMap((n + 8191) / 8192) { chunk in
+                (chunk * 8192..<min((chunk + 1) * 8192, n)).compactMap { (i: Int) -> Float? in 0.8 * sigmoid(splats[i * Splat.floatCount + 10]) >= 0.005 ? need(i) : nil }
+            }.flatMap { $0 }
+            let enough = needs.count { $0 >= usual }, wanted = min(max(enough, atLeast - needs.count), max(atMost - needs.count, 0))
+            if wanted != enough {
+                let ranked = needs.filter { $0 > 0 }.sorted(by: >)
+                usual = wanted == 0 || ranked.isEmpty ? .infinity : ranked[min(wanted, ranked.count) - 1]
+            }
+        }
+        let threshold = usual
+        let (survivors, children) = collect(n) { i, survivors, children in
+            let splat = Splat(at: splats + i * Splat.floatCount), opacity = sigmoid(splat.opacityLogit)
+            guard need(i) >= threshold else {
                 if opacity >= 0.005 { survivors.append(Int32(i)) }
                 return
             }
@@ -52,8 +68,9 @@ enum Densifier {
     }
 
     /// Splits or clones splats that are coarser than the detail they cover, prunes those that are much finer, never
-    /// seen, or hardly matter, then restarts the optimizer. `fraction` of all splats is removed for mattering least.
-    static func restructure(_ state: TrainingState, step: Int, radius: Float, removing fraction: Double) throws {
+    /// seen, or hardly matter, then restarts the optimizer. `fraction` of all splats is removed for mattering least, or more
+    /// if there are more than `atMost`. Those with the largest gradients split first if not all can.
+    static func restructure(_ state: TrainingState, step: Int, radius: Float, removing fraction: Double, atMost: Int = .max) throws {
         struct Decision {
             var prune = false, clone = false, split = false
             var score: Float = .infinity // Loss increase expected from removing the splat, if it may be removed
@@ -83,14 +100,14 @@ enum Densifier {
         }.flatMap { $0 }
 
         var candidates = decisions.indices.filter { decisions[$0].score < .infinity }
-        let removed = min(Int(fraction * Double(n)), candidates.count - 1)
+        let excess = max(n - atMost, 0), share = Int(fraction * Double(n)), removed = min(max(share, excess), candidates.count - 1)
         if removed > 0 {
             candidates.sort { decisions[$0].score < decisions[$1].score }
             for i in candidates[..<removed] { decisions[i].prune = true }
         }
 
         let final = decisions
-        let (survivors, children) = collect(n) { i, survivors, children in
+        let grown = collect(n) { (i: Int, survivors: inout [Int32], children: inout [TrainingState.Child]) in
             var splat = Splat(at: splats + i * Splat.floatCount)
             guard sigmoid(splat.opacityLogit) >= 0.05 else { return }
             splat.opacityLogit = logit(min(sigmoid(splat.opacityLogit), 0.8))
@@ -100,10 +117,31 @@ enum Densifier {
             if final[i].split { appendPieces(of: splat, parent: i, split: details[i].split, probes: probes + i * Detail.cellCount, to: &children) }
             if children.count == before && !final[i].prune { survivors.append(Int32(i)) }
         }
+        var (survivors, children) = grown
+        if survivors.count + children.count > atMost {
+            limit(&survivors, &children, to: atMost) { (i: Int) -> Float in records[i].absoluteGradientSum / Float(max(records[i].views, 1)) }
+        }
         try state.rebuild(survivors: survivors, children: children, step: step)
         state.zeroMoments(step: step)
         state.zeroStatistics()
         for i in 0..<state.model.count { state.densityRecords[i].momentStart = Int32(step) }
+    }
+
+    /// Undoes the splits and clones that are needed least, so that no more than `most` splats are left, if that is enough.
+    private static func limit(_ survivors: inout [Int32], _ children: inout [TrainingState.Child], to most: Int, need: (Int) -> Float) {
+        let stays = Set(survivors)
+        var pieces: [Int32: Int] = [:]
+        for child in children { pieces[child.parent, default: 0] += 1 }
+        let replaced = pieces.keys.count { !stays.contains($0) }
+        var room = most - survivors.count - replaced, undone = Set<Int32>()
+        let ranked: [(parent: Int32, need: Float)] = pieces.keys.sorted().map { (parent: Int32) in (parent, need(Int(parent))) }.sorted { $0.need > $1.need }
+        for (parent, _) in ranked {
+            let count = pieces[parent]!
+            let added = stays.contains(parent) ? count : count - 1
+            if added <= max(room, 0) { room -= added } else { undone.insert(parent) }
+        }
+        children.removeAll { undone.contains($0.parent) }
+        survivors = (survivors + undone.subtracting(stays)).sorted()
     }
 
     /// Cuts a splat into a grid, keeping only the pieces near probes that still lacked detail.

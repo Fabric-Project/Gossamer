@@ -65,7 +65,6 @@ enum PhotoStatus: Equatable {
     var matches = MatchCount.fast
     /// How often photos that could not be tied to the rest are placed again.
     var retries = 1
-    var matchesColors = true
     private(set) var progress: SplatProgress?
     private(set) var splatCount = 0
     /// Known once the photos are placed.
@@ -104,7 +103,7 @@ enum PhotoStatus: Equatable {
 
     var settings: SplatSettings {
         var settings = SplatSettings()
-        (settings.longestSide, settings.matches, settings.retries, settings.matchesColors) = (size.longestSide, matches, retries, matchesColors)
+        (settings.longestSide, settings.matches, settings.retries) = (size.longestSide, matches, retries)
         settings.training.stretch = length.rawValue
         return settings
     }

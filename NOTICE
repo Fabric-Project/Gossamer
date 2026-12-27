@@ -12,6 +12,13 @@ By Jongyoon Kim and Jungdam Won. Licensed under the Apache License, Version 2.0 
 Gossamer implements its training algorithm in Swift and Metal. The schedule, thresholds and density rules follow its source code.
 
 
+PPISP
+https://github.com/nv-tlabs/ppisp
+Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Gossamer implements it in Swift and Metal. The formulas, starting values and weights follow its source code.
+
+
 DINOv3
 https://github.com/facebookresearch/dinov3
 

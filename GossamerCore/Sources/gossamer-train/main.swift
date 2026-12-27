@@ -9,14 +9,14 @@ func fail(_ message: String) -> Never {
     exit(1)
 }
 
-let usage = "usage: gossamer-train <scene folder> [--images images] [--dssim 1] [--coverage 0.7] [--seed 0] [--output splats.ply] [--renders folder] [--profile 1] [--sparse folder with .bin files]"
+let usage = "usage: gossamer-train <scene folder> [--images images] [--dssim 1] [--coverage 0.7] [--seed 0] [--ppisp 1] [--output splats.ply] [--renders folder] [--profile 1] [--sparse folder with .bin files]"
 var arguments = Array(CommandLine.arguments.dropFirst())
 var values: [String: String] = [:]
 var folder: String?
 while let argument = arguments.first {
     arguments.removeFirst()
     if argument.hasPrefix("--") {
-        guard ["--images", "--dssim", "--coverage", "--seed", "--output", "--renders", "--profile", "--sparse"].contains(argument), let value = arguments.first else { fail(usage) }
+        guard ["--images", "--dssim", "--coverage", "--seed", "--ppisp", "--output", "--renders", "--profile", "--sparse"].contains(argument), let value = arguments.first else { fail(usage) }
         arguments.removeFirst()
         values[argument] = value
     } else {
@@ -34,6 +34,7 @@ options.loss.dssim = number("--dssim", 1)
 options.loss.l1 = 1 - options.loss.dssim
 options.coverage = number("--coverage", 0.7)
 options.seed = UInt64(number("--seed", 0))
+options.learnsCameras = number("--ppisp", 0) != 0
 
 do {
     var clock = Date()
@@ -57,7 +58,9 @@ do {
         try trainer.write(to: URL(fileURLWithPath: path))
         print(String(format: "saved \(path) in %.1f s", lap()))
     }
-    let renders = try scene.test.map { try trainer.render($0.camera) }
+    let lenses = try scene.test.map { try trainer.lens(of: $0.url) }
+    try trainer.learnControllers()
+    let renders = try zip(scene.test, lenses).map { try trainer.render($0.camera, lens: $1) }
     if let path = values["--renders"] {
         let directory = URL(fileURLWithPath: path)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

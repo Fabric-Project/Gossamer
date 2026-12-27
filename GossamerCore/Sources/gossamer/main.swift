@@ -15,6 +15,7 @@ usage: gossamer <photos, movies or folders> --model model [--size 1600|full] [--
 --hold-out leaves every nth photo out of training and compares it with a render. --colmap compares the cameras with COLMAP's.
 --cameras saves the cameras in COLMAP's format. --matches is how many details are compared to find the cameras, and
 --retries how often photos that could not be tied to the rest are placed again. --stretch 3 trains 3 times as long.
+--colors off doesn't correct exposure, white balance, vignetting and tone curve.
 """
 var arguments = Array(CommandLine.arguments.dropFirst())
 if arguments.first == "dump-network" { // For Scripts/check-vggt-mu.py
@@ -46,7 +47,10 @@ do {
     if let size = values["--size"] { settings.longestSide = size == "full" ? nil : Int(size) }
     if let share = values["--dssim"].flatMap(Float.init) { (settings.training.loss.dssim, settings.training.loss.l1) = (share, 1 - share) }
     if let coverage = values["--coverage"].flatMap(Float.init) { settings.training.coverage = coverage }
-    if values["--colors"] == "off" { settings.matchesColors = false }
+    if let name = values["--colors"] {
+        guard name == "off" else { fail(usage) }
+        settings.training.learnsCameras = false
+    }
     if let name = values["--matches"] {
         guard let matches = MatchCount(rawValue: name) else { fail(usage) }
         settings.matches = matches
@@ -71,7 +75,7 @@ do {
                      lens[0].camera.focal.x, lens[0].camera.focal.y, lens[0].distortion.k1, lens[0].distortion.k2))
     }
     let changes = found.shots.map { max($0.gain.max(), 1 / $0.gain.min()) - 1 }.sorted(), support = found.shots.map(\.support).sorted()
-    print(String(format: "  colors evened out by %.1f%% median, %.1f%% at most; points per photo %d least, %d median", changes[changes.count / 2] * 100, changes.last! * 100, support[0], support[support.count / 2]))
+    print(String(format: "  colors differ by %.1f%% median, %.1f%% at most; points per photo %d least, %d median", changes[changes.count / 2] * 100, changes.last! * 100, support[0], support[support.count / 2]))
     found.leftOut.forEach { print("  left out: \(photos[$0.photo].name), \($0.reason)") }
     if let folder = values["--colmap"] {
         let scene = try ColmapScene(folder: URL(fileURLWithPath: folder), images: values["--images"] ?? "images", holdOut: false)
@@ -96,7 +100,8 @@ do {
     let measuring = Date(), match = try trainer.photoMatch()
     print(String(format: "photos used for training: PSNR %.2f dB, measured in %.1f s", match, Date().timeIntervalSince(measuring)))
     if !held.isEmpty {
-        let quality = try held.map { ImageQuality(try trainer.render($0.camera), $0.image.photo) }, count = Double(quality.count)
+        try trainer.learnControllers()
+        let quality = try held.map { ImageQuality(try trainer.render($0.camera, lens: $0.lens, exposure: $0.exposure), $0.image.photo) }, count = Double(quality.count)
         print(String(format: "%d held-out photos: PSNR %.2f dB, SSIM %.3f", quality.count, quality.reduce(0) { $0 + $1.psnr } / count, quality.reduce(0) { $0 + $1.ssim } / count))
     }
 } catch { fail("\(error)") }

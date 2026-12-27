@@ -44,6 +44,12 @@ struct Schedule: Sendable {
                              opacity: 0.05, dc: 0.0025, rest: 6.5e-4)
     }
 
+    /// For PPISP. The first photos are too rough to tell what a camera did, and near the end everything should settle.
+    func cameraRate(_ i: Int) -> Double {
+        let t = Double(i) / Double(iterations)
+        return 0.01 * min(1, 0.01 + t * 60) * pow(0.01, t)
+    }
+
     func penalties(_ i: Int) -> Penalties {
         let step = (i - 1) / stretch + 1, afterStructure = step > 200 && step <= 700 ? (step - 1) % 200 + 1 : 0
         return Penalties(scale: step <= 700 ? 1e-7 : 0, entropy: afterStructure > 0 && afterStructure <= 100 && i % 2 == 1 ? 0.03 : 0)

@@ -179,12 +179,7 @@ public final class CameraFinder {
 
     /// A number per photo that says which lens took it, and a guess of its focal lengths in pixels.
     static func lenses(_ infos: [PhotoInfo], _ guesses: [(photo: Int, camera: Camera)]) -> (numbers: [Int], focals: [SIMD2<Float>]) {
-        var known: [PhotoInfo.Lens] = []
-        let numbers = infos.map { info -> Int in
-            if let i = known.firstIndex(of: info.lens) { return i }
-            known.append(info.lens)
-            return known.count - 1
-        }
+        let numbers = PhotoInfo.lenses(infos)
         func diagonal(_ i: Int) -> Float { simd_length(SIMD2(Float(infos[i].width), Float(infos[i].height))) }
         // Focal length over image diagonal, and over what the file says it is for a full-frame camera.
         let relative = guesses.map { ($0.camera.focal.x + $0.camera.focal.y) / 2 / diagonal($0.photo) }

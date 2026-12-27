@@ -8,6 +8,8 @@ public struct TrainingOptions: Sendable {
     /// See `RenderSettings.coverage`.
     public var coverage: Float = 0.7
     public var seed: UInt64 = 0
+    /// Trains this many times as long as InstantGS, at the same pace: every phase gets longer by as much.
+    public var stretch = 1
     public init() {}
 
     public var renderSettings: RenderSettings {
@@ -43,7 +45,7 @@ public final class Trainer {
     private let loss: Loss
     private let optimizer: Optimizer
     private let detail: Detail
-    private let schedule = Schedule()
+    private let schedule: Schedule
     private let radius: Float
     /// Every photo at 1/1, 1/2 and 1/4 size.
     private let targets: [[Target]]
@@ -61,6 +63,7 @@ public final class Trainer {
 
     init(gpu: GPU, photos: [TrainingPhoto], points: [ColmapScene.Point], options: TrainingOptions) throws {
         self.options = options
+        schedule = Schedule(stretch: options.stretch)
         self.gpu = gpu
         processor = try ImageProcessor(gpu: gpu)
         rasterizer = try Rasterizer(gpu: gpu)

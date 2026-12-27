@@ -3,6 +3,15 @@ import GossamerCore
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// How long a splat learns, in multiples of InstantGS's 1000 steps. Its phases depend on each other, so all get longer together.
+enum TrainingLength: Int, CaseIterable, Identifiable {
+    case normal = 1, long = 2, longest = 3
+
+    var id: Self { self }
+    var title: String { (rawValue * 1000).formatted() }
+    var note: String { self == .normal ? "Enough for most." : "More detail. Trains \(rawValue) times as long." }
+}
+
 /// How large the photos are that a splat learns from.
 enum TrainingSize: String, CaseIterable, Identifiable {
     case fast = "Fast", balanced = "Balanced", full = "Full"
@@ -52,6 +61,7 @@ enum PhotoStatus: Equatable {
     /// Share of the movies looked through so far.
     private(set) var readProgress = 0.0
     var size = TrainingSize.balanced
+    var length = TrainingLength.normal
     var matches = MatchCount.fast
     /// How often photos that could not be tied to the rest are placed again.
     var retries = 1
@@ -95,6 +105,7 @@ enum PhotoStatus: Equatable {
     var settings: SplatSettings {
         var settings = SplatSettings()
         (settings.longestSide, settings.matches, settings.retries, settings.matchesColors) = (size.longestSide, matches, retries, matchesColors)
+        settings.training.stretch = length.rawValue
         return settings
     }
 

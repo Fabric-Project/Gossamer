@@ -286,6 +286,7 @@ private struct Sidebar: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 choice("Image Size", $session.size, TrainingSize.allCases, session.size.note) { $0.rawValue }
+                choice("Training Steps", $session.length, TrainingLength.allCases, session.length.note) { $0.title }
                 choice("Pose Match Count", $session.matches, MatchCount.allCases, session.matches.note) { $0.title }
                 choice("Pose Retry", $session.retries, [0, 1, 2], session.retries == 0 ? "Photos that don't fit at first are left out." : "Tries again to place photos that don't fit at first.") { "\($0)" }
                 VStack(alignment: .leading, spacing: 4) {

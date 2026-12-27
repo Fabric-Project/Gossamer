@@ -47,7 +47,7 @@ public final class SplatJob {
         var finding = CameraFinder.Settings()
         (finding.matches, finding.retries) = (settings.matches, settings.retries)
         finder = try CameraFinder(device: device, model: model, settings: finding)
-        estimate = Estimate(photos: photos, longestSide: settings.longestSide, matches: settings.matches)
+        estimate = Estimate(photos: photos, longestSide: settings.longestSide, matches: settings.matches, stretch: settings.training.stretch)
     }
 
     private var estimate: Estimate
@@ -95,7 +95,9 @@ public final class SplatJob {
     }
 
     /// Seconds the whole job will take, before it starts.
-    public static func estimate(photos: [PhotoInfo], settings: SplatSettings) -> Double { Estimate(photos: photos, longestSide: settings.longestSide, matches: settings.matches).total }
+    public static func estimate(photos: [PhotoInfo], settings: SplatSettings) -> Double {
+        Estimate(photos: photos, longestSide: settings.longestSide, matches: settings.matches, stretch: settings.training.stretch).total
+    }
 }
 
 /// Guesses how long each step takes from measurements on an M1 Max, then corrects itself by how long steps really take.
@@ -105,7 +107,7 @@ struct Estimate {
     private var current: SplatStep?
     private var began = Date()
 
-    init(photos: [PhotoInfo], longestSide: Int?, matches: MatchCount = .fast) {
+    init(photos: [PhotoInfo], longestSide: Int?, matches: MatchCount = .fast, stretch: Int = 1) {
         let n = Double(photos.count), core = min(n, Double(VGGTMu.typicalCount))
         func megapixels(_ limit: Int?) -> Double {
             photos.map { p in
@@ -115,7 +117,7 @@ struct Estimate {
         }
         // Comparing more details takes longer, but small photos don't have more.
         let more = min(max((megapixels(1600) - 0.5) / 1.4, 0), 1) * (matches == .fast ? 0 : matches == .balanced ? 0.12 : 0.3)
-        planned = [0.5 + 0.02 * n + 0.028 * core, 2 + (0.06 + 0.07 * megapixels(1600) + more) * n, 24 + 9 * megapixels(longestSide)]
+        planned = [0.5 + 0.02 * n + 0.028 * core, 2 + (0.06 + 0.07 * megapixels(1600) + more) * n, (24 + 9 * megapixels(longestSide)) * Double(stretch)]
     }
 
     var total: Double { planned.reduce(0, +) }

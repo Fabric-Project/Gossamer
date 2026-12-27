@@ -17,7 +17,7 @@ Gossamer is a native app written in Swift and Metal.
 - **Color matching.** Evens out exposure and white balance between photos.
 - **Live preview.** Watch the cameras appear and the splat form, and turn it while it trains.
 - **Clear diagnostics.** See which photos were used, which were left out, and why.
-- **Speed or quality.** Choose the image size, how many details to match, and how often to retry photos that don't fit.
+- **Speed or quality.** Choose the image size, how long to train, how many details to match, and how often to retry photos that don't fit.
 - **Standard export.** A 3DGS `.ply` that opens in Fabric and other splat viewers.
 
 ## Performance
@@ -67,7 +67,8 @@ of a test movie.
 1. **Rough cameras.** VGGT-μ guesses the cameras of up to 100 photos, and tells which photos look alike.
 2. **Exact cameras.** Details matched between similar photos (SIFT) place the rest. Bundle adjustment then solves for all cameras,
    lenses and points together.
-3. **Training.** InstantGS's schedule turns the points into a splat in 1,000 steps.
+3. **Training.** InstantGS's schedule turns the points into a splat in 1,000 steps, or 2,000 or 3,000
+   for more detail.
 
 Images, matching, the network and training all run on the GPU, through Metal and MPSGraph.
 [Development](docs/DEVELOPMENT.md) has the details, command-line tools and tests.

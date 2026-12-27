@@ -11,10 +11,10 @@ func fail(_ message: String) -> Never {
 let usage = """
 usage: gossamer <photos, movies or folders> --model model [--size 1600|full] [--output splats.ply] [--limit photos]
             [--hold-out 8] [--dssim 1] [--coverage 0.7] [--colmap scene folder] [--images images] [--cameras folder] [--colors off]
-            [--matches fast|balanced|high] [--retries 0|1|2] [--train off]
+            [--matches fast|balanced|high] [--retries 0|1|2] [--stretch 1] [--train off]
 --hold-out leaves every nth photo out of training and compares it with a render. --colmap compares the cameras with COLMAP's.
 --cameras saves the cameras in COLMAP's format. --matches is how many details are compared to find the cameras, and
---retries how often photos that could not be tied to the rest are placed again.
+--retries how often photos that could not be tied to the rest are placed again. --stretch 3 trains 3 times as long.
 """
 var arguments = Array(CommandLine.arguments.dropFirst())
 if arguments.first == "dump-network" { // For Scripts/check-vggt-mu.py
@@ -29,7 +29,7 @@ var values: [String: String] = [:], inputs: [URL] = []
 while let argument = arguments.first {
     arguments.removeFirst()
     if argument.hasPrefix("--") {
-        guard ["--model", "--size", "--output", "--limit", "--hold-out", "--dssim", "--coverage", "--colmap", "--images", "--cameras", "--colors", "--matches", "--retries", "--train"].contains(argument),
+        guard ["--model", "--size", "--output", "--limit", "--hold-out", "--dssim", "--coverage", "--colmap", "--images", "--cameras", "--colors", "--matches", "--retries", "--stretch", "--train"].contains(argument),
               let value = arguments.first else { fail(usage) }
         arguments.removeFirst()
         values[argument] = value
@@ -50,6 +50,10 @@ do {
     if let name = values["--matches"] {
         guard let matches = MatchCount(rawValue: name) else { fail(usage) }
         settings.matches = matches
+    }
+    if let text = values["--stretch"] {
+        guard let stretch = Int(text), stretch >= 1 else { fail(usage) }
+        settings.training.stretch = stretch
     }
     if let text = values["--retries"] {
         guard let retries = Int(text), retries >= 0 else { fail(usage) }

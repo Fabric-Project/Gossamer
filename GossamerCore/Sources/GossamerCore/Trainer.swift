@@ -8,15 +8,27 @@ public struct TrainingOptions: Sendable {
     /// See `RenderSettings.coverage`.
     public var coverage: Float = 0.7
     public var seed: UInt64 = 0
-    /// Trains this many times as long as InstantGS, at the same pace: every phase gets longer by as much.
-    public var stretch = 1
+    /// At least the 1000 of InstantGS. With more, every phase gets longer by as much.
+    public var steps = 1000
     /// Learns what the cameras did to the light, so that the splats show none of it. See `PPISP`.
     public var learnsCameras = false
     /// The highest degree of spherical harmonics, from 0 for colors that look the same from everywhere to 3.
     public var degree = 3
     /// How many splats to aim for, or nil for as many as the photos ask for.
     public var splats: Int?
+    /// From 0 to 1: a quarter to four times as many splats as the photos ask for, which is 0.5. Goes no further than memory allows.
+    public var density = 0.5
     public init() {}
+
+    /// Steps per photo that show each photo 14 times. Quality still improves up to 50 times, but gets worse at 180.
+    public static let usualStepsPerPhoto = 4.0, mostStepsPerPhoto = 14.0
+    public static func steps(photos: Int, perPhoto: Double = usualStepsPerPhoto) -> Int {
+        min(max(Int((Double(photos) * perPhoto / 100).rounded()) * 100, 1000), 10_000)
+    }
+    /// How often training looks at each photo.
+    public static func looks(steps: Int, photos: Int) -> Double { Double(steps) * Schedule.photosPerIteration / Double(max(photos, 1)) }
+    /// How many times as many splats as the photos ask for.
+    public static func splatShare(density: Double) -> Double { pow(4, 2 * min(max(density, 0), 1) - 1) }
 
     public var renderSettings: RenderSettings {
         var settings = RenderSettings()
@@ -73,6 +85,10 @@ public final class Trainer {
     private let radius: Float
     /// Every photo at 1/1, 1/2 and 1/4 size.
     private let targets: [[Target]]
+    /// How many splats to aim for, once known
+    private var goal: Int?
+    /// How many there were after the last restructuring
+    private var restructured = 0
     private var random: SeededRandom
     private var stack: [Int] = []
     private var averages: MTLBuffer?
@@ -94,7 +110,8 @@ public final class Trainer {
 
     init(gpu: GPU, photos: [TrainingPhoto], points: [ColmapScene.Point], options: TrainingOptions) throws {
         self.options = options
-        schedule = Schedule(stretch: options.stretch, maxDegree: min(max(options.degree, 0), 3))
+        goal = options.splats
+        schedule = Schedule(iterations: max(options.steps, 1000), maxDegree: min(max(options.degree, 0), 3))
         self.gpu = gpu
         processor = try ImageProcessor(gpu: gpu)
         rasterizer = try Rasterizer(gpu: gpu)
@@ -186,11 +203,14 @@ public final class Trainer {
         if let event = schedule.event(i) {
             try gpu.commit(wait: true)
             switch event {
-            case .structure: try Densifier.restructure(state, step: i, radius: radius, removing: 0.25, atMost: options.splats ?? .max)
+            case .structure:
+                try Densifier.restructure(state, step: i, radius: radius, removing: 0.25, atMost: goal ?? .max)
+                restructured = splatCount
             case .longAxisSplit:
                 // By the same factor each time, for early on it is not yet known where many splats are needed.
-                let growth = options.splats.map { pow(max(Double($0) / Double(max(splatCount, 1)), 1), 1 / Double(schedule.splitsLeft(i))) }
-                try Densifier.splitLongAxes(state, step: i, atLeast: growth.map { $0 > 1 ? Int(Double(splatCount) * $0) : 0 } ?? 0, atMost: options.splats ?? .max)
+                let left = schedule.splitsLeft(i), growth = goal.map { pow(max(Double($0) / Double(max(splatCount, 1)), 1), 1 / Double(left)) }
+                try Densifier.splitLongAxes(state, step: i, atLeast: growth.map { $0 > 1 ? Int(Double(splatCount) * $0) : 0 } ?? 0, atMost: goal ?? .max)
+                if left == 5, options.splats == nil, options.density != 0.5 { goal = goalForDensity() }
             case .opacityDecay: Densifier.decayOpacity(state, step: i)
             case .prune: try Densifier.prune(state)
             }
@@ -199,6 +219,16 @@ public final class Trainer {
             averages = try gpu.buffer("averages", length: state.model.count * 16)
             try optimizer.encodeAverages(state.model, into: averages!, decay: 0)
         }
+    }
+
+    /// How many splats `density` stands for. By now they have split twice since they were last restructured, and how much that added
+    /// tells how many the photos ask for in the end: within 7% on Truck, Stump and Bonsai.
+    private func goalForDensity() -> Int {
+        let usual = 1.2 * Double(splatCount) * Double(splatCount) / Double(max(restructured, 1))
+        // Training takes about 2 KB per splat, and for a moment some more.
+        let others = Double(gpu.device.currentAllocatedSize) - 2000 * Double(splatCount)
+        let most = (0.8 * Double(gpu.device.recommendedMaxWorkingSetSize) - others) / 2200
+        return Int(min(usual * TrainingOptions.splatShare(density: options.density), max(most, usual)))
     }
 
     /// Uses the averaged scales and opacities, which are less noisy than the last ones.

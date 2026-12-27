@@ -55,7 +55,7 @@ public final class SplatJob {
         var finding = CameraFinder.Settings()
         (finding.matches, finding.retries) = (settings.matches, settings.retries)
         finder = try CameraFinder(device: device, model: model, settings: finding)
-        estimate = Estimate(photos: photos, longestSide: settings.longestSide, matches: settings.matches, stretch: settings.training.stretch, splats: settings.training.splats)
+        estimate = Estimate(photos: photos, longestSide: settings.longestSide, matches: settings.matches, training: settings.training)
     }
 
     private var estimate: Estimate
@@ -112,7 +112,7 @@ public final class SplatJob {
 
     /// Seconds the whole job will take, before it starts.
     public static func estimate(photos: [PhotoInfo], settings: SplatSettings) -> Double {
-        Estimate(photos: photos, longestSide: settings.longestSide, matches: settings.matches, stretch: settings.training.stretch, splats: settings.training.splats).total
+        Estimate(photos: photos, longestSide: settings.longestSide, matches: settings.matches, training: settings.training).total
     }
 }
 
@@ -123,7 +123,7 @@ struct Estimate {
     private var current: SplatStep?
     private var began = Date()
 
-    init(photos: [PhotoInfo], longestSide: Int?, matches: MatchCount = .fast, stretch: Int = 1, splats: Int? = nil) {
+    init(photos: [PhotoInfo], longestSide: Int?, matches: MatchCount = .fast, training: TrainingOptions = TrainingOptions()) {
         let n = Double(photos.count), core = min(n, Double(VGGTMu.typicalCount))
         func megapixels(_ limit: Int?) -> Double {
             photos.map { p in
@@ -133,7 +133,8 @@ struct Estimate {
         }
         // Comparing more details takes longer, but small photos don't have more.
         let more = min(max((megapixels(1600) - 0.5) / 1.4, 0), 1) * (matches == .fast ? 0 : matches == .balanced ? 0.12 : 0.3)
-        planned = [0.5 + 0.02 * n + 0.028 * core, 2 + (0.06 + 0.07 * megapixels(1600) + more) * n, (11.5 + 8.5 * megapixels(longestSide)) * Double(stretch) * pow(Double(splats ?? 900_000) / 900_000, 0.33)]
+        let splats = training.splats.map { Double($0) / 900_000 } ?? TrainingOptions.splatShare(density: training.density)
+        planned = [0.5 + 0.02 * n + 0.028 * core, 2 + (0.06 + 0.07 * megapixels(1600) + more) * n, (11.5 + 8.5 * megapixels(longestSide)) * Double(training.steps) / 1000 * pow(splats, splats < 1 ? 0.24 : 0.4)]
     }
 
     /// Share of the training time that is over after a share of the iterations. Those in the middle take longest: all four photos of a batch are

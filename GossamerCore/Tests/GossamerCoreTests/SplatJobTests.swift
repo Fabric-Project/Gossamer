@@ -56,7 +56,9 @@ import simd
 
 @Suite struct EstimateTests {
     @Test func longerTrainingTakesLonger() {
-        let normal = Estimate(photos: [], longestSide: 1000), long = Estimate(photos: [], longestSide: 1000, stretch: 3)
+        var training = TrainingOptions()
+        training.steps = 3000
+        let normal = Estimate(photos: [], longestSide: 1000), long = Estimate(photos: [], longestSide: 1000, training: training)
         #expect(long.planned[2] == 3 * normal.planned[2] && long.planned[..<2] == normal.planned[..<2])
     }
 

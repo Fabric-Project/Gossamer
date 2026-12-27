@@ -11,12 +11,13 @@ func fail(_ message: String) -> Never {
 let usage = """
 usage: gossamer <photos, movies or folders> --model model [--size 1600|full] [--output splats.ply] [--limit photos]
             [--hold-out 8] [--dssim 1] [--coverage 0.7] [--colmap scene folder] [--images images] [--cameras folder] [--colors off]
-            [--matches fast|balanced|high] [--retries 0|1|2] [--stretch 1] [--train off] [--lens automatic|normal|fisheye|360]
-            [--frames count] [--degree 0|1|2|3] [--splats count]
+            [--matches fast|balanced|high] [--retries 0|1|2] [--steps count] [--train off] [--lens automatic|normal|fisheye|360]
+            [--frames count] [--degree 0|1|2|3] [--splats count] [--density 0.5]
 --hold-out leaves every nth photo out of training and compares it with a render. --colmap compares the cameras with COLMAP's.
 --cameras saves the cameras in COLMAP's format. --matches is how many details are compared to find the cameras, and
---retries how often photos that could not be tied to the rest are placed again. --stretch 3 trains 3 times as long.
---frames is how many to take of a movie, --degree how much colors may depend on the direction, and --splats how many to aim for.
+--retries how often photos that could not be tied to the rest are placed again. --steps is how long to train, 4 per photo if not given.
+--frames is how many to take of a movie, --degree how much colors may depend on the direction, --splats how many to aim for,
+and --density 0 to 1 a quarter to four times as many as the photos ask for.
 --lens tells what took the photos, if Gossamer doesn't see it itself. --colors off doesn't correct exposure, white balance, vignetting and tone curve.
 """
 var arguments = Array(CommandLine.arguments.dropFirst())
@@ -32,7 +33,7 @@ var values: [String: String] = [:], inputs: [URL] = []
 while let argument = arguments.first {
     arguments.removeFirst()
     if argument.hasPrefix("--") {
-        guard ["--model", "--size", "--output", "--limit", "--hold-out", "--dssim", "--coverage", "--colmap", "--images", "--cameras", "--colors", "--matches", "--retries", "--stretch", "--train", "--lens", "--frames", "--degree", "--splats"].contains(argument),
+        guard ["--model", "--size", "--output", "--limit", "--hold-out", "--dssim", "--coverage", "--colmap", "--images", "--cameras", "--colors", "--matches", "--retries", "--steps", "--density", "--train", "--lens", "--frames", "--degree", "--splats"].contains(argument),
               let value = arguments.first else { fail(usage) }
         arguments.removeFirst()
         values[argument] = value
@@ -65,9 +66,10 @@ do {
         guard let matches = MatchCount(rawValue: name) else { fail(usage) }
         settings.matches = matches
     }
-    if let text = values["--stretch"] {
-        guard let stretch = Int(text), stretch >= 1 else { fail(usage) }
-        settings.training.stretch = stretch
+    settings.training.steps = count("--steps", 1000...) ?? TrainingOptions.steps(photos: photos.count)
+    if let text = values["--density"] {
+        guard let density = Double(text), 0...1 ~= density else { fail(usage) }
+        settings.training.density = density
     }
     if let text = values["--retries"] {
         guard let retries = Int(text), retries >= 0 else { fail(usage) }

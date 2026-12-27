@@ -414,15 +414,12 @@ private struct Sidebar: View {
                        "To find where each picture was taken, Gossamer looks for the same details in several of them. This is how many it compares. More can help if pictures overlap little.") { $0.title }
                 choice("Pose Retry", $session.retries, [0, 1, 2], session.retries == 0 ? "Pictures that don't fit at first are left out." : "Tries again to place pictures that don't fit at first.",
                        "Some pictures can't be tied to the rest at first. This is how often Gossamer tries again once it knows more. It takes no time if all of them fit.") { "\($0)" }
-                choice("Training Steps", $session.length, TrainingLength.allCases, session.length.note,
-                       "How long the splat learns from the pictures. More steps bring out more detail. The time grows with them.") { $0.title }
+                amount("Training Steps", $session.stepsPerPhoto, session.stepsRange, usual: TrainingOptions.usualStepsPerPhoto, stepsNote,
+                       "How long the splat learns from the pictures. Auto takes 4 steps per picture, and at least 1,000, so that a large set gets as much attention as a small one. More brings out detail, but the time grows with it. With few pictures, more makes other views worse, so the slider stops before that.")
                 choice("Color Detail (SH)", $session.degree, [0, 1, 2, 3], Self.degreeNote(session.degree),
                        "How much a color may change with the direction you look from, as on shiny things. This is the degree of the spherical harmonics. Lower ones make smaller files.") { "\($0)" }
-                choice("Splat Count", $session.splats, [nil, 250_000, 500_000, 1_000_000, 2_000_000] as [Int?],
-                       session.splats == nil ? "As many as the pictures ask for." : "Aims for \(session.splats!.formatted()). The result may differ.",
-                       "How many splats to aim for. With fewer, they go where they are needed most, and the file gets smaller. More take longer and need more memory, and don't always look better.") {
-                    $0.map { $0 < 1_000_000 ? "\($0 / 1000)K" : "\($0 / 1_000_000)M" } ?? "Auto"
-                }
+                amount("Splat Density", $session.density, 0...1, usual: 0.5, densityNote,
+                       "How many splats to make, compared with what the scene asks for. That is known once part of the training is done. Fewer go where they are needed most, and make a smaller file. More take longer and need more memory, and don't always look better.")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -433,6 +430,17 @@ private struct Sidebar: View {
                 .disabled(session.photos.count < 3 || session.isReading)
             note(Self.duration(session.estimate))
         }
+    }
+
+    private var stepsNote: String {
+        guard !session.photos.isEmpty else { return "Depends on how many pictures there are." }
+        let looks = Int(TrainingOptions.looks(steps: session.steps, photos: session.photos.count).rounded())
+        return "\(session.steps.formatted()) steps for \(session.count(session.photos.count)). Sees each \(looks == 1 ? "once" : "about \(looks) times")."
+    }
+
+    private var densityNote: String {
+        let share = TrainingOptions.splatShare(density: session.density)
+        return share == 1 ? "As many splats as the scene asks for." : "About \(share.formatted(.number.precision(.significantDigits(2))))× as many splats as the scene asks for."
     }
 
     private static func degreeNote(_ degree: Int) -> String {
@@ -457,6 +465,33 @@ private struct Sidebar: View {
                 InfoButton(title: title, text: about)
             }
             Picker(title, selection: value) { ForEach(all, id: \.self) { Text(name($0)).tag(Value?.some($0)) } }.pickerStyle(.segmented).labelsHidden().controlSize(.small)
+            note(text)
+        }
+    }
+
+    /// A slider whose steps feel alike: each multiplies what it stands for. It can't move if `range` is nil.
+    private func amount(_ title: String, _ value: Binding<Double>, _ range: ClosedRange<Double>?, usual: Double, _ text: String, _ about: String) -> some View {
+        let isLinear = range?.lowerBound == 0, bounds = range ?? 0...1
+        func place(_ x: Double) -> Double { isLinear ? x : log(max(x, 1e-9) / bounds.lowerBound) / log(bounds.upperBound / bounds.lowerBound) }
+        let place = Binding<Double>(get: { range == nil ? 0 : min(max(place(value.wrappedValue), 0), 1) }, set: { new in
+            let rest = min(max(place(usual), 0), 1)
+            value.wrappedValue = abs(new - rest) < 0.02 ? usual : isLinear ? (new * 100).rounded() / 100 : bounds.lowerBound * pow(bounds.upperBound / bounds.lowerBound, new)
+        })
+        return VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Text(title).font(.headline)
+                Spacer()
+                if value.wrappedValue == usual { Text("Auto").font(.caption).foregroundStyle(.secondary) } else {
+                    Button("Auto") { value.wrappedValue = usual }.buttonStyle(.link).font(.caption).help("Back to Auto")
+                }
+                InfoButton(title: title, text: about)
+            }
+            HStack(spacing: 8) {
+                Text("Less").font(.caption2).foregroundStyle(.secondary)
+                Slider(value: place, in: 0...1).labelsHidden().accessibilityLabel(title).accessibilityValue(text)
+                Text("More").font(.caption2).foregroundStyle(.secondary)
+            }
+            .controlSize(.small).disabled(range == nil)
             note(text)
         }
     }

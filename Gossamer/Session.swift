@@ -7,22 +7,13 @@ import UniformTypeIdentifiers
 enum Preset: String, CaseIterable {
     case fast = "Fast", balanced = "Balanced", full = "Full"
 
-    var values: (size: TrainingSize, matches: MatchCount, retries: Int, length: TrainingLength) {
+    var values: (size: TrainingSize, matches: MatchCount, retries: Int, stepsPerPhoto: Double) {
         switch self {
-        case .fast: (.fast, .fast, 0, .normal)
-        case .balanced: (.balanced, .fast, 1, .normal)
-        case .full: (.full, .high, 2, .longest)
+        case .fast: (.fast, .fast, 0, TrainingOptions.usualStepsPerPhoto)
+        case .balanced: (.balanced, .fast, 1, TrainingOptions.usualStepsPerPhoto)
+        case .full: (.full, .high, 2, 3 * TrainingOptions.usualStepsPerPhoto)
         }
     }
-}
-
-/// How long a splat learns, in multiples of InstantGS's 1000 steps. Its phases depend on each other, so all get longer together.
-enum TrainingLength: Int, CaseIterable, Identifiable {
-    case normal = 1, long = 2, longest = 3
-
-    var id: Self { self }
-    var title: String { (rawValue * 1000).formatted() }
-    var note: String { self == .normal ? "Enough for most." : "More detail. Trains \(rawValue) times as long." }
 }
 
 /// How large the photos are that a splat learns from.
@@ -86,7 +77,8 @@ enum PhotoStatus: Equatable {
     /// Share of the movies looked through so far.
     private(set) var readProgress = 0.0
     var size = TrainingSize.balanced
-    var length = TrainingLength.normal
+    /// How long to train. The number of photos then tells how many steps that is.
+    var stepsPerPhoto = TrainingOptions.usualStepsPerPhoto
     var lens = LensKind.automatic { didSet { if lens != oldValue { arrange() } } }
     var matches = MatchCount.fast
     /// How often photos that could not be tied to the rest are placed again.
@@ -95,12 +87,12 @@ enum PhotoStatus: Equatable {
     var frames: Int? { didSet { if frames != oldValue { pickFrames() } } }
     /// The highest degree of spherical harmonics.
     var degree = 3
-    /// How many splats to aim for, or nil for as many as the photos ask for.
-    var splats: Int?
+    /// See `TrainingOptions.density`.
+    var density = 0.5
     /// The preset that all settings are those of, or nil if none.
     var preset: Preset? {
-        get { Preset.allCases.first { $0.values == (size, matches, retries, length) } }
-        set { if let newValue { (size, matches, retries, length) = newValue.values } }
+        get { Preset.allCases.first { $0.values == (size, matches, retries, stepsPerPhoto) } }
+        set { if let newValue { (size, matches, retries, stepsPerPhoto) = newValue.values } }
     }
     private(set) var progress: SplatProgress?
     private(set) var splatCount = 0
@@ -145,8 +137,15 @@ enum PhotoStatus: Equatable {
     var settings: SplatSettings {
         var settings = SplatSettings()
         (settings.longestSide, settings.matches, settings.retries) = (size.longestSide, matches, retries)
-        (settings.training.stretch, settings.training.degree, settings.training.splats) = (length.rawValue, degree, splats)
+        (settings.training.steps, settings.training.degree, settings.training.density) = (steps, degree, density)
         return settings
+    }
+
+    var steps: Int { TrainingOptions.steps(photos: photos.count, perPhoto: stepsPerPhoto) }
+    /// The steps per photo that make a difference: fewer or more would hit the limits. Nil if none do.
+    var stepsRange: ClosedRange<Double>? {
+        let n = Double(max(photos.count, 1)), least = max(1000 / n, 1), most = min(10_000 / n, TrainingOptions.mostStepsPerPhoto)
+        return photos.isEmpty || most < 1.05 * least ? nil : least...most
     }
 
     var estimate: Double { SplatJob.estimate(photos: photos, settings: settings) }

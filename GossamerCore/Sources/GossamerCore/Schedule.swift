@@ -1,7 +1,7 @@
 import Foundation
 
-/// What InstantGS does at each of its 1000 iterations, or `stretch` times as many. Iterations count from 1, and the last
-/// one is `iterations - 1`.
+/// What InstantGS does at each of its 1000 iterations, spread over at least as many. Iterations count from 1, and the
+/// last one is `iterations - 1`.
 struct Schedule: Sendable {
     enum Event: Equatable, Sendable {
         /// Splits, clones and prunes splats by how well they fit the detail in the photos.
@@ -12,34 +12,36 @@ struct Schedule: Sendable {
         case prune
     }
 
-    var stretch = 1
+    var iterations = 1000
     /// The highest degree of the harmonics, which let colors depend on the direction.
     var maxDegree = 3
-    var iterations: Int { 1000 * stretch }
+    /// Photos seen per iteration, on average.
+    static let photosPerIteration = 3.6
+    /// The iteration of InstantGS that `i` stands for.
+    private func usual(_ i: Int) -> Int { i * 1000 / iterations }
     /// Final opacities and scales are averages over the iterations after this one.
-    var averagingStart: Int { 750 * stretch }
+    var averagingStart: Int { (750 * iterations + 999) / 1000 }
     let averagingDecay: Float = 0.98
 
-    func batch(_ i: Int) -> Int { i < 800 * stretch ? 4 : 2 }
-    func downscale(_ i: Int) -> Int { i < 400 * stretch ? 4 : i < 600 * stretch ? 2 : 1 }
-    func degree(_ i: Int) -> Int { min(i < 150 * stretch ? 0 : i < 350 * stretch ? 1 : i < 550 * stretch ? 2 : 3, maxDegree) }
+    func batch(_ i: Int) -> Int { usual(i) < 800 ? 4 : 2 }
+    func downscale(_ i: Int) -> Int { usual(i) < 400 ? 4 : usual(i) < 600 ? 2 : 1 }
+    func degree(_ i: Int) -> Int { min(usual(i) < 150 ? 0 : usual(i) < 350 ? 1 : usual(i) < 550 ? 2 : 3, maxDegree) }
     /// How often splats will still split along their longest axis, from iteration `i` on.
     func splitsLeft(_ i: Int) -> Int { (i..<iterations).count { event($0) == .longAxisSplit } }
 
     func event(_ i: Int) -> Event? {
-        guard i % stretch == 0 else { return nil }
-        let i = i / stretch
-        return switch i {
+        guard usual(i) != usual(i - 1) else { return nil }
+        return switch usual(i) {
         case 200, 400, 600: .structure
-        case 80...680 where i % 40 == 0: .longAxisSplit
+        case 80...680 where usual(i) % 40 == 0: .longAxisSplit
         case 250, 450, 650: .opacityDecay
         case 500, 750: .prune
         default: nil
         }
     }
 
-    func collectsDensityStatistics(_ i: Int) -> Bool { i <= 680 * stretch }
-    func collectsDetailStatistics(_ i: Int) -> Bool { i <= 600 * stretch && i % 20 == 0 }
+    func collectsDensityStatistics(_ i: Int) -> Bool { i * 1000 <= 680 * iterations }
+    func collectsDetailStatistics(_ i: Int) -> Bool { i * 1000 <= 600 * iterations && i % 20 == 0 }
 
     func rates(_ i: Int, radius: Float) -> LearningRates {
         let t = Float(i) / Float(iterations)
@@ -55,7 +57,7 @@ struct Schedule: Sendable {
     }
 
     func penalties(_ i: Int) -> Penalties {
-        let step = (i - 1) / stretch + 1, afterStructure = step > 200 && step <= 700 ? (step - 1) % 200 + 1 : 0
+        let step = usual(i - 1) + 1, afterStructure = step > 200 && step <= 700 ? (step - 1) % 200 + 1 : 0
         return Penalties(scale: step <= 700 ? 1e-7 : 0, entropy: afterStructure > 0 && afterStructure <= 100 && i % 2 == 1 ? 0.03 : 0)
     }
 }

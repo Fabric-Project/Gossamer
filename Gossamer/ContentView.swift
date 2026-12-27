@@ -346,7 +346,7 @@ private struct LossGraph: View {
         if losses.count > 1 {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text("Loss").font(.headline)
+                    Text("Loss").font(.sectionTitle)
                     Spacer()
                     InfoButton(title: "Loss", text: "How far the splat still is from its photos. Lower is better. It jumps up on the way when training turns to larger pictures, which show more detail to learn, or adds and removes splats.")
                 }
@@ -376,6 +376,11 @@ private struct InfoButton: View {
                 .padding(14).frame(width: 260, alignment: .leading)
             }
     }
+}
+
+private extension Font {
+    /// A little smaller than a headline
+    static let sectionTitle = Font.callout.weight(.semibold)
 }
 
 private struct Sidebar: View {
@@ -460,7 +465,7 @@ private struct Sidebar: View {
     private func choice<Value: Hashable>(_ title: String, _ value: Binding<Value?>, _ all: [Value], _ text: String, _ about: String, name: @escaping (Value) -> String) -> some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
-                Text(title).font(.headline)
+                Text(title).font(title == "Preset" ? .headline : .sectionTitle)
                 Spacer()
                 InfoButton(title: title, text: about)
             }
@@ -479,7 +484,7 @@ private struct Sidebar: View {
         })
         return VStack(alignment: .leading, spacing: 9) {
             HStack {
-                Text(title).font(.headline)
+                Text(title).font(.sectionTitle)
                 Spacer()
                 if value.wrappedValue == usual { Text("Auto").font(.caption).foregroundStyle(.secondary) } else {
                     Button("Auto") { value.wrappedValue = usual }.buttonStyle(.link).font(.caption).help("Back to Auto")

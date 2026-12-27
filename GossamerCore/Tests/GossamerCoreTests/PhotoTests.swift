@@ -118,6 +118,33 @@ extension Photo {
     }
 
     /// All 8 ways a camera can note how it was held, compared with how macOS turns the photo.
+    /// Colors are linear, and may be brighter than white.
+    @Test(arguments: [("exr", CGColorSpace.extendedLinearSRGB as String), ("tiff", CGColorSpace.linearSRGB as String)]) func readsLinearLight(type: String, name: String) throws {
+        let isEXR = type == "exr", width = 256, height = 16, url = temporary("light." + type), space = CGColorSpace(name: name as CFString)!
+        defer { try? FileManager.default.removeItem(at: url) }
+        // All 256 values of gray. Of the last rows in EXR, half is 8 times as bright as white.
+        func light(_ x: Int, _ y: Int) -> Float { let v = Float(x) / 255; return isEXR && y >= 12 && x >= 128 ? 8 : v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
+        var image: CGImage
+        let floats: [Float] = (0..<height).flatMap { y in (0..<width).flatMap { x in [light(x, y), light(x, y), light(x, y), Float(1)] } }
+        if isEXR {
+            image = CGImage(width: width, height: height, bitsPerComponent: 32, bitsPerPixel: 128, bytesPerRow: width * 16, space: space,
+                            bitmapInfo: [CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue), .floatComponents, .byteOrder32Little],
+                            provider: CGDataProvider(data: floats.withUnsafeBytes { Data($0) } as CFData)!, decode: nil, shouldInterpolate: false, intent: .defaultIntent)!
+        } else {
+            image = CGImage(width: width, height: height, bitsPerComponent: 16, bitsPerPixel: 64, bytesPerRow: width * 8, space: space,
+                            bitmapInfo: [CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue), .byteOrder16Little],
+                            provider: CGDataProvider(data: floats.map { UInt16($0 * 65535 + 0.5) }.withUnsafeBytes { Data($0) } as CFData)!, decode: nil, shouldInterpolate: false, intent: .defaultIntent)!
+        }
+        let file = CGImageDestinationCreateWithURL(url as CFURL, (isEXR ? "com.ilm.openexr-image" : "public.tiff") as CFString, 1, nil)!
+        CGImageDestinationAddImage(file, image, nil)
+        #expect(CGImageDestinationFinalize(file))
+        let read = try whole(url)
+        for y in [0, 15] { for x in 0..<width {
+            let expected = light(x, y) > 1 ? 255 : x
+            #expect(abs(Int(read.rgba[(y * width + x) * 4]) - expected) <= 1, "\(x), \(y)")
+        } }
+    }
+
     @Test func turnsPhotosUpright() throws {
         let photo = try Photo(contentsOf: Self.url).referenceTriangle(200, 112)
         for value in UInt32(1)...8 {

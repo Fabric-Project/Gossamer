@@ -1,0 +1,62 @@
+# Gossamer Capture: design
+
+**Goal:** an iPhone app that films a scene with two rear cameras and LiDAR, and either makes a splat of it on the phone (3D), or records one
+view of a moving scene together with other iPhones (4D), for Gossamer on a Mac to train.
+
+## Decisions
+
+| Question | Choice | Why |
+|---|---|---|
+| Which cameras | The LiDAR depth camera, which includes the wide one, plus telephoto or ultra wide | The wide camera can't run next to it: it is the same camera. What a phone allows is asked of it (`supportedMultiCamDeviceSets`), with fallbacks |
+| Depth in the file | Its own movie track of raw 16-bit floats, in meters | Lossless without a copy, about 5 MB/s. In a test, Apple's depth HEVC was off by 5 to 90 cm |
+| Clock | Cristian's algorithm against the main phone, over Multipeer Connectivity | Bluetooth and Wi-Fi, with or without a network. The answer with the shortest way back is the best one, and its error is known |
+| Start | "Record at this time", 1.5 s ahead | However long the message takes, all start at the same moment. Second 0 of every movie is that moment |
+| Sound | Uncompressed, one channel | For lining up movies by sound, codecs would add their own delay |
+| LiDAR in training | Starting points, and a depth loss | It feeds what the `4DGS` branch built for Depth Anything 3 |
+
+Not in this version: matching shutters between phones (they stay up to half a frame apart, and the file says by how much), cameras found from
+motion data (it is only recorded), copying takes from phone to phone.
+
+## Parts
+
+| Part | Where | What it does |
+|---|---|---|
+| `CaptureFile` | `GossamerCore/Capture` | The file format, and reading it. Everything else in Gossamer sees only this |
+| `SharedClock`, `Rig` | `GossamerCapture` in the package | Time and takes between phones. Knows nothing of cameras or of Multipeer Connectivity, so tests run on a Mac |
+| `MultipeerLink` | same | Finds phones and carries messages |
+| `CaptureWriter` | same | Writes a take. Runs on a Mac too |
+| `CameraRig`, `MotionSource` | same, iOS only | Cameras, microphone, motion |
+| Gossamer Capture.app | `GossamerCapture/` | The window |
+
+## The file
+
+One `.mov` per phone and take. Other apps see an ordinary movie, for only the first track is enabled.
+
+1. Wide video, HEVC. No frame reordering, a key frame every second, SDR.
+2. Telephoto or ultra wide video, the same.
+3. LiDAR depth, `hdep`, unfiltered: unknown is NaN or 0.
+4. Sound.
+5. Timecode: the time of day by the main phone's clock, in 1/240 s. Gossamer lines movies up by it.
+6. Motion, 100 times a second: turning, acceleration, gravity and attitude.
+7. Lenses: focal length, center, exposure, ISO and focus of both, whenever they change.
+8. Clock: how far this phone's clock was off from the main one, and how sure that is, twice a second.
+
+What doesn't change is in the movie's metadata as JSON: phone, take, cameras, and where they sit on the phone.
+
+## From lens to disk
+
+- Frames are never copied or converted. The camera fills IOSurfaces from its own pool, and the HEVC encoder reads the same surfaces. They are
+  in the format that both prefer: 4:2:0 with Apple's lossless compression, or without it if the phone doesn't offer that.
+- All outputs arrive on one queue, which only hands them on. Nothing else runs there, or the camera's pool would run dry.
+- `AVCaptureDataOutputSynchronizer` pairs depth with the wide frame of the same moment. The other camera has its own shutter, so waiting for it
+  would only hold on to buffers.
+- Times are the camera's own. The session's clock may be the microphone's, so what comes from elsewhere is converted to it.
+- Formats must fit `hardwareCost`. If they don't, the next smaller ones are tried.
+- Stabilization is off, for it bends the picture. Focus, exposure and white balance are locked while recording.
+- If the encoder falls behind, frames are dropped and counted. The camera is never blocked.
+
+## Sessions
+
+One phone leads, others join it. Messages say how things are, not what to do: "the take is this one, from then until then". The main phone
+repeats that every second, so a lost message or a phone that was away for a moment does no harm. A phone that loses the main one goes on
+recording until someone stops it.

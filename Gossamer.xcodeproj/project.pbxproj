@@ -8,16 +8,50 @@
 
 /* Begin PBXBuildFile section */
 		4B0000000000000000000001 /* GossamerCore in Frameworks */ = {isa = PBXBuildFile; productRef = 4B0000000000000000000002 /* GossamerCore */; };
+		4B0000000000000000000101 /* GossamerCore in Frameworks */ = {isa = PBXBuildFile; productRef = 4B0000000000000000000102 /* GossamerCore */; };
+		4B0000000000000000000103 /* GossamerCapture in Frameworks */ = {isa = PBXBuildFile; productRef = 4B0000000000000000000104 /* GossamerCapture */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		4B0000000000000000000003 /* Gossamer.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Gossamer.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		4B0000000000000000000105 /* Gossamer Capture.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Gossamer Capture.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		4B0000000000000000000106 /* Exceptions for "Gossamer" folder in "Gossamer Capture" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				AppIcon.icon,
+				SplatEngine.swift,
+				Viewport.swift,
+			);
+			target = 4B0000000000000000000108 /* Gossamer Capture */;
+		};
+		4B0000000000000000000107 /* Exceptions for "GossamerCapture" folder in "Gossamer Capture" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				GossamerCapture.entitlements,
+				Info.plist,
+			);
+			target = 4B0000000000000000000108 /* Gossamer Capture */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		4B0000000000000000000004 /* Gossamer */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				4B0000000000000000000106 /* Exceptions for "Gossamer" folder in "Gossamer Capture" target */,
+			);
 			path = Gossamer;
+			sourceTree = "<group>";
+		};
+		4B0000000000000000000109 /* GossamerCapture */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				4B0000000000000000000107 /* Exceptions for "GossamerCapture" folder in "Gossamer Capture" target */,
+			);
+			path = GossamerCapture;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -31,6 +65,15 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		4B000000000000000000010A /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				4B0000000000000000000101 /* GossamerCore in Frameworks */,
+				4B0000000000000000000103 /* GossamerCapture in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -38,6 +81,7 @@
 			isa = PBXGroup;
 			children = (
 				4B0000000000000000000004 /* Gossamer */,
+				4B0000000000000000000109 /* GossamerCapture */,
 				4B0000000000000000000006 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -46,6 +90,7 @@
 			isa = PBXGroup;
 			children = (
 				4B0000000000000000000003 /* Gossamer.app */,
+				4B0000000000000000000105 /* Gossamer Capture.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -77,6 +122,31 @@
 			productReference = 4B0000000000000000000003 /* Gossamer.app */;
 			productType = "com.apple.product-type.application";
 		};
+		4B0000000000000000000108 /* Gossamer Capture */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 4B000000000000000000010B /* Build configuration list for PBXNativeTarget "Gossamer Capture" */;
+			buildPhases = (
+				4B000000000000000000010C /* Sources */,
+				4B000000000000000000010A /* Frameworks */,
+				4B000000000000000000010D /* Resources */,
+				4B000000000000000000010E /* Copy the model */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				4B0000000000000000000109 /* GossamerCapture */,
+			);
+			name = "Gossamer Capture";
+			packageProductDependencies = (
+				4B0000000000000000000102 /* GossamerCore */,
+				4B0000000000000000000104 /* GossamerCapture */,
+			);
+			productName = "Gossamer Capture";
+			productReference = 4B0000000000000000000105 /* Gossamer Capture.app */;
+			productType = "com.apple.product-type.application";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -103,12 +173,20 @@
 			projectRoot = "";
 			targets = (
 				4B000000000000000000000A /* Gossamer */,
+				4B0000000000000000000108 /* Gossamer Capture */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
 		4B0000000000000000000009 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		4B000000000000000000010D /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -134,10 +212,33 @@
 			shellPath = /bin/sh;
 			shellScript = "# In Git LFS. A clone of the file takes no extra space.\nif [ ! -f \"$SCRIPT_INPUT_FILE_0\" ] || [ \"$(stat -f %z \"$SCRIPT_INPUT_FILE_0\")\" -lt 1000000 ]; then\n  echo \"error: $SCRIPT_INPUT_FILE_0 is not downloaded. Run 'git lfs install' and 'git lfs pull' in the repository.\"\n  exit 1\nfi\ncp -fc \"$SCRIPT_INPUT_FILE_0\" \"$SCRIPT_OUTPUT_FILE_0\" || cp -f \"$SCRIPT_INPUT_FILE_0\" \"$SCRIPT_OUTPUT_FILE_0\"\n";
 		};
+		4B000000000000000000010E /* Copy the model */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/Model/vggt-mu-half.safetensors",
+			);
+			name = "Copy the model";
+			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/vggt-mu-half.safetensors",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "# In Git LFS. A clone of the file takes no extra space.\nif [ ! -f \"$SCRIPT_INPUT_FILE_0\" ] || [ \"$(stat -f %z \"$SCRIPT_INPUT_FILE_0\")\" -lt 1000000 ]; then\n  echo \"error: $SCRIPT_INPUT_FILE_0 is not downloaded. Run 'git lfs install' and 'git lfs pull' in the repository.\"\n  exit 1\nfi\ncp -fc \"$SCRIPT_INPUT_FILE_0\" \"$SCRIPT_OUTPUT_FILE_0\" || cp -f \"$SCRIPT_INPUT_FILE_0\" \"$SCRIPT_OUTPUT_FILE_0\"\n";
+		};
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		4B0000000000000000000007 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		4B000000000000000000010C /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -220,6 +321,82 @@
 			};
 			name = Release;
 		};
+		4B000000000000000000010F /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = GossamerCapture/GossamerCapture.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = SHG3AW6YV7;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = GossamerCapture/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "Gossamer Capture";
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.photography";
+				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
+				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "To find other iPhones and record together with them.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "To film what becomes a splat.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "To find other iPhones and record together with them.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Sound helps to line up the movies of several iPhones.";
+				INFOPLIST_KEY_NSMotionUsageDescription = "How the iPhone moved helps to tell where it filmed from.";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIFileSharingEnabled = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UIRequiresFullScreen = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1;
+				PRODUCT_BUNDLE_IDENTIFIER = graphics.fabric.gossamer.capture;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		4B0000000000000000000110 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = GossamerCapture/GossamerCapture.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = SHG3AW6YV7;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = GossamerCapture/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "Gossamer Capture";
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.photography";
+				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
+				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "To find other iPhones and record together with them.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "To film what becomes a splat.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "To find other iPhones and record together with them.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Sound helps to line up the movies of several iPhones.";
+				INFOPLIST_KEY_NSMotionUsageDescription = "How the iPhone moved helps to tell where it filmed from.";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIFileSharingEnabled = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UIRequiresFullScreen = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1;
+				PRODUCT_BUNDLE_IDENTIFIER = graphics.fabric.gossamer.capture;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -241,6 +418,15 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		4B000000000000000000010B /* Build configuration list for PBXNativeTarget "Gossamer Capture" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				4B000000000000000000010F /* Debug */,
+				4B0000000000000000000110 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
@@ -254,6 +440,14 @@
 		4B0000000000000000000002 /* GossamerCore */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = GossamerCore;
+		};
+		4B0000000000000000000102 /* GossamerCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = GossamerCore;
+		};
+		4B0000000000000000000104 /* GossamerCapture */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = GossamerCapture;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

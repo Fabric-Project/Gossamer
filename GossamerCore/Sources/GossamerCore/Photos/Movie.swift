@@ -82,10 +82,12 @@ enum Movie {
     /// Frames that can be read without the ones before them, up to `most`, or evenly spaced ones if there are few.
     private static func quickTimes(_ url: URL, _ length: Double, most: Int) -> [CMTime] {
         nonisolated(unsafe) var times: [CMTime] = []
+        #if os(macOS) // iOS has no cursors.
         try? wait {
             guard let track = try await AVURLAsset(url: url).loadTracks(withMediaType: .video).first, track.canProvideSampleCursors, let cursor = track.makeSampleCursorAtFirstSampleInDecodeOrder() else { return }
             repeat { if cursor.currentSampleSyncInfo.sampleIsFullSync.boolValue { times.append(cursor.presentationTimeStamp) } } while cursor.stepInDecodeOrder(byCount: 1) == 1
         }
+        #endif
         let few = min(Int(length * 2), wantedPanoramas.lowerBound * 2)
         if times.count < few { times = (0..<max(few, 1)).map { CMTime(seconds: (Double($0) + 0.5) * length / Double(max(few, 1)), preferredTimescale: 600) } }
         let count = min(times.count, most)

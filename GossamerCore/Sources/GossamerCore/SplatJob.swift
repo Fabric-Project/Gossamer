@@ -12,7 +12,18 @@ public struct SplatSettings: Sendable {
     /// How often photos that could not be tied to the rest are placed again.
     public var retries = 1
     public var training = { var o = TrainingOptions(); o.learnsCameras = true; return o }()
+    /// How many photos the network looks at to guess the first cameras, or nil for what suits it
+    public var core: Int?
+    /// Longest side of the photos in which details are compared
+    public var matchingSize = 1600
     public init() {}
+
+    /// For an iPhone, where an app gets about 3 GB of memory
+    public static var phone: SplatSettings {
+        var settings = SplatSettings()
+        (settings.longestSide, settings.core, settings.matchingSize, settings.training.splats) = (960, 32, 1200, 300_000)
+        return settings
+    }
 }
 
 public enum SplatStep: Int, CaseIterable, Sendable { case findingCameras, placingPhotos, training }
@@ -53,7 +64,7 @@ public final class SplatJob {
         self.settings = settings
         self.photos = PhotoSet(photos, processor: try ImageProcessor(gpu: gpu))
         var finding = CameraFinder.Settings()
-        (finding.matches, finding.retries) = (settings.matches, settings.retries)
+        (finding.matches, finding.retries, finding.core, finding.matchingSize) = (settings.matches, settings.retries, settings.core, settings.matchingSize)
         finder = try CameraFinder(device: device, model: model, settings: finding)
         estimate = Estimate(photos: photos, longestSide: settings.longestSide, matches: settings.matches, training: settings.training)
     }

@@ -11,7 +11,9 @@ final class SafeTensors {
     private let data: Data
     private let entries: [String: Entry]
     private let url: URL
+    #if !targetEnvironment(simulator) // It can't load straight to the GPU, so arrays are copied one by one.
     private var loading: MTLIOCommandBuffer?
+    #endif
     private var loaded: MTLBuffer?
     private static let alignment = 256
 
@@ -43,6 +45,7 @@ final class SafeTensors {
 
     /// Reads a file of 16-bit arrays into GPU memory in the background. Does nothing for others.
     func startLoading(device: MTLDevice) throws {
+        #if !targetEnvironment(simulator)
         guard loading == nil, entries.values.allSatisfy({ $0.type == "F16" && $0.range.lowerBound % Self.alignment == 0 }) else { return }
         let options = MTLIOCommandQueueDescriptor()
         options.priority = .high
@@ -54,12 +57,15 @@ final class SafeTensors {
         }
         commands.commit()
         (loading, loaded) = (commands, buffer)
+        #endif
     }
 
     func waitUntilLoaded() throws {
+        #if !targetEnvironment(simulator)
         guard let loading else { return }
         loading.waitUntilCompleted()
         guard loading.status == .complete else { throw GossamerError.model("cannot read the model: \(loading.error?.localizedDescription ?? "unknown error")") }
+        #endif
     }
 
     /// Where an array is in GPU memory, as 16 or 32-bit numbers. `waitUntilLoaded` must have returned.

@@ -12,10 +12,10 @@ view of a moving scene together with other iPhones (4D), for Gossamer on a Mac t
 | Clock | Cristian's algorithm against the main phone, over Multipeer Connectivity | Bluetooth and Wi-Fi, with or without a network. The answer with the shortest way back is the best one, and its error is known |
 | Start | "Record at this time", 1.5 s ahead | However long the message takes, all start at the same moment. Second 0 of every movie is that moment |
 | Sound | Uncompressed, one channel | For lining up movies by sound, codecs would add their own delay |
-| LiDAR in training | Starting points, and a depth loss | It feeds what the `4DGS` branch built for Depth Anything 3 |
+| LiDAR in training | Starting points, and a depth loss | See below |
 
 Not in this version: matching shutters between phones (they stay up to half a frame apart, and the file says by how much), cameras found from
-motion data (it is only recorded), copying takes from phone to phone.
+motion data (it is only recorded), copying takes from phone to phone, the second camera in splats that move (Gossamer takes only the wide one).
 
 ## Parts
 
@@ -36,12 +36,36 @@ One `.mov` per phone and take. Other apps see an ordinary movie, for only the fi
 2. Telephoto or ultra wide video, the same.
 3. LiDAR depth, `hdep`, unfiltered: unknown is NaN or 0.
 4. Sound.
-5. Timecode: the time of day by the main phone's clock, in 1/240 s. Gossamer lines movies up by it.
+5. Timecode: the time of day by the main phone's clock, in 1/240 s, once a second. Gossamer lines movies up by it.
 6. Motion, 100 times a second: turning, acceleration, gravity and attitude.
 7. Lenses: focal length, center, exposure, ISO and focus of both, whenever they change.
 8. Clock: how far this phone's clock was off from the main one, and how sure that is, twice a second.
 
 What doesn't change is in the movie's metadata as JSON: phone, take, cameras, and where they sit on the phone.
+
+`AVAssetWriter` fails with -17771 if one sample of a track lasts many seconds, or comes seconds after the others have moved on. So no
+track may stay silent: `CaptureWriter` ends samples of quiet tracks itself.
+
+## LiDAR in training
+
+1. `Lidar` reads the depth of each wide frame, corrects it for the lens, and drops edges and what is over 5 m away.
+2. Photos alone don't tell how large a scene is. The matched points do: the depth of all frames is multiplied by the one factor that fits
+   them best. Frames that contradict it by over 10% are left out.
+3. Still splats start from LiDAR's points too, at most a third as many as there will be splats, and a depth loss holds splats to what it saw.
+4. In splats that move, it replaces Depth Anything 3's depth wherever it knows better.
+
+`--lidar off` turns it off in the command-line tool. A test makes a take out of Truck's photos, with depth from a splat of 100 of them, 1%
+noise and an unknown scale. Training from 20 frames, over 3 seeds:
+
+| | Held-out frames | Depth off by (median) |
+|---|---|---|
+| Without LiDAR | 20.94 to 21.02 dB | 4.4 to 5.2% |
+| With LiDAR | 21.43 to 21.49 dB | 1.6 to 1.7% |
+
+That depth is better than a phone's, and knows of photos that training didn't see. So it shows that the way from file to splat works, not
+what real LiDAR gains. Step 4 has only been tested in parts, for lack of a recording.
+
+A splat made on the phone uses 80 frames, 960 pixels and 300,000 splats. On a Mac, that takes 1.7 GB of memory at most.
 
 ## From lens to disk
 

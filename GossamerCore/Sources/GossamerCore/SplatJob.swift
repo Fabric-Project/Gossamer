@@ -16,6 +16,10 @@ public struct SplatSettings: Sendable {
     public var core: Int?
     /// Longest side of the photos in which details are compared
     public var matchingSize = 1600
+    /// Movies of Gossamer Capture bring LiDAR's depth along. It adds points to start from, and keeps splats where it saw a surface.
+    public var usesLidar = true
+    /// How much it counts if splats are nearer or farther than LiDAR says, see `TrainingOptions.depth`
+    public var lidarWeight: Float = 0.5
     public init() {}
 
     /// For an iPhone, where an app gets about 3 GB of memory
@@ -56,7 +60,8 @@ public final class SplatJob {
     public private(set) var reconstruction: Reconstruction?
     /// Seconds per part so far, and what was found along the way.
     public private(set) var timings: [(part: String, seconds: Double)] = []
-    public var log: [String] { finder.log }
+    public var log: [String] { finder.log + lidarLog }
+    private var lidarLog: [String] = []
     public var guesses: [(photo: Int, camera: Camera)] { finder.guesses }
 
     public init(device: MTLDevice, photos: [PhotoInfo], model: URL, settings: SplatSettings = SplatSettings()) throws {
@@ -88,6 +93,8 @@ public final class SplatJob {
         let shots = Dictionary(uniqueKeysWithValues: found.shots.map { ($0.photo, $0) })
         let ideal = shots.mapValues { $0.distortion == Distortion() ? $0.camera : $0.distortion.corrected($0.camera) }
         var ready: [TrainingPhoto] = [], held: [HeldPhoto] = []
+        let lidar = settings.usesLidar ? try Lidar(photos.infos, found, ideal: ideal) : nil
+        var pictures: [Int: PixelImage] = [:] // Of those with depth
         let lenses = PhotoInfo.lenses(photos.infos), stated = found.shots.compactMap { photos.infos[$0.photo].exposure }
         let usual = stated.reduce(0, +) / Double(max(stated.count, 1)), tells = stated.count == found.shots.count
         var sources: [String: Int] = [:]
@@ -104,12 +111,22 @@ public final class SplatJob {
                 if holdOut.contains(i) { held.append(HeldPhoto(image: image, camera: camera, lens: lenses[i], exposure: exposure, part: fisheye.map { .init(camera, $0.side, of: $0.lens) } ?? .init())); continue }
                 let source = sources[info.source] ?? sources.count
                 sources[info.source] = source
+                if lidar?.maps[i] != nil { pictures[i] = image }
                 ready.append(TrainingPhoto(image: image, camera: camera, lens: lenses[i], exposure: exposure, gain: shots[i]!.gain, source: source, fisheye: fisheye))
             }
         }
         photos.forget()
         guard ready.count >= 2 else { throw GossamerError.scene("Gossamer could place too few of these photos. Take more of them, with a small step between one and the next") }
-        let trainer = try Trainer(gpu: gpu, photos: ready, points: found.points, options: settings.training)
+        var options = settings.training, points = found.points, maps: [DepthMap] = []
+        if let lidar, !pictures.isEmpty {
+            // Most splats should still go where photos ask for them.
+            let measured = lidar.points(pictures, limit: (options.splats ?? 450_000) / 3)
+            (points, options.depth) = (points + measured, settings.lidarWeight)
+            maps = pictures.keys.sorted().map { lidar.maps[$0]! }
+            lidarLog = [String(format: "LiDAR: \(maps.count) maps, %.3f units per meter, \(measured.count) points besides \(found.points.count) matched ones", lidar.scale)
+                + (lidar.contradicting > 0 ? ", \(lidar.contradicting) maps left out that contradict the others" : "")]
+        }
+        let trainer = try Trainer(gpu: gpu, photos: ready, splats: initialSplats(points), motion: nil, depths: maps, options: options)
         timings.append(("prepare photos", Date().timeIntervalSince(start)))
         return (trainer, held)
     }

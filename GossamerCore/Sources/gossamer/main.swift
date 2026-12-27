@@ -12,12 +12,13 @@ let usage = """
 usage: gossamer <photos, movies or folders> --model model [--size 1600|full] [--output splats.ply] [--limit photos]
             [--hold-out 8] [--dssim 1] [--coverage 0.7] [--colmap scene folder] [--images images] [--cameras folder] [--colors off]
             [--matches fast|balanced|high] [--retries 0|1|2] [--steps count] [--train off] [--lens automatic|normal|fisheye|360]
-            [--frames count] [--degree 0|1|2|3] [--splats count] [--density 0.5]
+            [--frames count] [--degree 0|1|2|3] [--splats count] [--density 0.5] [--lidar off]
 --hold-out leaves every nth photo out of training and compares it with a render. --colmap compares the cameras with COLMAP's.
 --cameras saves the cameras in COLMAP's format. --matches is how many details are compared to find the cameras, and
 --retries how often photos that could not be tied to the rest are placed again. --steps is how long to train, 4 per photo if not given.
 --frames is how many to take of a movie, --degree how much colors may depend on the direction, --splats how many to aim for,
 and --density 0 to 1 a quarter to four times as many as the photos ask for.
+--lidar off leaves out the depth that Gossamer Capture recorded.
 --lens tells what took the photos, if Gossamer doesn't see it itself. --colors off doesn't correct exposure, white balance, vignetting and tone curve.
 "gossamer moving" makes a moving splat from a few movies of the same moment.
 """
@@ -38,7 +39,7 @@ var values: [String: String] = [:], inputs: [URL] = []
 while let argument = arguments.first {
     arguments.removeFirst()
     if argument.hasPrefix("--") {
-        guard ["--model", "--size", "--output", "--limit", "--hold-out", "--dssim", "--coverage", "--colmap", "--images", "--cameras", "--colors", "--matches", "--retries", "--steps", "--density", "--train", "--lens", "--frames", "--degree", "--splats"].contains(argument),
+        guard ["--model", "--size", "--output", "--limit", "--hold-out", "--dssim", "--coverage", "--colmap", "--images", "--cameras", "--colors", "--matches", "--retries", "--steps", "--density", "--train", "--lens", "--frames", "--degree", "--splats", "--lidar"].contains(argument),
               let value = arguments.first else { fail(usage) }
         arguments.removeFirst()
         values[argument] = value
@@ -66,6 +67,10 @@ do {
     if let name = values["--colors"] {
         guard name == "off" else { fail(usage) }
         settings.training.learnsCameras = false
+    }
+    if let name = values["--lidar"] {
+        guard name == "off" else { fail(usage) }
+        settings.usesLidar = false
     }
     if let name = values["--matches"] {
         guard let matches = MatchCount(rawValue: name) else { fail(usage) }
@@ -113,6 +118,7 @@ do {
     if values["--train"] == "off" { exit(0) }
     let nth = values["--hold-out"].flatMap(Int.init)
     let (trainer, held) = try job.makeTrainer(found, holdOut: Set(nth.map { n in photos.indices.filter { $0 % n == 0 } } ?? []))
+    job.log.filter { $0.hasPrefix("LiDAR") }.forEach { print("  " + $0) }
     try job.train(trainer)
     print(job.timings.suffix(2).map { String(format: "\($0.part) %.1f s", $0.seconds) }.joined(separator: ", ") + String(format: ", %d splats, GPU memory %.1f GB", trainer.splatCount, Double(device.currentAllocatedSize) / 1e9))
     if let path = values["--output"] { try trainer.write(to: URL(fileURLWithPath: path)) }

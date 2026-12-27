@@ -1,3 +1,4 @@
+#if os(macOS) // Moving splats are only made on Macs.
 import Accelerate
 import AVFoundation
 import Metal
@@ -219,3 +220,4 @@ public struct MovieSet: Sendable {
         return (0..<count).map { k in all.map { $0[k] } }
     }
 }
+#endif

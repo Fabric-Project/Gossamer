@@ -1,3 +1,4 @@
+#if os(macOS) // Moving splats are only made on Macs.
 import CoreGraphics
 import Metal
 import MetalPerformanceShaders
@@ -159,3 +160,4 @@ final class People {
         if let error = commands.error { throw GossamerError.gpu("finding people: \(error.localizedDescription)") }
     }
 }
+#endif

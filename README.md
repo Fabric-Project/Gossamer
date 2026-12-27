@@ -16,6 +16,7 @@ Gossamer is a native app written in Swift and Metal.
   60 to 250 sharp frames.
 - **Splats that move (experimental).** From 3 or more movies of the same moment, filmed by cameras that stand still. Gossamer lines
   them up by their sound, and plays the result.
+- **iPhone capture (experimental).** Gossamer Capture films with two cameras and LiDAR at once, and in step with other iPhones.
 - **Automatic cameras.** Finds where each photo was taken, and corrects lens distortion.
 - **360° photos and movies.** Drop in the stitched (equirectangular) picture; no need to cut it up first.
 - **Fisheye and super wide lenses.** Gossamer solves for the lens, up to 200° and more, and uses everything it saw.
@@ -80,6 +81,16 @@ It looks best from between the cameras. Views from beyond them, or from sides th
 
 **Known issue:** cameras can settle into a slightly bent path that still fits the photos well. We saw it in one of eight versions
 of a test movie.
+
+### Gossamer Capture
+
+An app for iPhones with LiDAR. Run the scheme **Gossamer Capture** on a phone.
+
+- **3D:** walk around the scene, then make the splat on the phone, or drop the movie into Gossamer on a Mac.
+- **4D:** put 3 or more iPhones on tripods. Under Phones, one **Leads** and the others **Follow** it: recording on the first records on all.
+  Then drop all the movies into Gossamer.
+
+Gossamer uses LiDAR's depth by itself. [Its design](docs/CAPTURE.md) tells what is in the movies.
 
 ## How it works
 

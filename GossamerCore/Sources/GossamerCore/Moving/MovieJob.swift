@@ -1,3 +1,4 @@
+#if os(macOS) // Moving splats are only made on Macs.
 import AVFoundation
 import Metal
 import simd
@@ -10,6 +11,8 @@ public struct MovieSettings: Sendable {
     /// Longest side in pixels of the frames to train on, nil for full size.
     public var longestSide: Int? = 1920
     public var training = TrainingOptions()
+    /// Movies of Gossamer Capture bring LiDAR's depth along, which is more exact than what a network sees.
+    public var usesLidar = true
 
     public init() { (training.steps, training.learnsCameras, training.fade, training.depth) = (3000, true, 0.997, 0.5) }
 
@@ -127,6 +130,8 @@ public final class MovieJob {
         let network = try RoomDepth(device: gpu.device), inputs = (0..<used).map { network.inputSize(width: ideal[$0].width, height: ideal[$0].height) }
         /// Depth at the moments that also have silhouettes
         var frameMaps: [[DepthMap]] = []
+        /// When each camera took them, in seconds of its movie
+        var frameTimes: [[Double]] = []
         func depth(_ views: [(picture: PixelImage, camera: Camera)]) throws -> [DepthMap] {
             zip(views, try network.predict(views)).map { DepthMap(camera: $0.camera, values: $1) }
         }
@@ -162,6 +167,7 @@ public final class MovieJob {
                 if settings.training.depth > 0 {
                     let pictures = try (0..<used).map { i in try corrected(i, chosen.map { read[i][$0 - range.lowerBound].photo }, inputs[i]) }
                     for (k, frame) in chosen.enumerated() {
+                        frameTimes.append((0..<used).map { read[$0][frame - range.lowerBound].start })
                         frameMaps.append(try depth((0..<used).map { i in
                             var camera = ideal[i].resized(width: inputs[i].width, height: inputs[i].height)
                             camera.time = time(i, frame - range.lowerBound)
@@ -200,12 +206,34 @@ public final class MovieJob {
         }
         var maps = try depth(views)
         log.append(String(format: "depth of the room times %.3f to match the points", DepthMap.fit(&maps, to: found.points.map(\.position))))
+        // LiDAR knows better than the network, as far as it reaches.
+        let captures = settings.usesLidar ? try concurrentMap(used) { i in try CaptureFile(movies.movies[shots[i].photo]).flatMap { $0.depth == nil ? nil : $0 } } : []
+        let still = try concurrentMap(captures.count) { i -> DepthMap? in
+            let start = movies.starts[shots[i].photo], times = (0..<20).map { CMTime(seconds: start + (Double($0) + 0.5) * movies.length / 20, preferredTimescale: 60000) }
+            return try captures[i].flatMap { Lidar.still(try $0.depths(at: times).compactMap { $0 }) }.flatMap { Lidar.map($0, shots[i], ideal: ideal[i]) }
+        }
+        let measured = Dictionary(uniqueKeysWithValues: still.enumerated().compactMap { i, map in map.map { (i, $0) } })
+        let lidar = measured.isEmpty ? nil : try Lidar(measured, points: found.points.map(\.position))
+        if let lidar {
+            for (i, map) in lidar.maps { let hidden = isHidden(i); maps[i].correct(with: map) { !hidden($0) } }
+            log.append(String(format: "LiDAR of \(lidar.maps.count) cameras, %.3f units per meter, \(lidar.contradicting) left out", lidar.scale))
+        } else if !measured.isEmpty { log.append("LiDAR left out, for it doesn't fit the points") }
         let room = DepthMap.thinned(maps.indices.flatMap { i in maps[i].points(views[i].picture, isHidden: isHidden(i)) })
         log.append("points in the room: \(found.points.count) matched, \(room.count) from depth")
         let outlines = silhouettes, raw = frameMaps, roomMaps = maps, hiding = (0..<used).map { isHidden($0) }
+        let depthTimes = frameTimes, pictures = try concurrentMap(captures.count) { i in
+            lidar?.maps[i] == nil ? [] : try captures[i]!.depths(at: depthTimes.map { CMTime(seconds: $0[i], preferredTimescale: 600_000) })
+        }
         frameMaps = try concurrentMap(raw.count) { k in
             var own = raw[k]
             DepthMap.fit(&own, to: roomMaps) { i, at in outlines[k][i][at] == 0 && !hiding[i](at) }
+            if let lidar {
+                for i in lidar.maps.keys {
+                    guard let picture = pictures[i][k], var map = Lidar.map(picture, shots[i], ideal: ideal[i]) else { continue }
+                    map.values = map.values.map { $0 * lidar.scale }
+                    own[i].correct(with: map)
+                }
+            }
             for i in own.indices { own[i].markPeople { outlines[k][i][core: $0] == 1 } }
             return own
         }
@@ -261,3 +289,4 @@ public struct HeldOutFrame {
         return count == 0 ? nil : 10 * log10(255 * 255 / max(Double(sum) / Double(count), 1e-3))
     }
 }
+#endif

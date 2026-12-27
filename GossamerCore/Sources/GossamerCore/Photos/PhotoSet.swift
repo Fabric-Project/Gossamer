@@ -77,12 +77,12 @@ public final class PhotoSet {
         // Neighboring frames of a movie are quicker to read together.
         var runs: [[Int]] = []
         for i in missing where infos[i].time != nil {
-            if let last = runs.last, last.count < 4, infos[last[0]].url == infos[i].url { runs[runs.count - 1].append(i) } else { runs.append([i]) }
+            if let last = runs.last, last.count < 4, infos[last[0]].url == infos[i].url, infos[last[0]].track == infos[i].track { runs[runs.count - 1].append(i) } else { runs.append([i]) }
         }
         let groups = runs
         for (group, photos) in zip(groups, try concurrentMap(groups.count, { k in
             try autoreleasepool {
-                try zip(groups[k], Movie.frames(infos[groups[k][0]].url, groups[k].map { infos[$0].time! })).map { try DecodedPhoto($1, infos[$0], device: device) }
+                try zip(groups[k], Movie.frames(infos[groups[k][0]].url, track: infos[groups[k][0]].track, groups[k].map { infos[$0].time! })).map { try DecodedPhoto($1, infos[$0], device: device) }
             }
         })) { for (i, photo) in zip(group, photos) { new[i] = photo } }
         let result = photos.map { kept[sources[$0]] ?? new[sources[$0]]! }

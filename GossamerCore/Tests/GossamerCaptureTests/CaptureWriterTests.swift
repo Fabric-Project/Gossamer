@@ -129,7 +129,7 @@ import Testing
         #expect(abs(shared.shared(1.5) - 987_654_321_000 - 1.5e9) < 20_000, "\(shared)")
     }
 
-    /// What `MovieSet` on the 4DGS branch reads to line up movies.
+    /// What `MovieSet` reads to line up movies.
     @Test func timecodeTellsTheTimeOfDay() async throws {
         let url = FileManager.default.temporaryDirectory.appending(path: "take-\(UUID().uuidString).mov")
         defer { try? FileManager.default.removeItem(at: url) }
@@ -161,6 +161,32 @@ import Testing
             let at = CGPoint(x: Double(x) + 0.5, y: Double(y) + 0.5).applying(turn)
             #expect(depth.meters[Int(at.y) * depth.width + Int(at.x)] == Float(Self.meters(7, x, y)))
         }
+    }
+
+    /// Longer than the writer's fragments. The phone may deny motion and the microphone, and be alone, and its lens may change only once.
+    @Test func longTakesSurviveToo() async throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: "take-\(UUID().uuidString).mov"), start = hostNanoseconds() + 200_000_000
+        defer { try? FileManager.default.removeItem(at: url) }
+        let info = CaptureInfo(take: UUID(), phone: UUID(), phoneName: "Anna", model: "iPhone", isMain: true, start: start, clockError: 0, date: Date(timeIntervalSince1970: 7200),
+                               lenses: [.init(name: .wide, width: Self.size.width, height: Self.size.height)])
+        let writer = try CaptureWriter(.init(url: url, info: info, frameRate: 10, depth: Self.depthSize, hasSound: false, clock: CMClockGetHostTimeClock(), start: start))
+        writer.end(at: start + 13_000_000_000)
+        for k in 0...130 {
+            let at = start + Int64(k) * 100_000_000, time = CMTime(value: at, timescale: 1_000_000_000)
+            while hostNanoseconds() < at { try await Task.sleep(for: .milliseconds(1)) }
+            writer.addVideo(Self.sample(Self.picture(100), time), lens: 0)
+            writer.addDepth(Self.depth(k), at: time)
+            writer.addLens(.init(time: 0, lens: 0, focal: [k < 120 ? 500 : 510, 500], center: [320, 240]), at: time)
+        }
+        let error = await withCheckedContinuation { next in writer.finish { next.resume(returning: $0) } }
+        try #require(error == nil, "\(error!)")
+        let file = try #require(CaptureFile(url)), asset = AVURLAsset(url: url), codes = try await asset.loadTracks(withMediaType: .timecode)
+        #expect(file.videos.count == 1 && writer.dropped == 0)
+        let lenses = try file.lensSamples()
+        #expect(lenses.count == 2 && abs(lenses[1].time - 12) < 0.01)
+        let length = try await asset.load(.duration).seconds, code = try await codes[0].load(.timeRange)
+        #expect(abs(length - 13) < 0.01 && code.start == .zero && abs(code.duration.seconds - 13) < 0.01, "\(length) \(code)")
+        #expect(try file.depths(at: [CMTime(value: 125, timescale: 10)])[0] != nil)
     }
 
     @Test func otherMoviesAreNoCaptures() { #expect(CaptureFile(URL(fileURLWithPath: "/System/Library/none.mov")) == nil) }

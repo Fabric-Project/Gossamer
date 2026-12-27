@@ -197,6 +197,7 @@ public final class CameraFinder {
         return (chosen, embeddings)
     }
 
+    #if os(macOS) // Moving splats are only made on Macs.
     /// How often whoever moves is matched between movies
     private static let moments = 16
 
@@ -282,6 +283,7 @@ public final class CameraFinder {
             .init(photo: i, camera: place.applied(to: found.cameras[i]).resized(width: infos[i].width, height: infos[i].height), distortion: found.distortions[i], gain: gains[i], support: support[i])
         }, points: points, leftOut: [], medianError: PoseComparison.median(errors), leastSupport: Self.enoughMatches)
     }
+    #endif
 
     /// Upright, and about where and as large as the result will be, so that the view stays steady while it is worked on.
     private static func preview(_ cameras: [(photo: Int, camera: Camera)], _ points: [ColmapScene.Point]) -> PreviewScene? {

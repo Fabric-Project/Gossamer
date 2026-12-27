@@ -40,12 +40,12 @@ import UIKit
     private func make(_ photos: [PhotoInfo], _ movie: URL) {
         let engine = SplatEngine(viewport: viewport)
         self.engine = engine
-        engine.start(photos, .phone) { [weak self] event in
+        engine.start(.photos(photos, .phone)) { [weak self] event in
             Task { @MainActor in
                 guard let self, self.engine === engine else { return }
                 switch event {
                 case .progress(let p):
-                    let title = switch p.step { case .findingCameras: "Finding cameras"; case .placingPhotos: "Placing photos"; case .training: "Training" }
+                    let title = switch SplatStep(rawValue: p.step) { case .findingCameras: "Finding cameras"; case .placingPhotos: "Placing photos"; default: "Training" }
                     self.step = .working(title, p.fraction, remaining: p.remaining)
                 case .finished(let splats, _, _):
                     self.finish(.done(splats: splats))

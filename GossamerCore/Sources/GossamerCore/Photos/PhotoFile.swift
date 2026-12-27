@@ -15,6 +15,7 @@ public struct PhotoInfo: Sendable, Identifiable {
         var model: String
         /// The movie, for those from one
         var movie = ""
+        var track: CMPersistentTrackID?
         var focalLength, focalLength35: Double
         /// Whether flat pictures were cut from it. Width and height are always those of the whole photo.
         var isCut = false
@@ -24,6 +25,8 @@ public struct PhotoInfo: Sendable, Identifiable {
     public let url: URL
     /// Where in the movie the frame is.
     public let time: CMTime?
+    /// Which of the movie's videos it is from, or nil for the first. Gossamer Capture films with two cameras at once.
+    public let track: CMPersistentTrackID?
     /// Which part of a panorama or fisheye photo this is, if it is one.
     let cut: Cut?
     /// Upright size in pixels.
@@ -38,7 +41,7 @@ public struct PhotoInfo: Sendable, Identifiable {
               let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let w = info[kCGImagePropertyPixelWidth] as? Int, let h = info[kCGImagePropertyPixelHeight] as? Int, w > 0, h > 0
         else { throw GossamerError.scene("\(url.lastPathComponent) can't be read") }
-        (self.url, time, cut) = (url, nil, nil)
+        (self.url, time, track, cut) = (url, nil, nil, nil)
         orientation = (info[kCGImagePropertyOrientation] as? UInt32).flatMap(CGImagePropertyOrientation.init) ?? .up
         (width, height) = orientation.swapsAxes ? (h, w) : (w, h)
         let exif = info[kCGImagePropertyExifDictionary] as? [CFString: Any], tiff = info[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
@@ -49,15 +52,15 @@ public struct PhotoInfo: Sendable, Identifiable {
                     focalLength: number(kCGImagePropertyExifFocalLength), focalLength35: number(kCGImagePropertyExifFocalLenIn35mmFilm))
     }
 
-    init(movie: URL, time: CMTime, width: Int, height: Int, camera: String = "", focal35: Double = 0) {
-        (url, self.time, cut, self.width, self.height, orientation) = (movie, time, nil, width, height, .up)
-        lens = Lens(width: width, height: height, model: camera, movie: movie.path, focalLength: 0, focalLength35: focal35)
+    init(movie: URL, track: CMPersistentTrackID? = nil, time: CMTime, width: Int, height: Int, camera: String = "", focal35: Double = 0) {
+        (url, self.track, self.time, cut, self.width, self.height, orientation) = (movie, track, time, nil, width, height, .up)
+        lens = Lens(width: width, height: height, model: camera, movie: movie.path, track: track, focalLength: 0, focalLength35: focal35)
         exposure = nil
     }
 
     /// The part `cut` of a photo, or all of it.
     init(_ cut: Cut?, of info: PhotoInfo) {
-        (url, time, self.cut, orientation, exposure) = (info.url, info.time, cut, info.orientation, info.exposure)
+        (url, time, track, self.cut, orientation, exposure) = (info.url, info.time, info.track, cut, info.orientation, info.exposure)
         (width, height) = (cut?.width ?? info.lens.width, cut?.height ?? info.lens.height)
         var lens = info.lens
         lens.isCut = cut != nil
@@ -65,13 +68,13 @@ public struct PhotoInfo: Sendable, Identifiable {
     }
 
     /// What to decode for it. The parts of one photo have it in common.
-    var source: String { url.standardizedFileURL.path + (time.map { "@\($0.seconds)" } ?? "") }
+    var source: String { url.standardizedFileURL.path + (track.map { "/\($0)" } ?? "") + (time.map { "@\($0.seconds)" } ?? "") }
     public var id: String { source + (cut.map { "#\($0.side.name)" } ?? "") }
 
     /// The file's name, with the time for frames of a movie.
     public var name: String {
         let place = time.map { String(format: " at %d:%04.1f", Int($0.seconds) / 60, $0.seconds.truncatingRemainder(dividingBy: 60)) } ?? ""
-        return url.lastPathComponent + place + (cut.map { ", \($0.side.name)" } ?? "")
+        return url.lastPathComponent + (track == nil ? "" : ", second camera") + place + (cut.map { ", \($0.side.name)" } ?? "")
     }
 
     /// Numbers the lenses, from 0.
@@ -91,7 +94,7 @@ public struct PhotoInfo: Sendable, Identifiable {
     }
 
     func whole(longestSide: Int) -> CGImage? {
-        if let time { return try? Movie.frames(url, [time], longestSide: longestSide)[0] }
+        if let time { return try? Movie.frames(url, track: track, [time], longestSide: longestSide)[0] }
         return CGImageSourceCreateWithURL(url as CFURL, nil).flatMap {
             CGImageSourceCreateThumbnailAtIndex($0, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
                                                         kCGImageSourceThumbnailMaxPixelSize: longestSide] as CFDictionary)

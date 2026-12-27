@@ -52,6 +52,8 @@ public final class CaptureWriter {
     private var isFinishing = false
     /// Frames that the encoder was too busy for
     public private(set) var dropped = 0
+    /// How many seconds have their timecode
+    private var codes = 0
     public private(set) var frames = 0
 
     /// Gets everything ready, which takes a while. Do it before the take starts.
@@ -106,6 +108,7 @@ public final class CaptureWriter {
         (clock, clockAdaptor) = try metadata(CaptureKeys.clock)
         guard writer.startWriting() else { throw writer.error ?? Failure.cannotWrite(setup.url.lastPathComponent) }
         writer.startSession(atSourceTime: start)
+        addTimecode(until: start)
     }
 
     private static func upright(_ turns: Int, _ width: Int, _ height: Int) -> CGAffineTransform {
@@ -174,7 +177,7 @@ public final class CaptureWriter {
         let time = CMSampleBufferGetPresentationTimeStamp(sample)
         guard takes(videos[i], time, until(time, rate: setup.frameRate)), videos[i].input.append(sample) else { return }
         videos[i].next = time + CMTime(value: 1, timescale: Self.timescale)
-        if i == 0 { frames += 1 }
+        if i == 0 { frames += 1; addTimecode(until: time); endQuiet(before: time) }
     }
 
     public func addDepth(_ pixels: CVPixelBuffer, at time: CMTime) {
@@ -236,6 +239,14 @@ public final class CaptureWriter {
         return true
     }
 
+    /// A sample lasts until the next one of its track, and the writer fails if that takes many seconds. So an empty one ends it.
+    private func endQuiet(before time: CMTime) {
+        for (track, adaptor) in [(motion, motionAdaptor), (lens, lensAdaptor), (clock, clockAdaptor)] where track.next > start && time - track.next > CMTime(value: 1, timescale: 1) {
+            guard !isFinishing, writer.status == .writing, track.input.isReadyForMoreMediaData else { continue }
+            if adaptor.append(AVTimedMetadataGroup(items: [], timeRange: CMTimeRange(start: time, duration: .invalid))) { track.next = time + CMTime(value: 1, timescale: Self.timescale) }
+        }
+    }
+
     // MARK: The end
 
     /// Closes the movie at the end that was set, or now. `done` gets the error if that failed.
@@ -245,7 +256,6 @@ public final class CaptureWriter {
         flushMotion()
         isFinishing = true
         guard writer.status == .writing else { done(writer.error ?? Failure.cannotWrite(setup.url.lastPathComponent)); return }
-        addTimecode(until: end)
         for track in videos + [depth, sound, timecode, motion, lens, clock].compactMap({ $0 }) { track.input.markAsFinished() }
         writer.endSession(atSourceTime: end)
         nonisolated(unsafe) let writer = writer
@@ -254,14 +264,19 @@ public final class CaptureWriter {
 
     public func cancel() { isFinishing = true; writer.cancelWriting() }
 
-    /// One number for the whole movie: when it starts, by the main phone's time of day.
-    private func addTimecode(until end: CMTime) {
-        var frame = UInt32((setup.info.date.timeIntervalSince1970.truncatingRemainder(dividingBy: 86400) * Double(CaptureKeys.timecodeRate)).rounded()).bigEndian
+    /// The time of day by the main phone, once for each second until `time`. One sample for the whole movie would do, but the writer fails if samples are
+    /// longer than its fragments, or seconds older than those of other tracks.
+    private func addTimecode(until time: CMTime) {
+        while CMTime(value: CMTimeValue(codes), timescale: 1) + start <= time, timecode.input.isReadyForMoreMediaData { addTimecode(second: codes); codes += 1 }
+    }
+
+    private func addTimecode(second: Int) {
+        var frame = UInt32(((setup.info.date.timeIntervalSince1970 + Double(second)).truncatingRemainder(dividingBy: 86400) * Double(CaptureKeys.timecodeRate)).rounded()).bigEndian
         var block: CMBlockBuffer?, sample: CMSampleBuffer?, size = 4
-        guard end > start, CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: 4, blockAllocator: nil, customBlockSource: nil, offsetToData: 0, dataLength: 4,
+        guard CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: 4, blockAllocator: nil, customBlockSource: nil, offsetToData: 0, dataLength: 4,
                                                              flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block) == noErr, let block else { return }
         CMBlockBufferReplaceDataBytes(with: &frame, blockBuffer: block, offsetIntoDestination: 0, dataLength: 4)
-        var timing = CMSampleTimingInfo(duration: end - start, presentationTimeStamp: start, decodeTimeStamp: .invalid)
+        var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: 1), presentationTimeStamp: start + CMTime(value: CMTimeValue(second), timescale: 1), decodeTimeStamp: .invalid)
         CMSampleBufferCreateReady(allocator: nil, dataBuffer: block, formatDescription: timecodeFormat, sampleCount: 1, sampleTimingEntryCount: 1, sampleTimingArray: &timing,
                                   sampleSizeEntryCount: 1, sampleSizeArray: &size, sampleBufferOut: &sample)
         if let sample { timecode.input.append(sample) }

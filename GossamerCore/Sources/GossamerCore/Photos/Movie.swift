@@ -23,9 +23,9 @@ enum Movie {
     private static let seen = Mutex<[String: [Frame]]>([:])
 
     /// Reads a movie only once, unless it changes.
-    private static func seen(_ url: URL, _ isPanorama: Bool, _ progress: (Double) throws -> Void, _ read: () throws -> [Frame]) throws -> [Frame] {
+    private static func seen(_ url: URL, _ track: CMPersistentTrackID?, _ isPanorama: Bool, _ progress: (Double) throws -> Void, _ read: () throws -> [Frame]) throws -> [Frame] {
         let changed = (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
-        let key = "\(url.standardizedFileURL.path) \(changed) \(isPanorama)"
+        let key = "\(url.standardizedFileURL.path) \(changed) \(isPanorama) \(track ?? 0)"
         if let known = seen.withLock({ $0[key] }) { try progress(1); return known }
         let frames = try read()
         seen.withLock { $0[key] = frames }
@@ -33,18 +33,28 @@ enum Movie {
     }
 
     /// `count` is how many frames to aim for, or nil to go by how far the camera moves.
+    /// Gossamer Capture's movies give frames of each of their cameras.
     static func photos(_ url: URL, _ lens: LensKind = .automatic, count: Int? = nil, _ progress: (Double) throws -> Void) throws -> [PhotoInfo] {
+        guard let capture = CaptureFile(url) else { return try photos(url, nil, camera(url), lens, count: count, progress) }
+        let cameras = capture.videos.count
+        return try capture.videos.enumerated().flatMap { i, track in
+            let lens = capture.info.lenses[i], share = count.map { $0 / cameras + (i < $0 % cameras ? 1 : 0) }
+            if share == 0 { return [PhotoInfo]() }
+            return try photos(url, i == 0 ? nil : track, ("\(capture.info.model) \(lens.name.rawValue)", lens.focal35), .normal, count: share) { try progress((Double(i) + $0) / Double(cameras)) }
+        }
+    }
+
+    private static func photos(_ url: URL, _ track: CMPersistentTrackID?, _ taken: (name: String, focal35: Double), _ lens: LensKind, count: Int?, _ progress: (Double) throws -> Void) throws -> [PhotoInfo] {
         let label = lens == .automatic ? Projection.read(movie: url) : nil, unreadable = GossamerError.scene("\(url.lastPathComponent) can't be read")
         guard label != .unknown else { throw unreadable }
         // The decoder knows best how large its frames are.
-        guard let length = try? length(url), let whole = try? Movie.frames(url, [CMTime(seconds: length / 2, preferredTimescale: 600)])[0] else { throw unreadable }
+        guard let length = try? length(url), let whole = try? Movie.frames(url, track: track, [CMTime(seconds: length / 2, preferredTimescale: 600)])[0] else { throw unreadable }
         let isPanorama = label == .panorama || lens == .panorama || lens == .automatic && label == nil && Panorama.isOne(width: whole.width, height: whole.height, small: whole)
-        let frames = try seen(url, isPanorama, progress) { isPanorama ? try look(url, length, progress) : try scan(url, progress) }
+        let frames = try seen(url, track, isPanorama, progress) { isPanorama ? try look(url, length, progress) : try scan(url, track: track, progress) }
         let wanted = count.map { max(isPanorama ? min($0, mostPanoramas) : $0, 1) }.map { $0...$0 } ?? (isPanorama ? wantedPanoramas : Self.wanted)
         let chosen = pick(frames, wanted: wanted)
         guard !chosen.isEmpty else { throw unreadable }
-        let taken = camera(url)
-        return PhotoInfo.arrange(chosen.map { PhotoInfo(movie: url, time: frames[$0].time, width: whole.width, height: whole.height, camera: taken.name, focal35: taken.focal35) }, as: isPanorama ? .panorama : lens).photos
+        return PhotoInfo.arrange(chosen.map { PhotoInfo(movie: url, track: track, time: frames[$0].time, width: whole.width, height: whole.height, camera: taken.name, focal35: taken.focal35) }, as: isPanorama ? .panorama : lens).photos
     }
 
     /// What a movie says about the camera and lens that took it, and the focal length that would show as much on a full-frame camera, or 0.
@@ -152,12 +162,12 @@ enum Movie {
     }
 
     /// Reads the whole movie once, small. The GPU looks at frames while the next ones are decoded.
-    static func scan(_ url: URL, _ progress: (Double) throws -> Void) throws -> [Frame] {
+    static func scan(_ url: URL, track: CMPersistentTrackID? = nil, _ progress: (Double) throws -> Void) throws -> [Frame] {
         let failure = GossamerError.scene("\(url.lastPathComponent) can't be read")
         let asset = AVURLAsset(url: url)
         nonisolated(unsafe) var found: (track: AVAssetTrack, size: CGSize, length: CMTime)?
         try? wait {
-            guard let track = try await asset.loadTracks(withMediaType: .video).first else { return }
+            guard let track = try await asset.loadTracks(withMediaType: .video).first(where: { track == nil || $0.trackID == track }) else { return }
             found = (track, try await track.load(.naturalSize), try await asset.load(.duration))
         }
         guard let (track, size, length) = found, size.width > 0, size.height > 0, let reader = try? AVAssetReader(asset: asset) else { throw failure }
@@ -196,21 +206,34 @@ enum Movie {
 
     /// Whole frames, upright and in SDR. A few seconds of movie per call are quickest.
     /// With a `tolerance`, takes frames that are quick to get.
-    static func frames(_ url: URL, _ times: [CMTime], longestSide: Int? = nil, tolerance: CMTime = .zero) throws -> [CGImage] {
-        try timedFrames(url, times, longestSide: longestSide, tolerance: tolerance).map(\.image)
+    static func frames(_ url: URL, track: CMPersistentTrackID? = nil, _ times: [CMTime], longestSide: Int? = nil, tolerance: CMTime = .zero) throws -> [CGImage] {
+        try timedFrames(url, track: track, times, longestSide: longestSide, tolerance: tolerance).map(\.image)
     }
 
     /// The same, with the seconds at which each frame really starts.
-    static func timedFrames(_ url: URL, _ times: [CMTime], longestSide: Int? = nil, tolerance: CMTime = .zero) throws -> [(image: CGImage, start: Double)] {
-        try wait { try await read(url, times, longestSide: longestSide, tolerance: tolerance) { $0 } }.map { ($0.value, $0.start) }
+    static func timedFrames(_ url: URL, track: CMPersistentTrackID? = nil, _ times: [CMTime], longestSide: Int? = nil, tolerance: CMTime = .zero) throws -> [(image: CGImage, start: Double)] {
+        try wait { try await read(url, track: track, times, longestSide: longestSide, tolerance: tolerance) { $0 } }.map { ($0.value, $0.start) }
+    }
+
+    /// The movie, or only one video of it, for image generators always take the first.
+    private static func asset(_ url: URL, _ id: CMPersistentTrackID?) async throws -> AVAsset {
+        let whole = AVURLAsset(url: url)
+        guard let id else { return whole }
+        let only = AVMutableComposition()
+        guard let track = try await whole.loadTracks(withMediaType: .video).first(where: { $0.trackID == id }), let own = only.addMutableTrack(withMediaType: .video, preferredTrackID: id) else {
+            throw GossamerError.scene("\(url.lastPathComponent) can't be read")
+        }
+        try own.insertTimeRange(CMTimeRange(start: .zero, duration: try await whole.load(.duration)), of: track, at: .zero)
+        own.preferredTransform = try await track.load(.preferredTransform)
+        return only
     }
 
     struct Read<Value: Sendable>: Sendable { var value: Value, start: Double }
 
     /// Calls `body` with each frame, while the next one is decoded.
-    static func read<Value: Sendable>(_ url: URL, _ times: [CMTime], longestSide: Int? = nil, tolerance: CMTime = .zero, _ body: @Sendable (CGImage) throws -> Value) async throws -> [Read<Value>] {
+    static func read<Value: Sendable>(_ url: URL, track: CMPersistentTrackID? = nil, _ times: [CMTime], longestSide: Int? = nil, tolerance: CMTime = .zero, _ body: @Sendable (CGImage) throws -> Value) async throws -> [Read<Value>] {
         let found = try await Decoders.shared.use {
-            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+            let generator = AVAssetImageGenerator(asset: try await asset(url, track))
             generator.appliesPreferredTrackTransform = true
             (generator.requestedTimeToleranceBefore, generator.requestedTimeToleranceAfter) = (tolerance, tolerance)
             generator.dynamicRangePolicy = .forceSDR

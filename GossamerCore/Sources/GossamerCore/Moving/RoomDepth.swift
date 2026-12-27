@@ -1,3 +1,4 @@
+#if os(macOS) // Moving splats are only made on Macs.
 import Metal
 import MPSDepthAnything3
 import simd
@@ -47,3 +48,4 @@ final class RoomDepth {
                                     focal: SIMD2(Double(camera.focal.x) / Double(camera.width), Double(camera.focal.y) / Double(camera.height)))
     }
 }
+#endif

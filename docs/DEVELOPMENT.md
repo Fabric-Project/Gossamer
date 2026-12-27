@@ -8,6 +8,7 @@ repository's root. Those with benchmark scenes expect them in `../Data`.
 - `GossamerCore/`: Swift package with the trainer, VGGT-μ, camera refinement, `gossamer`, `gossamer-train`, `gossamer-bench` and
   tests
 - `Gossamer/`, `Gossamer.xcodeproj`: Gossamer.app
+- `GossamerCapture/`: the iPhone app, whose [design](CAPTURE.md) says what is where
 - `Model/`: the weights of VGGT-μ, in Git LFS. Those of Depth Anything 3 are in MPS-DepthAnything3
 - `docs/`: this file, and [Research](RESEARCH.md): what we tried, and what to try next. For splats that move: [design](4DGS-DESIGN.md) and
   [research](4DGS.md)
@@ -223,14 +224,14 @@ cd GossamerCore && swift test
 The camera tests take far more than 10 minutes in this unoptimized build, and about a minute optimized:
 
 ```bash
-cd GossamerCore && swift test -c release -Xswiftc -enable-testing --filter "Refine|Placement|Photo|Movie|SplatJob|VGGT|PoseAveraging"
+cd GossamerCore && swift test -c release -Xswiftc -enable-testing --filter "Refine|Placement|Photo|Movie|SplatJob|VGGT|PoseAveraging|TakeOfTruck"
 ```
 
 The loss, detail, optimizer and PPISP tests crash when optimized, for a reason not found yet; they pass unoptimized. This runs
 everything but the camera tests, in seconds:
 
 ```bash
-cd GossamerCore && swift test --skip "Refine|Placement|Photo|Movie|SplatJob|VGGT|PoseAveraging"
+cd GossamerCore && swift test --skip "Refine|Placement|Photo|Movie|SplatJob|VGGT|PoseAveraging|TakeOfTruck"
 ```
 
 Tests that need the benchmark scenes look in `../../Data`, or in `GOSSAMER_DATA`, and are skipped without them.

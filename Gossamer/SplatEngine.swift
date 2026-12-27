@@ -30,10 +30,17 @@ final class SplatEngine: @unchecked Sendable {
         var remaining: Double
 
         init(_ p: SplatProgress) { (step, fraction, remaining) = (p.step.rawValue, p.fraction, p.remaining) }
+        #if os(macOS)
         init(_ p: MovieProgress) { (step, fraction, remaining) = (p.step.rawValue, p.fraction, p.remaining) }
+        #endif
     }
 
-    enum Work: Sendable { case photos([PhotoInfo], SplatSettings), movies(MovieSet, MovieSettings) }
+    enum Work: Sendable {
+        case photos([PhotoInfo], SplatSettings)
+        #if os(macOS) // Moving splats are only made on Macs.
+        case movies(MovieSet, MovieSettings)
+        #endif
+    }
 
     private struct Stopped: Error {}
 
@@ -58,7 +65,9 @@ final class SplatEngine: @unchecked Sendable {
                 try Interruption.$check.withValue({ [self] in try checkStopped() }) {
                     switch work {
                     case .photos(let photos, let settings): try make(photos, settings, report)
+                    #if os(macOS)
                     case .movies(let movies, let settings): try make(movies, settings, report)
+                    #endif
                     }
                 }
             } catch where isStopped.load(ordering: .relaxed) { // Whatever the error: some parts turn it into their own
@@ -122,6 +131,7 @@ final class SplatEngine: @unchecked Sendable {
         try finish(trainer, report)
     }
 
+    #if os(macOS)
     private func make(_ movies: MovieSet, _ settings: MovieSettings, _ report: @escaping @Sendable (Event) -> Void) throws {
         let teller = Teller(self, report), trainer: Trainer
         do {
@@ -145,6 +155,7 @@ final class SplatEngine: @unchecked Sendable {
         try finish(trainer, report)
         viewport.playSmoothly()
     }
+    #endif
 
     /// Draws the splat while it forms: right away while someone turns the view, otherwise now and then.
     private func show(_ trainer: Trainer, _ training: TrainingProgress, every seconds: Double, _ drawn: inout Date, _ report: (Event) -> Void) throws {

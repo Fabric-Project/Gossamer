@@ -85,6 +85,15 @@ struct DepthMap: Sendable {
         return (result, middle)
     }
 
+    /// Takes over what `measured` knows, a map of the same camera at any size. `counts` says where, from 0 to 1 across and down.
+    mutating func correct(with measured: DepthMap, where counts: (SIMD2<Float>) -> Bool = { _ in true }) {
+        let (w, h) = (camera.width, camera.height), own = measured.camera
+        for y in 0..<h { for x in 0..<w {
+            let share = SIMD2((Float(x) + 0.5) / Float(w), (Float(y) + 0.5) / Float(h)), z = measured.values[Int(share.y * Float(own.height)) * own.width + Int(share.x * Float(own.width))]
+            if z.isFinite, counts(share) { values[y * w + x] = z }
+        } }
+    }
+
     /// `picture` is what the camera saw, at any size. `isHidden` says where that isn't the room, from 0 to 1 across and down.
     func points(_ picture: PixelImage, isHidden: (SIMD2<Float>) -> Bool = { _ in false }) -> [ColmapScene.Point] {
         let step = Self.step * Float(max(camera.width, camera.height)) / 1920, colors = picture.pixels.array(of: SIMD4<UInt8>.self, count: picture.width * picture.height)

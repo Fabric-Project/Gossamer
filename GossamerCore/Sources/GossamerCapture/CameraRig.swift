@@ -70,9 +70,11 @@
             {
                 throw Failure.notAllowed
             }
-            return try await withCheckedThrowingContinuation { next in
+            let found = try await withCheckedThrowingContinuation { next in
                 setup.async { [self] in next.resume(with: Result { try run(settings) }) }
             }
+            await checkPreview()
+            return found
         }
 
         private func run(_ settings: RigSettings) throws -> Description

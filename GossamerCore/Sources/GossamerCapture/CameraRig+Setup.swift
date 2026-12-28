@@ -139,6 +139,7 @@
             let connection = AVCaptureConnection(inputPort: port, videoPreviewLayer: preview)
             guard session.canAddConnection(connection) else
             {
+                CaptureLog.note("no preview: its connection was refused")
                 return
             }
             session.addConnection(connection)
@@ -146,7 +147,7 @@
         }
 
         /// The app itself stays upright.
-        private func turnUpright(_ connection: AVCaptureConnection)
+        func turnUpright(_ connection: AVCaptureConnection)
         {
             if #available(iOS 17, *)
             {

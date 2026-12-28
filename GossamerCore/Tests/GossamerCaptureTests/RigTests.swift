@@ -77,6 +77,42 @@ import Testing
         rig.stop()
     }
 
+    /// If the main phone can't write its movie, it ends the take, before the first frame if need be. The others must stop too, and all be ready for the next.
+    @Test func allRecoverWhenTheMainPhoneFailsBeforeTheStart() async throws
+    {
+        let room = Room()
+        let offsets: [Int64] = [0, 7_000_000_000_000, -3_000_000_123]
+        let links = offsets.enumerated().map { i, offset in room.join("phone \(i)") { hostNanoseconds() + offset } }
+        let rigs = links.enumerated().map { i, link in
+            Rig(role: i == 0 ? .main : .follower, link: link, status: RigStatus(name: link.name), now: link.clock)
+        }
+        let heard = rigs.map { rig in
+            let heard = Heard()
+            heard.listen(to: rig)
+            return heard
+        }
+        let isBusy = Mutex(false)
+        rigs[0].stateChanged = { state in isBusy.withLock { $0 = state.hasTake } }
+        rigs.forEach { $0.start() }
+        room.connect()
+        try await wait { zip(rigs, links).allSatisfy { ($0.shared(at: $1.clock())?.error ?? .max) < 4_000_000 } }
+
+        rigs[0].record()
+        try await wait { heard.allSatisfy { $0.last != nil } }
+        let failed = try #require(heard[0].last)
+        #expect(failed.start > hostNanoseconds(), "still counting down")
+        rigs[0].endTake()
+
+        try await wait { heard.allSatisfy { $0.last?.stop != nil } }
+        #expect(heard.allSatisfy { $0.last!.stop! >= $0.last!.start }, "no movie ends before it starts")
+        try await wait(6) { heard.allSatisfy { $0.last == nil } && !isBusy.withLock { $0 } }
+
+        rigs[0].record()
+        try await wait { heard.allSatisfy { $0.last != nil } }
+        #expect(heard.allSatisfy { $0.last!.take.id != failed.take.id && $0.last!.stop == nil })
+        rigs.forEach { $0.stop() }
+    }
+
     /// One that comes later learns what is going on, and one that was away hears that it is over.
     @Test func latecomersCatchUp() async throws
     {

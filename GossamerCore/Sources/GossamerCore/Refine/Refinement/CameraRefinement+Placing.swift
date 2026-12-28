@@ -53,9 +53,9 @@ extension CameraRefinement
     private func solveExactly() throws
     {
         try reconnect()
-        try solve([(40, 8), (12, 3)], iterations: 15, shifts: true, share: 0.8...0.88)
+        try solve([(40, 8), (12, 3)], iterations: 15, until: 1e-3, shifts: true, share: 0.8...0.88)
         // Each round starts where the last one ended, so only the last needs to settle.
-        try solve(Array(Self.exactRounds.dropLast()), shifts: true, share: 0.88...0.95)
+        try solve(Array(Self.exactRounds.dropLast()), until: 1e-3, shifts: true, share: 0.88...0.95)
         try solve(Array(Self.exactRounds.suffix(1)), until: 1e-5, shifts: true, share: 0.95...1)
     }
 

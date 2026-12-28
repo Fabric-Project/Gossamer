@@ -64,7 +64,8 @@ extension CameraRefinement
         updateTemplates()
         try straighten()
         moveTracks()
-        points = zip(solved, solver.points).map { .init(position: $1, color: Self.meanColor($0.0)) }
+        let positions = solver.points
+        points = try concurrentElements(solved.count) { .init(position: positions[$0], color: Self.meanColor(solved[$0].0)) }
         watch?(cameras, points)
         logSolve(round, placed, solved.map(\.0))
     }
@@ -76,7 +77,7 @@ extension CameraRefinement
             bends: zip(canBend, layout.isFisheye).map { $0 || $1 }, shifts: shifts,
             isExact: zip(layout.isExact, layout.isFisheye).map { $0 && !$1 }, isFisheye: layout.isFisheye, rigs: numbering.rigs,
             turns: numbering.photos.map { fisheyes[layout.groupOf[$0]] == nil ? layout.shots[$0].turn : matrix_identity_float3x3 },
-            points: solved.map(\.1), tracks: solved.map { solverTrack($0.0, numbering) })
+            points: solved.map(\.1), tracks: solverTracks(solved, numbering))
     }
 
     /// The solver sees fisheye photos whole.
@@ -95,15 +96,20 @@ extension CameraRefinement
     }
 
     /// The solver works with distorted positions and its own numbers.
-    private func solverTrack(_ track: Track, _ numbering: SolverNumbering) -> Track
+    private func solverTracks(_ solved: [(Track, SIMD3<Float>)], _ numbering: SolverNumbering) -> [Track]
     {
-        Track(
-            observations: track.observations.map {
-                var observation = $0
-                observation.position = features[$0.photo].positions[$0.feature]
-                observation.photo = numbering.numbers[$0.photo]
-                return observation
-            })
+        let features = features
+        // Nothing in here throws.
+        return try! concurrentElements(solved.count) { index in
+            var track = solved[index].0
+            for k in track.observations.indices
+            {
+                let observation = track.observations[k]
+                track.observations[k].position = features[observation.photo].positions[observation.feature]
+                track.observations[k].photo = numbering.numbers[observation.photo]
+            }
+            return track
+        }
     }
 
     private func takeOver(_ solver: BundleAdjuster, _ numbering: SolverNumbering)
@@ -128,7 +134,7 @@ extension CameraRefinement
 
     private static func meanColor(_ track: Track) -> SIMD3<UInt8>
     {
-        SIMD3<UInt8>(track.observations.map { SIMD3<Float>($0.color) }.reduce(.zero, +) / Float(track.observations.count))
+        SIMD3<UInt8>(track.observations.reduce(SIMD3<Float>.zero) { $0 + SIMD3<Float>($1.color) } / Float(track.observations.count))
     }
 
     private func logSolve(_ round: Round, _ placed: [Int], _ solved: [Track])
@@ -139,7 +145,7 @@ extension CameraRefinement
             String(
                 format: "%d photos within %.0f px: %d points, %d observations, focal %.1f %.1f, distortion %.4f %.4f", placed.count,
                 round.limit,
-                solved.count, solved.map(\.observations.count).reduce(0, +), focal.x, focal.y, distortion.k1, distortion.k2))
+                solved.count, solved.reduce(0) { $0 + $1.observations.count }, focal.x, focal.y, distortion.k1, distortion.k2))
     }
 
     /// Takes back cameras that are not firmly tied to the largest set, whose position in it would be a guess. With

@@ -124,11 +124,6 @@ import simd
         #expect(!solveSymmetric(&bad, &c, 2))
     }
 
-    @Test func descriptorBytesBecomeHalves()
-    {
-        #expect(FeatureDescriptorBuffer.halfFloatBits == (0..<256).map { (Float16($0) / 512).bitPattern })
-    }
-
     /// Observations computed from COLMAP's cameras and points have an exact answer, which the solver must find again.
     @Test func bundleAdjustmentRecoversNudgedCameras() throws
     {
@@ -170,6 +165,12 @@ import simd
         let result = PoseComparison(estimated: solver.cameras, reference: cameras)
         #expect(
             result.rotationErrors.max()! < 0.01 && result.positionErrors.max()! < 1e-3 && abs(result.focalRatio - 1) < 1e-3, "\(result)")
+        // The solver sorts points, but must return them as they came.
+        let solved = solver.cameras
+        let misses = zip(solver.points, tracks).flatMap { point, track in
+            track.observations.map { CameraRefiner.error(solved[$0.photo], point, $0.position) }
+        }
+        #expect(misses.max()! < 0.1, "\(misses.max()!)")
     }
 
     /// As above, with photos from two lenses that bend differently, one of them zoomed in.

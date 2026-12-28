@@ -29,6 +29,8 @@ struct BundleAdjuster
     let photos: [Int32]
     let pixels: [SIMD2<Double>] // Relative to the image center
     let starts: [Int]
+    /// Points that take about as long to handle as those of any other share
+    let shares: [Range<Int>]
     var state: State
 
     /// `lenses` numbers each camera's lens. Lenses in `bends` have their distortion solved for, others keep it. Observations
@@ -71,6 +73,7 @@ struct BundleAdjuster
             starts.append(sum)
         }
         self.starts = starts
+        shares = Self.shares(tracks.map(\.observations.count))
         let values = (0..<count).map { l -> LensValues in
             let own = zip(cameras, lensOf).filter { $0.1 == l }.map { SIMD2<Double>($0.0.focal) }
             let focal = own.isEmpty ? SIMD2(1, 1) : own.reduce(.zero, +) / Double(own.count)
@@ -121,8 +124,7 @@ struct BundleAdjuster
     /// iterations done, and may throw to stop.
     mutating func solve(scale: Double, iterations: Int = 30, until: Double = 1e-6, progress: (Double) throws -> Void) rethrows
     {
-        let n = state.poses.count * size + state.lenses.count * 4
-        let sums = (0..<Self.chunks).map { _ in NormalSums(n) }
+        let sums = (0..<Self.chunks).map { _ in NormalSums(poses: state.poses.count, size: size, lenses: state.lenses.count) }
         var damping = 1e-4
         var cost = self.cost(state, scale)
         for i in 0..<iterations
@@ -158,15 +160,34 @@ struct BundleAdjuster
     /// Unknowns per photo.
     var size: Int { shifts ? 8 : 6 }
 
+    /// Each point costs something per photo, and more per pair of photos that see it.
+    private static func shares(_ observationCounts: [Int]) -> [Range<Int>]
+    {
+        let costs = observationCounts.map { $0 * ($0 + 12) }
+        let total = costs.reduce(0, +)
+        var ends: [Int] = []
+        var sum = 0
+        for (point, cost) in costs.enumerated()
+        {
+            while sum * chunks >= total * (ends.count + 1), ends.count < chunks - 1
+            {
+                ends.append(point)
+            }
+            sum += cost
+        }
+        ends += [Int](repeating: costs.count, count: chunks - ends.count)
+        return zip([0] + ends, ends).map { $0..<$1 }
+    }
+
     /// Splits the points.
     func parallel<T: Sendable>(_ body: @Sendable (Range<Int>) -> T) -> [T]
     {
-        split(state.points.count) { body($1) }
+        split { body($1) }
     }
 
-    func split<T: Sendable>(_ n: Int, _ body: @Sendable (Int, Range<Int>) -> T) -> [T]
+    func split<T: Sendable>(_ body: @Sendable (Int, Range<Int>) -> T) -> [T]
     {
-        try! concurrentMap(Self.chunks) { body($0, n * $0 / Self.chunks..<n * ($0 + 1) / Self.chunks) }
+        try! concurrentMap(Self.chunks) { body($0, shares[$0]) }
     }
 
     /// Keeps principal points close to those of the lens's other photos where a photo says little about it.

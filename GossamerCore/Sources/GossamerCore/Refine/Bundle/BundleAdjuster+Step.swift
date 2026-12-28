@@ -10,20 +10,15 @@ extension BundleAdjuster
     func step(_ scale: Double, _ damping: Double, _ sums: [NormalSums]) -> State?
     {
         let count = poseUnknowns + state.lenses.count * 4
-        _ = split(state.points.count) { chunk, points in
+        _ = split { chunk, points in
             sumEquations(points, sums[chunk], scale, damping)
         }
-        // The first one becomes the total, which is taken out of it and put back so that nothing is copied.
-        var matrix = sums[0].matrix
-        var right = sums[0].right
-        sums[0].matrix = []
-        sums[0].right = []
-        defer {
-            sums[0].matrix = matrix
-            sums[0].right = right
+        for other in sums.dropFirst()
+        {
+            addUp(other, to: sums[0])
         }
-        addUp(sums.dropFirst(), &matrix, &right)
-        mirrorLenses(&matrix, count)
+        var matrix = sums[0].matrix()
+        var right = sums[0].right
         holdUnknowns(&matrix, &right, count, scale)
         // Position, rotation and size of the whole scene are free; damping holds them.
         for i in 0..<count
@@ -41,58 +36,41 @@ extension BundleAdjuster
     private func sumEquations(_ points: Range<Int>, _ sums: NormalSums, _ scale: Double, _ damping: Double)
     {
         sums.clear()
-        sums.matrix.withUnsafeMutableBufferPointer { matrix in
-            sums.right.withUnsafeMutableBufferPointer { right in
-                var elimination = PointElimination(matrix, right, shifts: shifts)
-                for point in points
+        PointElimination.add(to: sums) { elimination in
+            for point in points
+            {
+                elimination.clear()
+                for observation in starts[point]..<starts[point + 1]
                 {
-                    elimination.clear()
-                    for observation in starts[point]..<starts[point + 1]
+                    if let row = row(observation, state.points[point], scale: scale)
                     {
-                        if let row = row(observation, state.points[point], scale: scale)
-                        {
-                            let photo = Int(photos[observation])
-                            elimination.append(row, pose: rigOf[photo] * size, lens: poseUnknowns + lensOf[photo] * 4)
-                        }
+                        let photo = Int(photos[observation])
+                        elimination.append(row, pose: rigOf[photo], lens: lensOf[photo])
                     }
-                    elimination.finishPoint(damping: damping)
                 }
+                elimination.finishPoint(damping: damping)
             }
         }
     }
 
-    private func addUp(_ others: ArraySlice<NormalSums>, _ matrix: inout [Double], _ right: inout [Double])
+    private func addUp(_ sums: NormalSums, to total: NormalSums)
     {
-        let count = right.count
-        matrix.withUnsafeMutableBufferPointer { matrix in
-            nonisolated(unsafe) let total = matrix.baseAddress!
-            _ = split(count) { _, rows in
-                let start = rows.lowerBound * count
-                for other in others
-                {
-                    other.matrix.withUnsafeBufferPointer {
-                        vDSP_vaddD(total + start, 1, $0.baseAddress! + start, 1, total + start, 1, vDSP_Length(rows.count * count))
-                    }
-                }
-            }
-        }
-        for other in others
-        {
-            for i in 0..<count
-            {
-                right[i] += other.right[i]
-            }
-        }
+        Self.add(sums.pairs, to: &total.pairs)
+        Self.add(sums.lenses, to: &total.lenses)
+        Self.add(sums.right, to: &total.right)
     }
 
-    /// Fills in the rows of lenses from their columns, for the solver reads the lower half.
-    private func mirrorLenses(_ matrix: inout [Double], _ count: Int)
+    private static func add(_ values: [Double], to total: inout [Double])
     {
-        for lens in poseUnknowns..<count
-        {
-            for i in 0..<poseUnknowns
-            {
-                matrix[lens * count + i] = matrix[i * count + lens]
+        total.withUnsafeMutableBufferPointer { total in
+            nonisolated(unsafe) let start = total.baseAddress!
+            let count = total.count
+            DispatchQueue.concurrentPerform(iterations: chunks) { chunk in
+                let first = count * chunk / chunks
+                let length = count * (chunk + 1) / chunks - first
+                values.withUnsafeBufferPointer {
+                    vDSP_vaddD(start + first, 1, $0.baseAddress! + first, 1, start + first, 1, vDSP_Length(length))
+                }
             }
         }
     }

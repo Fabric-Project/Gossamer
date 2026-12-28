@@ -16,7 +16,7 @@ import UIKit
         {
             if mode == .splat, part != .alone
             {
-                take(part: .alone)
+                leaveSession()
             }
         }
     }
@@ -30,6 +30,10 @@ import UIKit
     @Published var problem: String?
     @Published private(set) var leaders: [MultipeerLink.Leader] = []
     @Published private(set) var joined: MultipeerLink.Leader?
+    /// What this phone invites others to, if it leads
+    @Published private(set) var session: MultipeerLink.Session?
+    /// News of other phones, for a few seconds
+    @Published private(set) var notice: String?
     @Published private(set) var phones: [(id: String, status: RigStatus)] = []
     @Published private(set) var clockError: Int64?
     /// See `Rig.State.hasTake`.
@@ -56,15 +60,15 @@ import UIKit
         }
     }
 
-    /// How this phone is called for the others. iOS only tells apps "iPhone".
+    /// How this phone is called for the others, and in the names of its movies
     @Published var name: String
     {
         didSet
         {
             UserDefaults.standard.set(name, forKey: "name")
-            if part != .alone
+            if part != .alone, name != oldValue
             {
-                take(part: part)
+                connect()
             }
         }
     }
@@ -78,6 +82,10 @@ import UIKit
     private var pulse: Timer?
     private var dropped = 0
     private var lastTake: UUID?
+    private let counter = TakeCounter()
+    private var attendance = Attendance()
+    /// Sessions that this phone doesn't want to be asked about again
+    @Published private var declined: Set<String> = []
 
     static let folder = URL.documentsDirectory.appending(path: "Takes")
 
@@ -86,7 +94,7 @@ import UIKit
         let store = UserDefaults.standard
         id = store.string(forKey: "phone").flatMap(UUID.init) ?? UUID()
         store.set(id.uuidString, forKey: "phone")
-        name = store.string(forKey: "name") ?? UIDevice.current.name
+        name = store.string(forKey: "name") ?? Self.ownName(id)
         refresh()
         UIDevice.current.isBatteryMonitoringEnabled = true
     }
@@ -129,7 +137,7 @@ import UIKit
             }
         }
         await recorder.warmUp()
-        take(part: part)
+        connect()
         await startCameras()
         #if DEBUG // To test on a phone from a Mac: makes a splat of the latest take
             if ProcessInfo.processInfo.environment["GOSSAMER_SPLAT"] != nil
@@ -192,24 +200,108 @@ import UIKit
 
     // MARK: Other phones
 
-    func take(part: Part)
+    /// The session to ask about, unless this phone is in one already
+    var invitation: MultipeerLink.Leader?
+    {
+        guard !isBusy, part != .leading, phones.isEmpty, !leaders.contains(where: { $0.id == joined?.id }) else
+        {
+            return nil
+        }
+        return leaders.first { !declined.contains($0.session.id) }
+    }
+
+    /// What the next take of the session is called
+    var nextTake: Take.Label? { session.map { counter.next(in: $0.name) } }
+
+    /// Invites the phones nearby to record along with this one.
+    func lead(_ name: String)
+    {
+        SessionName.remember(name)
+        part = .leading
+        joined = nil
+        session = MultipeerLink.Session(name: name, id: UUID().uuidString)
+        connect()
+    }
+
+    func renameSession(_ name: String)
+    {
+        guard let old = session, old.name != name else
+        {
+            return
+        }
+        SessionName.remember(name)
+        let new = MultipeerLink.Session(name: name, id: old.id)
+        session = new
+        link?.rename(new)
+    }
+
+    func join(_ leader: MultipeerLink.Leader)
+    {
+        mode = .moving
+        part = .following
+        joined = leader
+        session = nil
+        connect()
+    }
+
+    func decline(_ leader: MultipeerLink.Leader)
+    {
+        declined.insert(leader.session.id)
+    }
+
+    func leaveSession()
+    {
+        joined.map(decline) // Or it would ask right away.
+        part = .alone
+        joined = nil
+        session = nil
+        connect()
+    }
+
+    /// Starts over with the other phones, as this one's part wants it. On its own, it still looks for sessions to join.
+    private func connect()
     {
         rig?.stop()
         link?.stop()
-        self.part = part
         leaders = []
-        joined = nil
         phones = []
+        attendance = Attendance()
         clockError = nil
-        link = nil
         hasTake = false
-        if part != .alone
-        {
-            let link = MultipeerLink(role: part == .leading ? .main : .follower, name: name, phone: id)
-            link.found = { [weak self] found in Task { @MainActor in self?.leaders = found } }
-            self.link = link
+        UIApplication.shared.isIdleTimerDisabled = part != .alone // It may stand on a tripod until someone else starts.
+        let link = MultipeerLink(role: part == .leading ? .main : .follower, name: name, phone: id, session: session)
+        link.found = { [weak self, weak link] found in
+            Task { @MainActor in
+                if let self, let link, self.link === link
+                {
+                    self.found(found)
+                }
+            }
         }
-        let rig = Rig(role: part == .following ? .follower : .main, link: link ?? NoLink(), status: status)
+        self.link = link
+        let rig = makeRig(part == .alone ? NoLink() : link)
+        self.rig = rig
+        rig.start()
+        if part != .following
+        {
+            rig.change(settings)
+        }
+        link.start()
+        joined.map(link.join)
+    }
+
+    private func found(_ leaders: [MultipeerLink.Leader])
+    {
+        self.leaders = leaders
+        if let renamed = leaders.first(where: { $0.id == joined?.id })
+        {
+            joined = renamed
+        }
+    }
+
+    private func makeRig(_ link: any RigLink) -> Rig
+    {
+        let rig = Rig(role: part == .following ? .follower : .main, link: link, status: status)
         rig.takeChanged = { [weak self, camera, recorder] take in
             guard let take else
             {
@@ -222,28 +314,50 @@ import UIKit
         rig.settingsChanged = { [weak self] new in Task { @MainActor in await self?.use(new) } }
         rig.stateChanged = { [weak self, weak rig] state in
             Task { @MainActor in
-                guard let self, let rig, self.rig === rig else
+                if let self, let rig, self.rig === rig // Not from before the phone's part changed
                 {
-                    return
-                } // From before the phone's part changed
-                self.phones = state.phones.map { ($0.key, $0.value) }.sorted { $0.id < $1.id }
-                self.clockError = state.clockError
-                self.hasTake = state.hasTake
+                    self.use(state)
+                }
             }
         }
-        self.rig = rig
-        rig.start()
-        if part != .following
-        {
-            rig.change(settings)
-        }
-        link?.start()
+        return rig
     }
 
-    func join(_ leader: MultipeerLink.Leader)
+    private func use(_ state: Rig.State)
     {
-        joined = leader
-        link?.join(leader)
+        phones = state.phones.map { ($0.key, $0.value) }.sorted { $0.id < $1.id }
+        clockError = state.clockError
+        hasTake = state.hasTake
+        guard part == .leading else
+        {
+            return
+        }
+        for change in attendance.update(state.phones)
+        {
+            switch change
+            {
+            case .joined(let name): tell("\(name) joined and is in step.")
+            case .left(let name): tell("\(name) left.")
+            }
+        }
+    }
+
+    /// Shows it for a few seconds.
+    private func tell(_ text: String)
+    {
+        notice = text
+        UIAccessibility.post(notification: .announcement, argument: text)
+        if !isBusy // The tap would shake a phone that films.
+        {
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(4))
+            if notice == text
+            {
+                notice = nil
+            }
+        }
     }
 
     private func use(_ new: RigSettings) async
@@ -313,7 +427,7 @@ import UIKit
         else if canRecord
         {
             problem = nil
-            rig?.record()
+            rig?.record(as: nextTake)
         }
     }
 
@@ -324,9 +438,10 @@ import UIKit
             return
         }
         lastTake = take.take.id
-        recorder.follow(
-            take, cameras, .init(id: id, name: name, model: Self.model, isMain: part != .following), quarterTurns: turns, to: Self.folder
-        ) { rig.shared(at: $0) }
+        take.take.label.map(counter.heard)
+        let phone = TakeRecorder.Phone(
+            id: id, name: name, model: Self.model, isMain: part != .following, sharesName: phones.contains { $0.status.name == name })
+        recorder.follow(take, cameras, phone, quarterTurns: turns, to: Self.folder) { rig.shared(at: $0) }
     }
 
     private func heard(_ event: TakeRecorder.Event)
@@ -402,6 +517,13 @@ import UIKit
             try? FileManager.default.removeItem(at: Self.picture(of: take.url))
         }
         refresh()
+    }
+
+    /// What people called the phone in its settings, if Apple lets this app know. Otherwise its model, with a number to tell two of a kind apart.
+    private static func ownName(_ id: UUID) -> String
+    {
+        let name = UIDevice.current.name
+        return name == "iPhone" ? "\(PhoneModel.title(model)) \(id.uuidString.prefix(4))" : name
     }
 
     /// Such as "iPhone17,1"

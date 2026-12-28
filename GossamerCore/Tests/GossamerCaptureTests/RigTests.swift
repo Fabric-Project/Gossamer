@@ -33,8 +33,10 @@ import Testing
         room.connect()
         try await wait { zip(rigs, links).allSatisfy { ($0.shared(at: $1.clock())?.error ?? .max) < 4_000_000 } }
 
-        rigs[0].record()
+        let label = Take.Label(session: "test scene", number: 3)
+        rigs[0].record(as: label)
         try await wait { heard.allSatisfy { $0.last != nil } }
+        #expect(heard.allSatisfy { $0.last!.take.label == label })
         // By a clock on the wall, which the phones don't have
         let starts = zip(heard, offsets).map { $0.last!.start - $1 }
         #expect(starts.allSatisfy { abs($0 - starts[0]) < 5_000_000 }, "\(starts)")

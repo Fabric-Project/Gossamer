@@ -7,6 +7,7 @@ struct PhonesView: View
     @ObservedObject var model: CaptureModel
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
+    @State private var session = ""
 
     var body: some View
     {
@@ -22,7 +23,14 @@ struct PhonesView: View
             .navigationTitle(model.mode == .moving ? "Phones" : "Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .onAppear { name = model.name }
+            .onAppear {
+                name = model.name
+                session = model.session?.name ?? SessionName.suggestion
+            }
+            .onDisappear {
+                useName()
+                useSession()
+            }
         }
     }
 
@@ -30,60 +38,19 @@ struct PhonesView: View
     {
         Section {
             LabeledContent("This iPhone") {
-                TextField("Name", text: $name).multilineTextAlignment(.trailing).submitLabel(.done)
-                    .onSubmit { if name.isEmpty { name = model.name } else { model.name = name } }
+                TextField("Name", text: $name).multilineTextAlignment(.trailing).textInputAutocapitalization(.never)
+                    .autocorrectionDisabled().submitLabel(.done).onSubmit(useName)
             }
-            Picker("Records", selection: Binding(get: { model.part }, set: { model.take(part: $0) })) {
-                Text("Alone").tag(CaptureModel.Part.alone)
-                Text("Leads").tag(CaptureModel.Part.leading)
-                Text("Follows").tag(CaptureModel.Part.following)
-            }
-            .pickerStyle(.segmented)
         } footer: {
-            switch model.part
-            {
-            case .alone: Text("To film with several iPhones, one leads and up to 7 follow.")
-            case .leading: Text("On the other iPhones, choose Follows, then this one. Recording here records on all.")
-            case .following: Text("Recording starts and stops with the iPhone you follow.")
-            }
+            Text("Other iPhones see this name, and movies of a session are named after it.")
         }
-        if model.part == .following
+        switch model.part
         {
-            Section("Leading Nearby") {
-                if model.leaders.isEmpty
-                {
-                    HStack {
-                        Text("Looking…").foregroundStyle(.secondary)
-                        Spacer()
-                        ProgressView()
-                    }
-                }
-                ForEach(model.leaders) { leader in
-                    Button {
-                        model.join(leader)
-                    } label: {
-                        HStack {
-                            Text(leader.name)
-                            Spacer()
-                            if model.joined == leader
-                            {
-                                if model.phones.isEmpty
-                                {
-                                    ProgressView()
-                                }
-                                else
-                                {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
-                    }
-                }
-                if let error = model.clockError
-                {
-                    LabeledContent("In step within", value: Self.milliseconds(error))
-                }
-            }
+        case .alone:
+            newSession
+            nearby
+        case .leading: ownSession
+        case .following: joinedSession
         }
         if model.part != .alone, !model.phones.isEmpty
         {
@@ -104,6 +71,93 @@ struct PhonesView: View
                 }
             }
         }
+    }
+
+    private var newSession: some View
+    {
+        Section {
+            TextField("Name", text: $session).autocorrectionDisabled().submitLabel(.done)
+            Button("Start Session") {
+                useName()
+                session = SessionName.from(session)
+                model.lead(session)
+            }
+        } header: {
+            Text("Lead a Session")
+        } footer: {
+            Text("Up to 7 iPhones nearby can join. Each one with Gossamer Capture open is asked. Recording here then records on all.")
+        }
+    }
+
+    private var nearby: some View
+    {
+        Section("Sessions Nearby") {
+            if model.leaders.isEmpty
+            {
+                HStack {
+                    Text("Looking…").foregroundStyle(.secondary)
+                    Spacer()
+                    ProgressView()
+                }
+            }
+            ForEach(model.leaders) { leader in
+                Button {
+                    useName()
+                    model.join(leader)
+                } label: {
+                    LabeledContent(leader.session.name, value: leader.name)
+                }
+            }
+        }
+    }
+
+    private var ownSession: some View
+    {
+        Section("You Lead") {
+            LabeledContent("Session") {
+                TextField("Name", text: $session).autocorrectionDisabled().multilineTextAlignment(.trailing).submitLabel(.done).onSubmit(
+                    useSession)
+            }
+            LabeledContent("Next", value: "Take \(model.nextTake?.number ?? 1)")
+            Button("End Session", role: .destructive) { model.leaveSession() }
+        }
+    }
+
+    private var joinedSession: some View
+    {
+        Section("You Follow") {
+            LabeledContent("Session", value: model.joined?.session.name ?? "")
+            LabeledContent("Led by", value: model.joined?.name ?? "")
+            if model.phones.isEmpty
+            {
+                LabeledContent("Connecting…") { ProgressView() }
+            }
+            else if let error = model.clockError
+            {
+                LabeledContent("In step within", value: Self.milliseconds(error))
+            }
+            Button("Leave Session", role: .destructive) { model.leaveSession() }
+        }
+    }
+
+    private func useName()
+    {
+        let typed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        name = typed.isEmpty ? model.name : typed
+        if name != model.name
+        {
+            model.name = name
+        }
+    }
+
+    private func useSession()
+    {
+        guard model.part == .leading else
+        {
+            return
+        }
+        session = SessionName.from(session)
+        model.renameSession(session)
     }
 
     private var cameras: some View

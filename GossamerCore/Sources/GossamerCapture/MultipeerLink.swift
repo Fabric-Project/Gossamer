@@ -6,10 +6,11 @@ import MultipeerConnectivity
 /// The main phone makes itself known; others see it, and join when someone asks them to. One session holds 8 phones.
 public final class MultipeerLink: NSObject, RigLink, @unchecked Sendable
 { // What changes is behind `lock`.
-    private static let service = "gossamer-cap", version = "1"
+    private static let service = "gossamer-cap", version = "2"
 
     private let role: Rig.Role
     private let me: MCPeerID
+    private let name: String, phone: UUID
     private let session: MCSession
     private var advertiser: MCNearbyServiceAdvertiser?, browser: MCNearbyServiceBrowser?
     private let lock = NSLock()
@@ -36,27 +37,44 @@ public final class MultipeerLink: NSObject, RigLink, @unchecked Sendable
         set { lock.withLock { finds = newValue } }
     }
 
-    /// `phone` tells phones with the same name apart.
-    public init(role: Rig.Role, name: String, phone: UUID)
+    /// `phone` tells phones with the same name apart. Only the main phone has a `session` to invite others to.
+    public init(role: Rig.Role, name: String, phone: UUID, session invites: Session? = nil)
     {
         self.role = role
         // At most 63 bytes, and the same phone has to have the same name each time.
-        let short = String(decoding: Array(name.utf8.prefix(40)), as: UTF8.self)
-        me = MCPeerID(displayName: "\(short) \(phone.uuidString.prefix(4))")
+        self.name = name.shortened(toBytes: 40)
+        self.phone = phone
+        me = MCPeerID(displayName: "\(self.name) \(phone.uuidString.prefix(4))")
         session = MCSession(peer: me, securityIdentity: nil, encryptionPreference: .required)
         super.init()
         session.delegate = self
-        if role == .main
+        if let invites, role == .main
         {
-            advertiser = MCNearbyServiceAdvertiser(
-                peer: me, discoveryInfo: ["name": short, "version": Self.version], serviceType: Self.service)
-            advertiser?.delegate = self
+            advertiser = advertiser(of: invites)
         }
-        else
+        else if role == .follower
         {
             browser = MCNearbyServiceBrowser(peer: me, serviceType: Self.service)
             browser?.delegate = self
         }
+    }
+
+    private func advertiser(of session: Session) -> MCNearbyServiceAdvertiser
+    {
+        let info = [
+            "version": Self.version, "name": name, "phone": phone.uuidString, "session": session.name, "sessionID": session.id
+        ]
+        let advertiser = MCNearbyServiceAdvertiser(peer: me, discoveryInfo: info, serviceType: Self.service)
+        advertiser.delegate = self
+        return advertiser
+    }
+
+    /// Gives the session another name. Phones that joined it stay.
+    public func rename(_ session: Session)
+    {
+        advertiser?.stopAdvertisingPeer()
+        advertiser = advertiser(of: session)
+        advertiser?.startAdvertisingPeer()
     }
 
     public func start()
@@ -119,16 +137,28 @@ extension MultipeerLink: MCNearbyServiceAdvertiserDelegate, MCNearbyServiceBrows
 
     public func browser(_ browser: MCNearbyServiceBrowser, foundPeer peer: MCPeerID, withDiscoveryInfo info: [String: String]?)
     {
-        guard info?["version"] == Self.version else
+        guard let info, let leader = Self.leader(info) else
         {
             return
         }
         let (leaders, tell) = lock.withLock { () -> ([Leader], (@Sendable ([Leader]) -> Void)?) in
-            seen[peer] = Leader(id: peer.displayName, name: info?["name"] ?? peer.displayName)
+            seen = seen.filter { $0.value.id != leader.id } // It may have had another name.
+            seen[peer] = leader
             return (Array(Set(seen.values)).sorted { $0.id < $1.id }, finds)
         }
         tell?(leaders)
         invite() // Only if it is the one to join
+    }
+
+    private static func leader(_ info: [String: String]) -> Leader?
+    {
+        guard info["version"] == version, let name = info["name"], let phone = info["phone"], let session = info["session"],
+            let sessionID = info["sessionID"]
+        else
+        {
+            return nil
+        }
+        return Leader(id: phone, name: name, session: Session(name: session, id: sessionID))
     }
 
     public func browser(_ browser: MCNearbyServiceBrowser, lostPeer peer: MCPeerID)

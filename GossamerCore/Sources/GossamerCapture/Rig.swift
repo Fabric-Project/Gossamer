@@ -75,7 +75,7 @@ public final class Rig: @unchecked Sendable
     // MARK: For the main phone
 
     /// All start together, a moment from now.
-    public func record()
+    public func record(as label: Take.Label? = nil)
     {
         queue.async { [self] in
             guard role == .main, take == nil else
@@ -83,7 +83,7 @@ public final class Rig: @unchecked Sendable
                 return
             }
             let headStart = state.phones.isEmpty ? Self.ownHeadStart : Self.headStart
-            take = Take(start: now() + headStart, date: Date().addingTimeInterval(Double(headStart) / 1e9))
+            take = Take(start: now() + headStart, date: Date().addingTimeInterval(Double(headStart) / 1e9), label: label)
             announce()
         }
     }

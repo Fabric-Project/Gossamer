@@ -14,8 +14,9 @@ struct FileRow: View
         HStack(spacing: 12) {
             FilePicture(file: file)
             VStack(alignment: .leading) {
-                Text(file.date, format: .dateTime.day().month().hour().minute().second())
-                Text(file.bytes, format: .byteCount(style: .file)).font(.caption).foregroundStyle(.secondary)
+                Text(file.url.deletingPathExtension().lastPathComponent).lineLimit(2)
+                Text("\(file.date, format: .dateTime.day().month().hour().minute()) · \(file.bytes, format: .byteCount(style: .file))")
+                    .font(.caption).foregroundStyle(.secondary)
                 if let capture, !capture.contents.isEmpty
                 {
                     Text("\(Image(systemName: CaptureLabel.symbol)) \(capture.contents)").accessibilityLabel(capture.contents).font(

@@ -10,6 +10,8 @@ struct CaptureView: View
     @ObservedObject var model: CaptureModel
     @State private var showsTakes = false
     @State private var showsPhones = false
+    /// Whether a sheet is up, or still on its way down
+    @State private var isCovered = false
 
     var body: some View
     {
@@ -25,6 +27,11 @@ struct CaptureView: View
                 EmptyNote(title: "No Camera", symbol: "video.slash", reason: reason)
             }
             VStack(spacing: 12) {
+                if let notice = model.notice
+                {
+                    Label(notice, systemImage: "iphone.gen3.radiowaves.left.and.right").font(.callout).padding(10)
+                        .background(.black.opacity(0.6), in: .capsule).transition(.opacity)
+                }
                 top
                 Spacer()
                 if let text = model.problem ?? model.note
@@ -34,10 +41,14 @@ struct CaptureView: View
                 bottom
             }
             .padding()
+            .animation(.default, value: model.notice)
         }
         .task { await model.start() }
-        .sheet(isPresented: $showsTakes) { TakesView(model: model) }
-        .sheet(isPresented: $showsPhones) { PhonesView(model: model).presentationDetents([.medium, .large]) }
+        .sheet(isPresented: $showsTakes, onDismiss: { isCovered = false }) { TakesView(model: model) }
+        .sheet(isPresented: $showsPhones, onDismiss: { isCovered = false }) {
+            PhonesView(model: model).presentationDetents([.medium, .large])
+        }
+        .modifier(JoinAlert(model: model, isClear: !isCovered && model.fresh == nil))
         .fullScreenCover(item: $model.fresh) { take in
             if #available(iOS 18, *)
             {
@@ -84,6 +95,24 @@ struct CaptureView: View
         }
     }
 
+    @ViewBuilder private var sessionState: some View
+    {
+        VStack(spacing: 2) {
+            if let next = model.nextTake
+            {
+                Text("\(next.session) · Take \(next.number)").font(.callout.bold())
+                Text(model.phones.isEmpty ? "Waiting for others to join" : "With \(model.phones.map(\.status.name).formatted())")
+                    .font(.caption)
+            }
+            else if let leader = model.joined
+            {
+                Text(leader.session.name).font(.callout.bold())
+                Text(model.phones.isEmpty ? "Looking for \(leader.name)…" : "\(leader.name) starts the recording").font(.caption)
+            }
+        }
+        .multilineTextAlignment(.center)
+    }
+
     private var bottom: some View
     {
         VStack(spacing: 16) {
@@ -95,9 +124,9 @@ struct CaptureView: View
             {
                 Text("Starting…").font(.title3)
             }
-            else if model.part == .following
+            else if model.part != .alone
             {
-                Text(model.joined.map { "\($0.name) starts the recording" } ?? "Choose a phone to follow").font(.callout)
+                sessionState
             }
             if CaptureModel.makesSplats
             {
@@ -106,6 +135,7 @@ struct CaptureView: View
             }
             HStack {
                 Button {
+                    isCovered = true
                     showsTakes = true
                 } label: {
                     Image(systemName: "film.stack").font(.title2).frame(width: 56, height: 56)
@@ -115,6 +145,7 @@ struct CaptureView: View
                 RecordButton(model: model)
                 Spacer()
                 Button {
+                    isCovered = true
                     showsPhones = true
                 } label: {
                     Image(systemName: model.mode == .moving ? "iphone.gen3.radiowaves.left.and.right" : "slider.horizontal.3").font(.title2)

@@ -267,6 +267,16 @@ One phone leads, others join it. Messages say how things are, not what to do: "t
 repeats that every second, so a lost message or a phone that was away for a moment does no harm. A phone that loses the main one goes on
 recording until someone stops it.
 
+Phones on their own look for sessions too, so that they can ask to join. The main phone makes known its name, the session's, and a number for each. A phone
+asks once per session, and never while it records. After a break it joins again by itself, also if the main phone or the session has another name now.
+
+Each take of a session has a number, which every phone remembers, so another one can lead later and count on. `TakeFileName` names the movies, such as
+`Test-Scene-vPhone-Take-1.mov`. Phones with the same name get part of their number added, and no take ever replaces another. The movie's `CaptureInfo` has
+the session and the take too.
+
+iOS only tells apps "iPhone" as the phone's name, unless Apple grants `com.apple.developer.device-information.user-assigned-device-name`. Until then, a phone
+is called by its model and a number, such as "iPhone X 3F2A", until someone types a name.
+
 The first take of two phones, an iPhone 14 Pro and an iPhone 17 Pro, 11 s: both have all 345 frames of both cameras, without gaps. By their sound, compared at
 48 kHz, their clocks agreed to 0.2 ms, though the second phone only vouched for 2 to 3 ms. Frames were 0.2 ms apart at the start and 0.9 ms at the end, which was luck:
 shutters aren't matched.

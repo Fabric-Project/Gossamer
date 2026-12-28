@@ -99,9 +99,12 @@
                 take: new.take.id, phone: phone.id, phoneName: phone.name, model: phone.model, isMain: phone.isMain, start: new.take.start,
                 clockError: new.error, date: new.take.date, lenses: known(cameras.lenses))
             info.depthIsAbsolute = self.cameras.depthIsAbsolute
+            info.session = new.take.label?.session
+            info.takeNumber = new.take.label?.number
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             var setup = CaptureWriter.Setup(
-                url: folder.appending(path: Self.fileName(info)), info: info, frameRate: cameras.frameRate, depth: cameras.depth,
+                url: TakeFileName(info: info, sharesName: phone.sharesName).freePlace(in: folder), info: info, frameRate: cameras.frameRate,
+                depth: cameras.depth,
                 hasSound: cameras.hasSound, clock: self.cameras.clock, start: new.start)
             setup.quarterTurns = quarterTurns
             let asked = hostNanoseconds()
@@ -130,16 +133,6 @@
                 lenses[0].bend = bend.shares
             }
             return lenses
-        }
-
-        /// Phones of one take sort together, and never have the same name.
-        private static func fileName(_ info: CaptureInfo) -> String
-        {
-            let format = DateFormatter()
-            format.locale = Locale(identifier: "en_US_POSIX")
-            format.dateFormat = "yyyy-MM-dd HH-mm-ss"
-            let name = info.phoneName.filter { $0.isLetter || $0.isNumber || $0 == " " || $0 == "-" }
-            return "\(format.string(from: info.date)) \(name) \(info.phone.uuidString.prefix(4)).mov"
         }
 
         /// Ends the take now, whatever others do.

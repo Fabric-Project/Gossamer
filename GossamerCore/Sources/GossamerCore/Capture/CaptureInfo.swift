@@ -18,6 +18,9 @@ public struct CaptureInfo: Codable, Sendable, Equatable
     public var lenses: [Lens]
     /// Whether the phone called LiDAR's depth absolute, which means meters, and not relative. Nil if there is none, or it didn't tell.
     public var depthIsAbsolute: Bool?
+    /// The session that the phones joined, and which take of it this is, from 1 on. Nil for a phone on its own.
+    public var session: String?
+    public var takeNumber: Int?
 
     public init(
         take: UUID, phone: UUID, phoneName: String, model: String, isMain: Bool, start: Int64, clockError: Int64, date: Date, lenses: [Lens]

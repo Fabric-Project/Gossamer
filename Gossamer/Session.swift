@@ -436,6 +436,19 @@ import UniformTypeIdentifiers
         draft = ImportDraft(imported.items, like: imported)
     }
 
+    /// Reads the same files in another way. What was there before stays if that is stopped.
+    func readAgain(lens: LensKind, frames: Int?)
+    {
+        guard case .choosing = phase, !isReading, movies == nil, let imported else
+        {
+            return
+        }
+        let changed = ImportDraft(imported.items, like: imported)
+        changed.lens = lens
+        changed.frames = frames
+        read(changed.items, adding: [], as: changed)
+    }
+
     /// What was there before stays.
     func cancelImport()
     {
@@ -512,11 +525,11 @@ import UniformTypeIdentifiers
         }
     }
 
-    private func read(_ urls: [URL], adding known: [PhotoInfo])
+    private func read(_ urls: [URL], adding known: [PhotoInfo], as changed: ImportDraft? = nil)
     {
         isReading = true
         readProgress = 0
-        let how = draft ?? imported
+        let how = changed ?? draft ?? imported
         let lens = how?.lens ?? .automatic
         let frames = how?.frames
         reading = Task {
@@ -540,6 +553,8 @@ import UniformTypeIdentifiers
             photos = found.photos
             unreadable = Array(Set((known.isEmpty ? [] : unreadable) + found.unreadable)).sorted()
             let isNew = draft != nil
+            await changed?.settled()
+            imported = changed ?? imported
             accept()
             if isNew
             {

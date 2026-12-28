@@ -83,7 +83,7 @@ struct ImportScreen: View
             Divider()
             if let known = check.known
             {
-                choice(
+                MenuSetting(
                     "Cameras", $draft.usesCameras, [true, false],
                     draft.usesCameras
                         ? "Where the pictures were taken comes from “\(known.name)”."
@@ -101,18 +101,7 @@ struct ImportScreen: View
             }
             else
             {
-                MenuSetting(
-                    "Image Type / Lens", $draft.lens, LensKind.allCases, draft.lens.note,
-                    "What took the pictures. Automatic reads the file, then looks at the picture. Choose Fisheye yourself for action cameras, which it can't always tell. Gossamer then works out exactly how the lens bends things."
-                ) { $0.title }
-                if !check.movies.isEmpty
-                {
-                    MenuSetting(
-                        "Movie Frames", $draft.frames, [nil, 100, 200, 400] as [Int?],
-                        draft.frames.map { "Aims for \($0) sharp frames per movie." } ?? "Goes by how far the camera moves.",
-                        "How many frames to take of each movie, the sharpest ones, evenly along the camera's way. More can fill gaps, but finding the cameras takes longer. A short or still movie may give fewer. A 360° frame becomes six pictures, so there are 200 at most."
-                    ) { $0.map { "\($0)" } ?? "Auto" }
-                }
+                ImportOptions(lens: $draft.lens, frames: $draft.frames, hasMovies: !check.movies.isEmpty)
             }
         }
     }

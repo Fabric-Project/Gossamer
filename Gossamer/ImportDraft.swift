@@ -91,6 +91,17 @@ import SwiftUI
         cameras = fit(photos, isMoving: isMoving)
     }
 
+    /// Waits until all is known about the files.
+    func settled() async
+    {
+        var last: Task<Void, Never>?
+        while let work, work != last
+        {
+            last = work
+            await work.value
+        }
+    }
+
     func stop()
     {
         work?.cancel()

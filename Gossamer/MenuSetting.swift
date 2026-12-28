@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// A setting on one line: its name on the left, a pop-up menu on the right. `text` is about the value that is chosen.
+/// A setting on one line: its name on the left, a pop-up menu on the right. `text` is about the value that is chosen, and may be empty.
 struct MenuSetting<Value: Hashable>: View
 {
     let title: String
@@ -30,7 +30,10 @@ struct MenuSetting<Value: Hashable>: View
                     Text(title)
                     InfoButton(title: title, text: about)
                 }
-                Text(text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if !text.isEmpty
+                {
+                    Text(text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
             }
             Spacer()
             Picker(title, selection: $value) { ForEach(all, id: \.self) { Text(name($0)).tag($0) } }

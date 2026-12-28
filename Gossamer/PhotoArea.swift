@@ -18,11 +18,7 @@ struct PhotoArea: View
         let tiles = PhotoTile.all(shown, of: session.photos)
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                if case .choosing = session.phase
-                {
-                    AddRemoveButtons(session: session)
-                }
-                else if session.found != nil
+                if session.found != nil
                 {
                     Picker("Show", selection: $session.showsProblems) {
                         Text("All \(session.photos.count.formatted())").tag(false)
@@ -50,10 +46,6 @@ struct PhotoArea: View
                 }
                 else
                 {
-                    if !session.unreadable.isEmpty
-                    {
-                        UnreadableButton(names: session.unreadable)
-                    }
                     Text(session.count(session.photos.count)).foregroundStyle(.secondary).monospacedDigit()
                 }
             }

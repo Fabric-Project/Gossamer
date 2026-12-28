@@ -79,10 +79,6 @@ struct MovieTimeline: View
     private var header: some View
     {
         HStack(spacing: 12) {
-            if case .choosing = session.phase
-            {
-                AddRemoveButtons(session: session)
-            }
             Spacer()
             if session.isReading
             {

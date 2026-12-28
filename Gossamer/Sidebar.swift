@@ -33,9 +33,6 @@ struct Sidebar: View, SettingControls
     {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                ImportSummary(session: session)
-                CameraSummary(session: session)
-                Divider()
                 choice(
                     "Preset", $session.preset, Preset.allCases,
                     session.preset == nil ? "Your own mix of settings." : "Sets image size, matches, retries and steps.",
@@ -107,9 +104,6 @@ struct Sidebar: View, SettingControls
     {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                ImportSummary(session: session)
-                CameraSummary(session: session)
-                Divider()
                 moment(
                     "Start", $session.clipStart, 0...max(movies.length - 0.5, 0.1), "Or drag the yellow part below.",
                     "Where the moving splat begins, counted from when the last movie starts. The movies are lined up by \(movies.clock == .timecode ? "" : "their ")\(movies.clock.rawValue), and share \(Self.seconds(movies.length))."

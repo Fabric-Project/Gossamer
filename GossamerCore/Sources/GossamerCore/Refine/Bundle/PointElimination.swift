@@ -23,11 +23,15 @@ struct PointElimination
     private let size: Int
 
     /// Of the point at hand
+    private var sums = PointSums()
+    /// The first `poses.count` are the point's. The others are left from points before, for rows are large to make anew.
     private var rows: [ObservationRow] = []
     /// Per row, the number of its pose, and where the unknowns of its lens begin among those of all lenses
     private var poses: [Int] = []
     private var lenses: [Int] = []
     private var poseBlocks: [PoseBlock] = []
+    /// The same, times the inverse of the point's own equations
+    private var solvedBlocks: [PoseBlock] = []
     /// Most points are seen through one lens.
     private var lensBlocks: [LensBlock] = []
     private var solvedLensBlocks: [LensBlock] = []
@@ -61,40 +65,56 @@ struct PointElimination
     /// Begins with a new point.
     mutating func clear()
     {
-        rows.removeAll(keepingCapacity: true)
+        sums = PointSums()
         poses.removeAll(keepingCapacity: true)
         lenses.removeAll(keepingCapacity: true)
         poseBlocks.removeAll(keepingCapacity: true)
+        solvedBlocks.removeAll(keepingCapacity: true)
         lensBlocks.removeAll(keepingCapacity: true)
         solvedLensBlocks.removeAll(keepingCapacity: true)
     }
 
-    mutating func append(_ row: ObservationRow, pose: Int, lens: Int)
+    /// Adds an observation of the point, unless `fill` returns false.
+    mutating func add(pose: Int, lens: Int, _ fill: (inout ObservationRow) -> Bool)
     {
-        rows.append(row)
+        if rows.count == poses.count
+        {
+            rows.append(ObservationRow())
+        }
+        guard fill(&rows[poses.count]) else
+        {
+            return
+        }
+        sums.add(rows[poses.count])
         poses.append(pose)
         lenses.append(lens * 4)
     }
 
-    /// Adds the rows since `clear`, without their point.
+    /// Adds the observations since `clear`, without their point.
     mutating func finishPoint(damping: Double)
     {
-        guard let point = PointBlock(rows, damping: damping) else
+        guard let point = PointBlock(sums, damping: damping) else
         {
             return
         }
-        for index in rows.indices
+        for index in poses.indices
         {
-            addRow(rows[index], poses[index], lenses[index])
+            addRow(index)
         }
         for block in lensBlocks
         {
             solvedLensBlocks.append(Self.solved(block, point.inverse))
         }
         let solved = point.inverse * point.gradient
+        for block in poseBlocks
+        {
+            solvedBlocks.append(
+                (Self.sum(block, point.inverse[0]), Self.sum(block, point.inverse[1]), Self.sum(block, point.inverse[2])))
+        }
+        subtractPosePairs()
         for index in poseBlocks.indices
         {
-            subtractFromPose(poseBlocks[index], poses[index], point.inverse, solved)
+            subtractFromPose(poseBlocks[index], poses[index], solved)
         }
         for block in lensBlocks
         {
@@ -102,8 +122,11 @@ struct PointElimination
         }
     }
 
-    private mutating func addRow(_ row: ObservationRow, _ pose: Int, _ lens: Int)
+    private mutating func addRow(_ index: Int)
     {
+        let pose = poses[index]
+        let lens = lenses[index]
+        let row = rows[index]
         let across = values(row.turn.0, row.shift.0, row.center.0)
         let down = values(row.turn.1, row.shift.1, row.center.1)
         for k in 0..<size
@@ -158,17 +181,8 @@ struct PointElimination
     }
 
     /// Takes what the point explains out of the equations of one pose.
-    private func subtractFromPose(_ block: PoseBlock, _ pose: Int, _ inverse: simd_double3x3, _ solved: SIMD3<Double>)
+    private func subtractFromPose(_ block: PoseBlock, _ pose: Int, _ solved: SIMD3<Double>)
     {
-        let solvedBlock = (
-            Self.sum(block, inverse[0]), Self.sum(block, inverse[1]), Self.sum(block, inverse[2])
-        )
-        poseBlocks.withUnsafeBufferPointer { others in
-            for index in others.indices where poses[index] <= pose
-            { // The solver reads only the lower half
-                subtractPosePair(solvedBlock, pose, others[index], poses[index])
-            }
-        }
         for lens in solvedLensBlocks
         {
             subtractPoseLens(block, pose, lens)
@@ -188,12 +202,42 @@ struct PointElimination
             simd_muladd(block.y, PoseValues(repeating: factors.y), block.x * factors.x))
     }
 
-    private func subtractPosePair(_ solved: PoseBlock, _ pose: Int, _ other: PoseBlock, _ otherPose: Int)
+    /// Takes what the point explains out of the equations of every two poses that see it. The innermost part of the solver
+    private func subtractPosePairs()
     {
-        let pair = NormalSums.pair(pose, otherPose)
+        let size = size
+        let pairs = pairs
+        poses.withUnsafeBufferPointer { poses in
+            poseBlocks.withUnsafeBufferPointer { blocks in
+                solvedBlocks.withUnsafeBufferPointer { solvedBlocks in
+                    for index in poses.indices
+                    {
+                        for other in poses.indices where poses[other] <= poses[index]
+                        { // The solver reads only the lower half
+                            Self.addPair(
+                                pairs + NormalSums.pair(poses[index], poses[other]), solvedBlocks.baseAddress! + index, blocks[other], size)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @inline(__always)
+    private static func addPair(
+        _ target: UnsafeMutablePointer<Double>, _ solved: UnsafePointer<PoseBlock>, _ block: PoseBlock, _ size: Int
+    )
+    {
+        // Three columns of 8 numbers
+        let solved = UnsafeRawPointer(solved).assumingMemoryBound(to: Double.self)
         for k in 0..<size
         {
-            addToPair(-Self.sum(other, SIMD3(solved.x[k], solved.y[k], solved.z[k])), pair, k)
+            let at = UnsafeMutableRawPointer(target + k * 8)
+            var values = at.loadUnaligned(as: PoseValues.self)
+            values = simd_muladd(block.x, PoseValues(repeating: -solved[k]), values)
+            values = simd_muladd(block.y, PoseValues(repeating: -solved[8 + k]), values)
+            values = simd_muladd(block.z, PoseValues(repeating: -solved[16 + k]), values)
+            at.storeBytes(of: values, as: PoseValues.self)
         }
     }
 

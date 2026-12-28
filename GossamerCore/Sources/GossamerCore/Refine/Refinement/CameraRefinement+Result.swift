@@ -8,7 +8,9 @@ extension CameraRefinement
         let solved = try CameraRefiner.triangulate(tracks, cameras, limit: 2).compactMap { $0 }
         let placed = cameras.indices.filter { cameras[$0] != nil }
         let gains = photoGains(solved.map(\.0))
-        var points = solved.map { ColmapScene.Point(position: $0.1, color: Self.color($0.0, gains)) }
+        var points = try concurrentElements(solved.count) { index in
+            ColmapScene.Point(position: solved[index].1, color: Self.color(solved[index].0, gains))
+        }
         // Distances have no unit. Putting the median point 5 units away suits the trainer's near plane.
         let distance = PoseComparison.median(solved.flatMap(distances))
         let unit = Similarity(scale: 5 / distance, rotation: simd_quatf(ix: 0, iy: 0, iz: 0, r: 1), translation: .zero)

@@ -6,12 +6,12 @@ struct ObservationRow
     /// Rows for x and y
     typealias Pair = (SIMD3<Double>, SIMD3<Double>)
 
-    var turn: Pair
-    var shift: Pair
-    var point: Pair
-    var center: Pair
-    var lens: (BundleAdjuster.LensValues, BundleAdjuster.LensValues)
-    var error: SIMD2<Double>
+    var turn: Pair = (.zero, .zero)
+    var shift: Pair = (.zero, .zero)
+    var point: Pair = (.zero, .zero)
+    var center: Pair = (.zero, .zero)
+    var lens: (BundleAdjuster.LensValues, BundleAdjuster.LensValues) = (.zero, .zero)
+    var error: SIMD2<Double> = .zero
 
     /// `a` transposed times `b`, column by column
     static func outer(_ a: Pair, _ b: Pair) -> simd_double3x3

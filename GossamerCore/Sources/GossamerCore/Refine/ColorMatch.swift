@@ -1,3 +1,4 @@
+import Accelerate
 import Foundation
 import simd
 
@@ -17,7 +18,11 @@ enum ColorMatch
 
     static func apply(_ gain: SIMD3<Float>, to color: SIMD3<Float>) -> SIMD3<Float>
     {
-        SIMD3((0..<3).map { value(adjust(light(color[$0] / 255), gain[$0])) * 255 })
+        func corrected(_ channel: Int) -> Float
+        {
+            value(adjust(light(color[channel] / 255), gain[channel])) * 255
+        }
+        return SIMD3(corrected(0), corrected(1), corrected(2))
     }
 
     /// White stays white when a photo is darkened, for it may have been any brightness.
@@ -45,65 +50,60 @@ enum ColorMatch
 
     /// The logarithm of one color of every detail that at least two photos show well. Values near black or white were cut off, and no
     /// longer tell how bright the detail was.
-    private static func brightness(of tracks: [Track], channel: Int) -> [[Sample]]
+    private static func brightness(of tracks: [Track], channel: Int) -> Details
     {
         let table = (0..<256).map { log(Double(max(light(Float($0) / 255), 1e-4))) }
-        let samples = tracks.map { track in
-            track.observations.filter { (20...225).contains($0.color[channel]) }.map {
-                Sample(photo: $0.photo, value: table[Int($0.color[channel])])
+        var details = Details()
+        for track in tracks
+        {
+            for observation in track.observations where (20...225).contains(observation.color[channel])
+            {
+                details.samples.append(Sample(photo: observation.photo, value: table[Int(observation.color[channel])]))
             }
+            details.finishDetail()
         }
-        return samples.filter { $0.count >= 2 }
+        return details
     }
 
-    private static func logGains(_ count: Int, _ details: [[Sample]]) -> [Double]
+    private static func logGains(_ count: Int, _ details: Details) -> [Double]
     {
         var logs = [Double](repeating: 0, count: count)
-        guard !details.isEmpty else
+        guard details.count > 0 else
         {
             return logs
         }
         for round in 0..<6
         {
             // Doubts details whose color really changes with the direction, such as reflections
-            var (matrix, vector) = equations(count, details, logs, scale: round == 0 ? 1.0 : 0.15)
-            if solveSymmetric(&matrix, &vector, count)
+            var equations = equations(count, details, logs, scale: round == 0 ? 1.0 : 0.15)
+            if solveSymmetric(&equations.matrix, &equations.vector, count)
             {
-                logs = vector
+                logs = equations.vector
             }
         }
         return logs
     }
 
     /// Least squares equations for the gains with which every detail is equally bright in all photos
-    private static func equations(_ count: Int, _ details: [[Sample]], _ logs: [Double], scale: Double) -> (
-        matrix: [Double], vector: [Double]
-    )
+    private static func equations(_ count: Int, _ details: Details, _ logs: [Double], scale: Double) -> Equations
     {
-        var matrix = [Double](repeating: 0, count: count * count)
-        var vector = [Double](repeating: 0, count: count)
+        let chunks = 8
+        // Nothing in here throws.
+        let parts = try! concurrentMap(chunks) { chunk in
+            var part = Equations(count: count)
+            part.add(details, details.count * chunk / chunks..<details.count * (chunk + 1) / chunks, logs, scale: scale)
+            return part
+        }
+        var sum = Equations(count: count)
         for i in 0..<count
         {
-            matrix[i * count + i] = 2 // Holds the overall brightness, which nothing else does
+            sum.matrix[i * count + i] = 2 // Holds the overall brightness, which nothing else does
         }
-        for samples in details
+        for part in parts
         {
-            let values = samples.map { $0.value + logs[$0.photo] }
-            let middle = values.sorted()[values.count / 2]
-            let weights = values.map { 1 / (1 + pow(($0 - middle) / scale, 2)) }
-            let total = weights.reduce(0, +)
-            let mean = zip(weights, samples).map { $0 * $1.value }.reduce(0, +) / total
-            for (sample, weight) in zip(samples, weights)
-            {
-                let row = sample.photo * count
-                vector[sample.photo] += weight * (mean - sample.value)
-                matrix[row + sample.photo] += weight
-                for (other, otherWeight) in zip(samples, weights)
-                {
-                    matrix[row + other.photo] -= weight * otherWeight / total
-                }
-            }
+            vDSP.add(sum.matrix, part.matrix, result: &sum.matrix)
+            vDSP.add(sum.vector, part.vector, result: &sum.vector)
         }
-        return (matrix, vector)
+        return sum
     }
 }

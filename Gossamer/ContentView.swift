@@ -91,9 +91,12 @@ private struct PhotoCard: View {
     let session: Session
     let index: Int
 
-    var body: some View {
-        let photo = session.photos[index], status = session.status(index), shot = session.found?.shots.first { $0.photo == index }
-        VStack(alignment: .leading, spacing: 8) {
+    /// SwiftUI may still draw the card of a photo that is gone, before it removes the card.
+    var body: some View { if session.photos.indices.contains(index) { card(session.photos[index]) } }
+
+    private func card(_ photo: PhotoInfo) -> some View {
+        let status = session.status(index), shot = session.found?.shots.first { $0.photo == index }
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Button("Previous Photo", systemImage: "chevron.left") { session.step(-1) }.help("Previous photo (⌘←)")
                 Button("Next Photo", systemImage: "chevron.right") { session.step(1) }.help("Next photo (⌘→)")
@@ -253,9 +256,11 @@ private struct PhotoArea: View {
                 ScrollView {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: Self.smallest, maximum: 140), spacing: Self.spacing)], spacing: Self.spacing) {
                         ForEach(shown, id: \.self) { i in
-                            let photo = session.photos[i]
-                            Button { session.select(i) } label: { Color.clear.aspectRatio(aspect, contentMode: .fit).overlay { Thumbnail(photo: photo, status: session.status(i), isSelected: session.selection == i).id(photo.id) }.contentShape(Rectangle()) }
-                                .buttonStyle(.plain).id(i)
+                            if session.photos.indices.contains(i) { // SwiftUI may still draw photos that are gone.
+                                let photo = session.photos[i]
+                                Button { session.select(i) } label: { Color.clear.aspectRatio(aspect, contentMode: .fit).overlay { Thumbnail(photo: photo, status: session.status(i), isSelected: session.selection == i).id(photo.id) }.contentShape(Rectangle()) }
+                                    .buttonStyle(.plain).id(i)
+                            }
                         }
                     }
                     .padding(Self.margin)

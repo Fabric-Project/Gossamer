@@ -59,11 +59,13 @@ enum PhotoStatus: Equatable {
     /// Not known yet.
     case waiting
     case used
+    /// Has a camera, but was kept out of training, to compare the splat with it.
+    case heldOut
     /// Used, but it may harm the splat.
     case doubtful(Reconstruction.Doubt)
     case leftOut(LeftOut.Reason)
 
-    var needsAttention: Bool { switch self { case .waiting, .used: false; case .doubtful, .leftOut: true } }
+    var needsAttention: Bool { switch self { case .waiting, .used, .heldOut: false; case .doubtful, .leftOut: true } }
 }
 
 /// One splat from photos to export: what the window shows.
@@ -89,6 +91,8 @@ enum PhotoStatus: Equatable {
     var degree = 3
     /// See `TrainingOptions.density`.
     var density = 0.5
+    /// See `SplatSettings.holdsOut`.
+    var holdsOut = false
     /// The preset that all settings are those of, or nil if none.
     var preset: Preset? {
         get { Preset.allCases.first { $0.values == (size, matches, retries, stepsPerPhoto) } }
@@ -114,6 +118,9 @@ enum PhotoStatus: Equatable {
     private(set) var finalLoss: Double?
     /// How close the finished splat comes to its photos, in dB.
     private(set) var photoMatch: Double?
+    /// The same for photos that were kept out of training.
+    private(set) var heldMatch: Double?
+    var heldCount: Int { statuses.count { $0 == .heldOut } }
     private(set) var isSaved = false
     private(set) var isExporting = false
     var exportError: String?
@@ -136,7 +143,7 @@ enum PhotoStatus: Equatable {
 
     var settings: SplatSettings {
         var settings = SplatSettings()
-        (settings.longestSide, settings.matches, settings.retries) = (size.longestSide, matches, retries)
+        (settings.longestSide, settings.matches, settings.retries, settings.holdsOut) = (size.longestSide, matches, retries, holdsOut)
         (settings.training.steps, settings.training.degree, settings.training.density) = (steps, degree, density)
         return settings
     }
@@ -180,7 +187,7 @@ enum PhotoStatus: Equatable {
     private func forgetResult() {
         viewport.clear()
         viewport.showCameras(showsCameras)
-        (losses, finalLoss) = ([], nil)
+        (losses, finalLoss, heldMatch) = ([], nil, nil)
         (progress, found, statuses, hasCameras, selection, showsProblems, splatCount, photoMatch) = (nil, nil, [], false, nil, false, 0, nil)
     }
 
@@ -277,11 +284,11 @@ enum PhotoStatus: Equatable {
                 case .locating(let known):
                     self.statuses = self.photos.indices.map { known.contains($0) ? .used : .waiting }
                     self.hasCameras = true
-                case .placed(let found): self.placed(found)
+                case .placed(let found, let held): self.placed(found, held)
                 case .training(let count, let loss, let share):
                     self.splatCount = count
                     self.losses.append((share, loss))
-                case .finished(let count, let match, let loss): (self.splatCount, self.photoMatch, self.finalLoss, self.phase, self.duration) = (count, match, loss, .finished, Date().timeIntervalSince(self.began))
+                case .finished(let count, let match, let heldMatch, let loss): (self.splatCount, self.photoMatch, self.heldMatch, self.finalLoss, self.phase, self.duration) = (count, match, heldMatch, loss, .finished, Date().timeIntervalSince(self.began))
                 case .failed(let message): self.phase = .failed(message)
                 case .stopped: break
                 }
@@ -289,10 +296,10 @@ enum PhotoStatus: Equatable {
         }
     }
 
-    private func placed(_ found: Reconstruction) {
+    private func placed(_ found: Reconstruction, _ held: Set<Int>) {
         self.found = found
         var statuses = [PhotoStatus](repeating: .waiting, count: photos.count)
-        for shot in found.shots { statuses[shot.photo] = found.doubt(shot).map { .doubtful($0) } ?? .used }
+        for shot in found.shots { statuses[shot.photo] = held.contains(shot.photo) ? .heldOut : found.doubt(shot).map { .doubtful($0) } ?? .used }
         for photo in found.leftOut { statuses[photo.photo] = .leftOut(photo.reason) }
         self.statuses = statuses
         viewport.mark(Set(found.shots.filter { found.doubt($0) != nil }.map(\.photo)))

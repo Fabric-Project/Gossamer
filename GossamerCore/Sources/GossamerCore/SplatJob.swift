@@ -12,6 +12,8 @@ public struct SplatSettings: Sendable {
     /// How often photos that could not be tied to the rest are placed again.
     public var retries = 1
     public var training = { var o = TrainingOptions(); o.learnsCameras = true; return o }()
+    /// Keeps some photos out of training, to see how well the splat shows views it never learned from
+    public var holdsOut = false
     public init() {}
 }
 
@@ -68,6 +70,13 @@ public final class SplatJob {
         timings = finder.timings
         reconstruction = found
         return found
+    }
+
+    /// The photos to keep out of training: every 8th placed one of each camera, or none if the settings don't ask for it.
+    public func heldOut(_ found: Reconstruction) -> Set<Int> {
+        guard settings.holdsOut else { return [] }
+        let lenses = PhotoInfo.lenses(photos.infos)
+        return Set(Dictionary(grouping: found.shots.map(\.photo).sorted(), by: { lenses[$0] }).values.flatMap { all in all.indices.filter { $0 % 8 == 4 }.map { all[$0] } })
     }
 
     /// A trainer for the photos whose cameras are known, with their lenses corrected. `holdOut` photos are prepared too, but

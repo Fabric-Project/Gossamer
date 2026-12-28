@@ -182,17 +182,19 @@ private extension PhotoStatus {
         switch self {
         case .waiting: nil
         case .used: "checkmark.circle.fill"
+        case .heldOut: "eye.slash.circle.fill"
         case .doubtful: "exclamationmark.triangle.fill"
         case .leftOut: "xmark.circle.fill"
         }
     }
 
-    var color: Color { switch self { case .waiting: .secondary; case .used: .green; case .doubtful: .orange; case .leftOut: .red } }
+    var color: Color { switch self { case .waiting: .secondary; case .used: .green; case .heldOut: .blue; case .doubtful: .orange; case .leftOut: .red } }
 
     var title: String {
         switch self {
         case .waiting: ""
         case .used: "Used"
+        case .heldOut: "Held out: not trained on"
         case .doubtful(.fewPoints): "Used, but loosely placed"
         case .doubtful(.exposure): "Used, but exposed differently"
         case .leftOut(.onlyMatchesLeftOut): "Left out: cut off from the rest"
@@ -205,6 +207,7 @@ private extension PhotoStatus {
     var advice: String? {
         switch self {
         case .waiting, .used: nil
+        case .heldOut: "The splat never learned from it, so it tells how good new views look. It still helped to place the cameras."
         case .doubtful(.fewPoints): "It shares little with the other photos, so its camera may be slightly off. More photos nearby would help."
         case .doubtful(.exposure): "It is more than twice as bright or dark as the others. Gossamer evened that out, but some detail is lost. Lock the exposure when you can."
         case .leftOut(.onlyMatchesLeftOut): "It overlaps with a few photos, but those are cut off from the others too. Photos taken in between would connect them."
@@ -243,6 +246,7 @@ private struct PhotoArea: View {
                 if session.isReading { ReadingBar(session: session) } else if session.found != nil {
                     tally(.used, session.statuses.count { $0 == .used }, "used")
                     tally(.doubtful(.fewPoints), session.statuses.count { if case .doubtful = $0 { true } else { false } }, "used with doubts")
+                    tally(.heldOut, session.heldCount, "held out")
                     tally(.leftOut(.unclear), session.leftOutCount, "left out")
                 } else {
                     if !session.unreadable.isEmpty { UnreadableButton(names: session.unreadable) }
@@ -430,6 +434,8 @@ private struct Sidebar: View {
                        "How much a color may change with the direction you look from, as on shiny things. This is the degree of the spherical harmonics. Lower ones make smaller files.") { "\($0)" }
                 amount("Splat Density", $session.density, 0...1, usual: 0.5, densityNote,
                        "How many splats to make, compared with what the scene asks for. That is known once part of the training is done. Fewer go where they are needed most, and make a smaller file. More take longer and need more memory, and don't always look better.")
+                check("Hold Out", $session.holdsOut, session.holdsOut ? "Keeps 1 in 8 pictures out of training, and compares the splat with them." : "Trains on all pictures.",
+                      "Shows how good views look that the splat never learned from, in dB next to the match with its own pictures. That is the number to compare settings by. The pictures still help to place the cameras, so it is a little optimistic. Turn it off for the best splat.")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -506,6 +512,17 @@ private struct Sidebar: View {
         }
     }
 
+    private func check(_ title: String, _ isOn: Binding<Bool>, _ text: String, _ about: String) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Toggle(title, isOn: isOn).font(.sectionTitle)
+                Spacer(minLength: 8)
+                InfoButton(title: title, text: about)
+            }
+            note(text)
+        }
+    }
+
     private func note(_ text: String) -> some View { Text(text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
 
     @ViewBuilder private var working: some View {
@@ -530,7 +547,7 @@ private struct Sidebar: View {
     @ViewBuilder private var finished: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Your splat is ready").font(.title3.weight(.semibold))
-            Text("\(session.splatCount.formatted()) splats from \(session.count(session.photos.count - (session.leftOutCount)))").foregroundStyle(.secondary)
+            Text("\(session.splatCount.formatted()) splats from \(session.count(session.photos.count - session.leftOutCount - session.heldCount))").foregroundStyle(.secondary)
         }
         leftOut
         details
@@ -576,7 +593,7 @@ private struct Sidebar: View {
         if session.found != nil {
             let missing = session.leftOutCount, total = session.photos.count
             if missing == 0 {
-                Label("All \(session.count(total)) used", systemImage: "checkmark.circle.fill").foregroundStyle(.secondary)
+                Label("All \(session.count(total)) \(session.heldCount > 0 ? "placed" : "used")", systemImage: "checkmark.circle.fill").foregroundStyle(.secondary)
             } else {
                 VStack(alignment: .leading, spacing: 6) {
                     Label("\(session.count(missing)) of \(total.formatted()) left out", systemImage: "xmark.circle.fill").foregroundStyle(.red)
@@ -595,6 +612,10 @@ private struct Sidebar: View {
                 if let match = session.photoMatch {
                     row("Photo match", String(format: "%.1f dB", match))
                         .help("How close the splat comes to the photos it learned from (PSNR). Higher is closer. Compare it only between splats of the same photos: with more photos to satisfy it can drop, though the splat got better.")
+                }
+                if let match = session.heldMatch {
+                    row("Held-out match", String(format: "%.1f dB, %@", match, session.count(session.heldCount)))
+                        .help("The same for photos that were kept out of training. It tells how good new views look, so compare settings by this.")
                 }
                 if let loss = session.finalLoss {
                     row("Final loss", loss.formatted(.number.precision(.fractionLength(3)))).help("What training made as small as it could: how far the splat is from its photos. Lower is closer. Compare it only between splats of the same photos and image size.")

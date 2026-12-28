@@ -17,18 +17,30 @@ final class FrameScorer {
 
     private struct Batch { var commands: MTLCommandBuffer, first, count: Int, frames: [CVPixelBuffer], textures: [CVMetalTexture] }
 
+    /// Each frame is compared with those this many before it.
+    private let spans: [Int]
     private let gpu: GPU, sharpness, shrink, stay, follow: MTLComputePipelineState, textures: CVMetalTextureCache
     /// Of a frame, of the small copy in which movement is measured, and how many patches that has
     private let size, small: SIMD2<Int>, cell: Int, patches: SIMD2<Int>
     /// Each has room for all frames that the GPU may still need. `pictures` also serve the next frame.
     private let rows, pictures, still, best: MTLBuffer
-    private let places = (waiting + 1) * atOnce, rowCount, patchCount, area: Int
+    private let rowCount, patchCount, area: Int
+    private static let places = (waiting + 1) * atOnce
     private var next: [CVPixelBuffer] = [], batches: [Batch] = [], count = 0
     /// Of all frames that the GPU is done with, in order
     private(set) var scores: [Score] = []
 
-    init(width: Int, height: Int, gpu: GPU) throws {
-        self.gpu = gpu
+    /// A slow picture moves by less than a pixel of the small copy from one frame to the next, which would count as nothing. So frames are
+    /// also compared with one a quarter of a second earlier, and with some between if it could have moved out of reach by then.
+    static func spans(rate: Double) -> [Int] {
+        let most = min(max(Int((rate / 4).rounded()), 1), places - atOnce)
+        var spans = [1]
+        while spans.last! < most { spans.append(min(spans.last! * 8, most)) }
+        return spans
+    }
+
+    init(width: Int, height: Int, gpu: GPU, spans: [Int] = [1]) throws {
+        (self.gpu, self.spans) = (gpu, spans)
         func pipeline(_ name: String) throws -> MTLComputePipelineState { try gpu.pipeline(name, in: "Frames") }
         (sharpness, shrink, stay, follow) = (try pipeline("sharpness"), try pipeline("shrink"), try pipeline("stay"), try pipeline("follow"))
         var cache: CVMetalTextureCache?
@@ -41,12 +53,12 @@ final class FrameScorer {
         let fits = min(small.x, small.y) > 2 * Self.reach + Self.side
         patches = fits ? SIMD2(along(small.x), along(small.y)) : .zero
         (rowCount, patchCount, area) = (max((height - 1) / 2, 0), patches.x * patches.y, small.x * small.y)
-        let places = places
+        let places = Self.places
         func buffer(_ length: Int) throws -> MTLBuffer {
             guard let buffer = gpu.device.makeBuffer(length: max(length * places, 16), options: .storageModeShared) else { throw GossamerError.gpu("not enough memory for the movie") }
             return buffer
         }
-        (rows, pictures, still, best) = (try buffer(rowCount * 4), try buffer(area), try buffer(patchCount * 4), try buffer(patchCount * 4))
+        (rows, pictures, still, best) = (try buffer(rowCount * 4), try buffer(area), try buffer(patchCount * 4 * spans.count), try buffer(patchCount * 4 * spans.count))
     }
 
     /// Adds the next frame, of which the first plane is brightness.
@@ -64,7 +76,7 @@ final class FrameScorer {
     private func submit() throws {
         guard !next.isEmpty else { return }
         if batches.count == Self.waiting { try collect() }
-        let commands = try gpu.makeCommands(), first = count
+        let commands = try gpu.makeCommands(), first = count, places = Self.places
         var kept: [CVMetalTexture] = []
         for i in first..<first + next.count { memset(rows.contents() + i % places * rowCount * 4, 0, rowCount * 4) }
         guard let encoder = commands.makeComputeCommandEncoder(dispatchType: .concurrent) else { throw GossamerError.gpu("no compute encoder") }
@@ -89,13 +101,14 @@ final class FrameScorer {
                 for (pipeline, threads, group) in [(stay, MTLSize(width: patches.x, height: patches.y, depth: 1), MTLSize(width: 8, height: 4, depth: 1)),
                                                    (follow, MTLSize(width: reached, height: reached, depth: patchCount), MTLSize(width: reached, height: 5, depth: 1))] {
                     encoder.memoryBarrier(scope: .buffers)
-                    for i in max(first, 1)..<max(first + next.count, 1) {
-                        let place = i % places
-                        encoder.set(pipeline, [0: pictures, 1: pictures, 3: still, 4: best],
-                                    offsets: [0: (i - 1) % places * area, 1: place * area, 3: place * patchCount * 4, 4: place * patchCount * 4])
-                        encoder.setValue(small.x, index: 2)
-                        encoder.setValue(patches.x, index: 5)
-                        encoder.dispatchThreads(threads, threadsPerThreadgroup: group)
+                    for i in first..<first + next.count {
+                        for (k, span) in spans.enumerated() where i >= span {
+                            let place = i % places, result = (place * spans.count + k) * patchCount * 4
+                            encoder.set(pipeline, [0: pictures, 1: pictures, 3: still, 4: best], offsets: [0: (i - span) % places * area, 1: place * area, 3: result, 4: result])
+                            encoder.setValue(small.x, index: 2)
+                            encoder.setValue(patches.x, index: 5)
+                            encoder.dispatchThreads(threads, threadsPerThreadgroup: group)
+                        }
                     }
                 }
             }
@@ -111,14 +124,24 @@ final class FrameScorer {
         let batch = batches.removeFirst()
         try gpu.wait(for: batch.commands, "movie frames")
         for i in batch.first..<batch.first + batch.count {
-            let place = i % places
+            let place = i % Self.places
             let energy = UnsafeBufferPointer(start: (rows.contents() + place * rowCount * 4).assumingMemoryBound(to: UInt32.self), count: rowCount).reduce(0) { $0 + Int($1) }
-            scores.append(Score(movement: i > 0 ? movement(place) : 0, sharpness: Float(energy) / Float(max(size.x * size.y / 2, 1))))
+            scores.append(Score(movement: movement(i), sharpness: Float(energy) / Float(max(size.x * size.y / 2, 1))))
         }
     }
 
+    /// How far the picture moved since the last frame, by the longest span over which it can't have moved out of reach
+    private func movement(_ i: Int) -> Float {
+        var pixels: Float = 0
+        for (k, span) in spans.enumerated() where i >= span {
+            if k > 0, (pixels * Float(spans[k - 1]) + 0.5) * Float(span) / Float(spans[k - 1]) > Float(Self.reach) { break }
+            pixels = movedPixels(i % Self.places * spans.count + k) / Float(span)
+        }
+        return pixels / Float(small.x)
+    }
+
     /// The middle one of how far the patches moved
-    private func movement(_ place: Int) -> Float {
+    private func movedPixels(_ place: Int) -> Float {
         let found = UnsafeBufferPointer(start: (best.contents() + place * patchCount * 4).assumingMemoryBound(to: UInt32.self), count: patchCount), across = 2 * Self.reach + 1
         let moves = found.filter { $0 != .max }.map { value -> Int in
             let number = Int(value & 1023) - 1
@@ -126,6 +149,6 @@ final class FrameScorer {
             let (x, y) = (number % across - Self.reach, number / across - Self.reach)
             return x * x + y * y
         }.sorted()
-        return moves.isEmpty ? 0 : Float(moves[moves.count / 2]).squareRoot() / Float(small.x)
+        return moves.isEmpty ? 0 : Float(moves[moves.count / 2]).squareRoot()
     }
 }

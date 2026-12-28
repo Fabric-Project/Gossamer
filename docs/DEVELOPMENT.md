@@ -99,8 +99,9 @@ Opposite sides of a thing can look alike: Truck's two sides did. So a photo goes
 may not contradict VGGT-μ's rough cameras, and every photo is checked again once all are placed. Where photos are sparse,
 details seen in only two of them hold the scene together, so the solver uses those there.
 
-Of a movie, Gossamer takes frames evenly spaced along the camera's way rather than in time, so pauses add nothing. In a folder with
-photos, movies are ignored, because every Live Photo comes with one.
+Of a movie, Gossamer takes frames evenly spaced along the camera's way rather than in time, so pauses add nothing. Movement is measured
+across a quarter of a second, for from one frame to the next a slow camera moves by less than can be seen. In a folder with photos,
+movies are ignored, because every Live Photo comes with one.
 
 **360° pictures** (equirectangular, twice as wide as high) are recognized by their label, or else by how their edges fit together. Each becomes the six sides of a cube, which
 count as six photos. Their lens is known exactly, and the solver moves them as one, so sides without any detail, such as the sky, are placed too.

@@ -148,9 +148,19 @@ public final class Trainer
         noteLoss()
         lastBatch = batch.count
         cameras?.update(rate: schedule.cameraRate(i))
-        for (slot, target) in batch.enumerated()
+        for slot in batch.indices
         {
-            try encodeGradients(&passes[slot], target, step: i, slots: batch.count)
+            passes[slot].collectsStatistics = schedule.collectsDensityStatistics(i)
+        }
+        let images = try rasterizer.encodeRender(&passes)
+        let gradients = try batch.indices.map { try encodeLoss(of: images[$0], batch[$0], slot: $0) }
+        _ = try rasterizer.encodeBackward(passes, imageGradients: gradients)
+        if schedule.collectsDetailStatistics(i)
+        {
+            for slot in batch.indices
+            {
+                try encodeDetail(passes[slot], batch[slot], imageGradient: gradients[slot])
+            }
         }
         try optimizer.encodeStep(
             state, passes: passes, rasterizer: rasterizer, step: i, rates: schedule.rates(i, radius: radius),
@@ -172,10 +182,9 @@ public final class Trainer
         }
     }
 
-    /// Renders one photo, compares it, and finds out how each splat should change.
-    private func encodeGradients(_ pass: inout Rasterizer.Pass, _ target: Target, step: Int, slots: Int) throws
+    /// Compares an image with its photo. Returns how each of its pixels should change.
+    private func encodeLoss(of image: MTLBuffer, _ target: Target, slot: Int) throws -> MTLBuffer
     {
-        let image = try rasterizer.encodeRender(&pass)
         let width = target.camera.width
         let height = target.camera.height
         let photo =
@@ -183,21 +192,20 @@ public final class Trainer
                 try $0.encodeDevelop(
                     image, $0.settings(photo: target.photo, lens: target.lens), width: width, height: height, part: target.part)
             } ?? image
-        var gradient = try loss.encodeGradient(image: photo, target: target.pixels, width: width, height: height, weights: options.loss)
-        if let cameras
-        {
-            gradient = try cameras.encodeGradient(
-                image, gradient, photo: target.photo, lens: target.lens, width: width, height: height, part: target.part)
-        }
-        _ = try rasterizer.encodeBackward(
-            pass, image: image, imageGradient: gradient, slots: slots, statistics: schedule.collectsDensityStatistics(step))
-        if schedule.collectsDetailStatistics(step)
-        {
-            let map = try detail.encodeMap(target.pixels, width: width, height: height)
-            try detail.encodeStatistics(
-                state, pass: pass, rasterizer: rasterizer, map: map, imageGradient: gradient,
-                seed: UInt32.random(in: 0...UInt32.max, using: &random))
-        }
+        let gradient = try loss.encodeGradient(
+            image: photo, target: target.pixels, width: width, height: height, weights: options.loss, slot: slot)
+        try cameras?.encodeGradient(
+            image, gradient, photo: target.photo, lens: target.lens, width: width, height: height, part: target.part)
+        return gradient
+    }
+
+    /// Finds out which splats are too coarse or too fine for the photo.
+    private func encodeDetail(_ pass: Rasterizer.Pass, _ target: Target, imageGradient: MTLBuffer) throws
+    {
+        let map = try detail.encodeMap(target.pixels, width: target.camera.width, height: target.camera.height)
+        try detail.encodeStatistics(
+            state, pass: pass, rasterizer: rasterizer, map: map, imageGradient: imageGradient,
+            seed: UInt32.random(in: 0...UInt32.max, using: &random))
     }
 
     /// Changes the number of splats. The GPU must be idle.

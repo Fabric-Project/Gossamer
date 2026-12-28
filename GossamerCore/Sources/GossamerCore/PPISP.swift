@@ -168,23 +168,21 @@ final class PPISP
         return output
     }
 
-    /// Turns the gradient of what `encodeDevelop` returned into that of `image`, and keeps that of the parameters for `update`.
+    /// Turns `gradient` from that of what `encodeDevelop` returned into that of `image`, and keeps that of the parameters for `update`.
     func encodeGradient(_ image: MTLBuffer, _ gradient: MTLBuffer, photo: Int, lens: Int, width: Int, height: Int, part: Part = Part())
-        throws -> MTLBuffer
+        throws
     {
-        let output = try gpu.buffer("developGradient", length: width * height * 16)
         let groups = (width * height + Self.groupSize - 1) / Self.groupSize
         let sums = try gpu.buffer("developSums.\(pending.count)", length: groups * Self.sumCount * 4)
         try gpu.run("ppisp gradient") {
             try $0.compute { encoder in
-                encoder.set(developGradient, [1: image, 2: gradient, 3: output, 4: sums])
+                encoder.set(developGradient, [1: image, 2: gradient, 3: gradient, 4: sums])
                 bind(encoder, settings(photo: photo, lens: lens), width, height, part)
                 encoder.setThreadgroupMemoryLength((Self.groupSize / 32 * Self.sumCount * 4 + 15) & ~15, index: 0)
                 encoder.dispatch(groups: groups, threads: Self.groupSize)
             }
         }
         pending.append((photo, lens, sums, groups))
-        return output
     }
 
     // MARK: Learning

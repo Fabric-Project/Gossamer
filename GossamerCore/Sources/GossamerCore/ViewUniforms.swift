@@ -33,7 +33,11 @@ struct ViewUniforms
     }
 
     var tileCount: Int { Int(tiles.x * tiles.y) }
-    /// At most this many slices exist, since only lists longer than a slice are cut.
-    var sliceLimit: Int { 2 * Int(pairCount) / Int(sliceLength) }
+    /// At most this many slices exist, since only lists longer than a slice are cut, and each tile has at most one slice that isn't full.
+    var sliceLimit: Int
+    {
+        let fullSlices = Int(pairCount) / Int(sliceLength)
+        return fullSlices + min(fullSlices, tileCount)
+    }
     var pixelCount: Int { Int(size.x * size.y) }
 }

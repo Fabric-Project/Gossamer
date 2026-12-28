@@ -71,11 +71,10 @@ public final class Primitives
     {
         let blocks = (count + Self.sortBlock - 1) / Self.sortBlock
         let counts = try gpu.buffer("sort.histogram", length: max(blocks, 1) * 256 * 4)
-        let prefix = keys.label ?? "sort"
         var source = (keys: keys, values: values)
         var target = (
-            keys: try gpu.buffer(prefix + ".spareKeys", length: count * 4),
-            values: try gpu.buffer(prefix + ".spareValues", length: count * 4)
+            keys: try gpu.buffer((keys.label ?? "sort") + ".spareKeys", length: count * 4),
+            values: try gpu.buffer((values.label ?? "sort") + ".spareValues", length: count * 4)
         )
         for shift in stride(from: 0, to: bits, by: 8)
         {

@@ -8,7 +8,8 @@ import simd
 ///    The sort is stable, so each tile's list stays in depth order.
 /// 3. Blend each tile, or run the backward pass over the same lists. Long lists are cut into slices that run in parallel.
 ///
-/// The CPU sizes the pair buffers between 1 and 2. Views of one batch keep their results in separate slots.
+/// The CPU sizes the pair buffers between 1 and 2. Views of one batch keep their results in separate slots, and take step 3 side by
+/// side: a view alone leaves the GPU partly idle while its last tiles finish.
 public final class Rasterizer
 {
     static let sumStride = 12 * 4
@@ -21,7 +22,7 @@ public final class Rasterizer
 
     /// GPU time of each stage of the last call.
     public var timings: [(stage: String, seconds: Double)] { gpu.timings }
-    /// Number of (tile, splat) pairs in the last call.
+    /// Number of (tile, splat) pairs in the last call, of all its views.
     public private(set) var pairCount = 0
 
     public convenience init(device: MTLDevice) throws
@@ -76,9 +77,7 @@ public final class Rasterizer
         let pixels = camera.width * camera.height
         let pixelGradient = imageGradient(image.array(of: SIMD4<Float>.self, count: pixels))
         precondition(pixelGradient.count == pixels, "imageGradient must return one value per pixel")
-        let sums = try encodeBackward(
-            pass, image: image, imageGradient: gpu.upload(pixelGradient, as: "imageGradient"),
-            slots: 1, statistics: false)
+        let sums = try encodeBackward([pass], imageGradients: [gpu.upload(pixelGradient, as: "imageGradient")])
         let floats = splats.count * (Splat.floatCount + SplatModel.restCount)
         let output = try gpu.buffer("gradients", length: floats * 4)
         var uniforms = pass.uniforms
@@ -95,11 +94,11 @@ public final class Rasterizer
     /// Renders one view and waits for it.
     func render(_ model: SplatModel, camera: Camera, degree: Int, settings: RenderSettings) throws -> (Pass, MTLBuffer)
     {
-        var pass = try encodeProjection(model, camera: camera, degree: degree, settings: settings, slot: 0, slots: 1)
+        var passes = [try encodeProjection(model, camera: camera, degree: degree, settings: settings, slot: 0, slots: 1)]
         try gpu.commit(wait: true)
-        let image = try encodeRender(&pass)
+        let images = try encodeRender(&passes)
         try gpu.commit(wait: true)
-        return (pass, image)
+        return (passes[0], images[0])
     }
 
     func projected(_ pass: Pass) throws -> MTLBuffer
@@ -156,16 +155,27 @@ public final class Rasterizer
         return pass
     }
 
-    /// Steps 2 and 3. Returns the image: RGB, and transmittance in w.
-    func encodeRender(_ pass: inout Pass) throws -> MTLBuffer
+    /// Steps 2 and 3 for all views of a batch. Returns the images: RGB, and transmittance in w.
+    func encodeRender(_ passes: inout [Pass]) throws -> [MTLBuffer]
+    {
+        pairCount = 0
+        for index in passes.indices
+        {
+            try encodeLists(&passes[index])
+            pairCount += Int(passes[index].uniforms.pairCount)
+        }
+        try encodeTiles(passes)
+        return passes.map { $0.image! }
+    }
+
+    /// Which splats each tile and slice blends, and room for what comes out
+    private func encodeLists(_ pass: inout Pass) throws
     {
         let last = Int(pass.uniforms.splatCount)
-        pairCount = Int(pass.offsets.contents().load(fromByteOffset: last * 4, as: UInt32.self))
-        pass.uniforms.pairCount = UInt32(pairCount)
-        let projected = try projected(pass)
-        try encodePairs(&pass, projected)
+        pass.uniforms.pairCount = pass.offsets.contents().load(fromByteOffset: last * 4, as: UInt32.self)
+        try encodePairs(&pass, try projected(pass))
         try encodeSlices(&pass)
-        return try encodeTiles(pass, projected)
+        pass.image = try gpu.buffer("image.\(pass.slot)", length: pass.uniforms.pixelCount * 16)
     }
 
     /// Every pair of a splat and a tile it covers, sorted by tile
@@ -173,10 +183,10 @@ public final class Rasterizer
     {
         let uniforms = pass.uniforms
         let tileCount = uniforms.tileCount
-        let pairCount = pairCount
-        var keys = try gpu.buffer("tileKeys", length: pairCount * 4)
-        var pairSplats = try gpu.buffer("pairSplats", length: pairCount * 4)
-        let ranges = try gpu.buffer("ranges", length: (tileCount + 1) * 8)
+        let pairCount = Int(uniforms.pairCount)
+        var keys = try gpu.buffer("tileKeys", length: pairCount * 4) // Views take turns with it, as nothing needs it after the ranges.
+        var pairSplats = try gpu.buffer("pairSplats.\(pass.slot)", length: pairCount * 4)
+        let ranges = try gpu.buffer("ranges.\(pass.slot)", length: (tileCount + 1) * 8)
         let (order, offsets, projectedOffset) = (pass.order, pass.offsets, pass.projectedOffset())
         try gpu.run("emit pairs") {
             try $0.compute { encoder in
@@ -209,11 +219,11 @@ public final class Rasterizer
         let uniforms = pass.uniforms
         let tileCount = uniforms.tileCount
         let ranges = pass.ranges!
-        let slices = try gpu.buffer("slices", length: uniforms.sliceLimit * 12)
-        let sliceOffsets = try gpu.buffer("sliceOffsets", length: (tileCount + 1) * 4)
+        let slices = try gpu.buffer("slices.\(pass.slot)", length: uniforms.sliceLimit * 12)
+        let sliceOffsets = try gpu.buffer("sliceOffsets.\(pass.slot)", length: (tileCount + 1) * 4)
         pass.slices = slices
         pass.sliceOffsets = sliceOffsets
-        pass.sliceStates = try gpu.buffer("sliceStates", length: uniforms.sliceLimit * 128 * 16)
+        pass.sliceStates = try gpu.buffer("sliceStates.\(pass.slot)", length: uniforms.sliceLimit * 128 * 16)
         try gpu.run("cut slices") {
             try $0.compute { encoder in
                 encoder.set(countSlices, [1: ranges, 2: sliceOffsets])
@@ -227,45 +237,52 @@ public final class Rasterizer
         }
     }
 
-    private func encodeTiles(_ pass: Pass, _ projected: MTLBuffer) throws -> MTLBuffer
+    private func encodeTiles(_ passes: [Pass]) throws
     {
-        let image = try gpu.buffer("image", length: pass.uniforms.pixelCount * 16)
         try gpu.run("render tiles") {
-            try $0.compute { encoder in
-                encoder.set(
-                    renderTiles,
-                    [
-                        1: projected, 2: pass.ranges!, 3: pass.pairSplats!, 4: image, 5: pass.slices!, 6: pass.sliceOffsets!,
-                        7: pass.sliceStates!
-                    ], offsets: [1: pass.projectedOffset()])
-                encoder.setConstant(pass.uniforms, index: 0)
-                encoder.dispatch(groups: pass.uniforms.tileCount + pass.uniforms.sliceLimit, threads: 32)
-                encoder.set(joinSlices, [1: pass.sliceOffsets!, 2: pass.sliceStates!, 3: image])
-                encoder.dispatch(groups: pass.uniforms.tileCount, threads: 32)
+            try $0.compute(.concurrent) { encoder in
+                for pass in passes
+                {
+                    encoder.set(
+                        renderTiles,
+                        [
+                            1: try projected(pass), 2: pass.ranges!, 3: pass.pairSplats!, 4: pass.image!, 5: pass.slices!,
+                            6: pass.sliceOffsets!, 7: pass.sliceStates!
+                        ], offsets: [1: pass.projectedOffset()])
+                    encoder.setConstant(pass.uniforms, index: 0)
+                    encoder.dispatch(groups: pass.uniforms.tileCount + pass.uniforms.sliceLimit, threads: 32)
+                }
+                encoder.memoryBarrier(scope: .buffers)
+                for pass in passes
+                {
+                    encoder.set(joinSlices, [1: pass.sliceOffsets!, 2: pass.sliceStates!, 3: pass.image!])
+                    encoder.setConstant(pass.uniforms, index: 0)
+                    encoder.dispatch(groups: pass.uniforms.tileCount, threads: 32)
+                }
             }
         }
-        return image
     }
 
-    /// Fills this view's slot of the returned buffer with one `Sums` record per splat.
-    func encodeBackward(_ pass: Pass, image: MTLBuffer, imageGradient: MTLBuffer, slots: Int, statistics: Bool) throws -> MTLBuffer
+    /// For all views of a batch, in the order of their slots. Fills each one's slot of the returned buffer with one `Sums` record per splat.
+    func encodeBackward(_ passes: [Pass], imageGradients: [MTLBuffer]) throws -> MTLBuffer
     {
-        let n = Int(pass.uniforms.splatCount)
-        let sums = try gpu.buffer("sums", length: slots * n * Self.sumStride)
-        let projected = try projected(pass)
-        var uniforms = pass.uniforms
+        let length = passes.count * Int(passes[0].uniforms.splatCount) * Self.sumStride
+        let sums = try gpu.buffer("sums", length: length)
         try gpu.run("backward tiles") {
-            try $0.clear(sums, offset: pass.sumOffset(), length: n * Self.sumStride)
-            try $0.compute { encoder in
-                encoder.set(
-                    statistics ? backwardStatistics : backward,
-                    [
-                        1: projected, 2: pass.ranges!, 3: pass.pairSplats!, 4: image, 5: imageGradient, 6: sums,
-                        7: pass.slices!, 8: pass.sliceOffsets!, 9: pass.sliceStates!
-                    ],
-                    offsets: [1: pass.projectedOffset(), 6: pass.sumOffset()])
-                encoder.setBytes(&uniforms, length: MemoryLayout<ViewUniforms>.stride, index: 0)
-                encoder.dispatch(groups: uniforms.tileCount + uniforms.sliceLimit, threads: 32)
+            try $0.clear(sums, length: length)
+            try $0.compute(.concurrent) { encoder in
+                for (pass, imageGradient) in zip(passes, imageGradients)
+                {
+                    encoder.set(
+                        pass.collectsStatistics ? backwardStatistics : backward,
+                        [
+                            1: try projected(pass), 2: pass.ranges!, 3: pass.pairSplats!, 4: pass.image!, 5: imageGradient, 6: sums,
+                            7: pass.slices!, 8: pass.sliceOffsets!, 9: pass.sliceStates!
+                        ],
+                        offsets: [1: pass.projectedOffset(), 6: pass.sumOffset()])
+                    encoder.setConstant(pass.uniforms, index: 0)
+                    encoder.dispatch(groups: pass.uniforms.tileCount + pass.uniforms.sliceLimit, threads: 32)
+                }
             }
         }
         return sums

@@ -43,10 +43,9 @@ extension BundleAdjuster
                 elimination.clear()
                 for observation in starts[point]..<starts[point + 1]
                 {
-                    if let row = row(observation, state.points[point], scale: scale)
-                    {
-                        let photo = Int(photos[observation])
-                        elimination.append(row, pose: rigOf[photo], lens: lensOf[photo])
+                    let photo = Int(photos[observation])
+                    elimination.add(pose: rigOf[photo], lens: lensOf[photo]) {
+                        fill(&$0, observation, state.points[point], scale: scale)
                     }
                 }
                 elimination.finishPoint(damping: damping)
@@ -142,36 +141,32 @@ extension BundleAdjuster
     private func movedPoints(by solution: [Double], _ scale: Double, _ damping: Double) -> [SIMD3<Double>]
     {
         parallel { points in
-            var rows: [ObservationRow] = []
-            var rowPhotos: [Int] = []
-            return points.map { point -> SIMD3<Double> in
-                let position = state.points[point]
-                rows.removeAll(keepingCapacity: true)
-                rowPhotos.removeAll(keepingCapacity: true)
-                for observation in starts[point]..<starts[point + 1]
-                {
-                    if let row = row(observation, position, scale: scale)
-                    {
-                        rows.append(row)
-                        rowPhotos.append(Int(photos[observation]))
-                    }
-                }
-                guard let block = PointBlock(rows, damping: damping) else
-                {
-                    return position
-                }
-                var right = -block.gradient
-                for (row, photo) in zip(rows, rowPhotos)
-                {
-                    right -= pull(row, photo, solution)
-                }
-                return position + block.inverse * right
-            }
+            var row = ObservationRow()
+            return points.map { movedPoint($0, by: solution, scale, damping, &row) }
         }.flatMap { $0 }
     }
 
+    /// `row` is only here to be reused.
+    private func movedPoint(_ point: Int, by solution: [Double], _ scale: Double, _ damping: Double, _ row: inout ObservationRow)
+        -> SIMD3<Double>
+    {
+        let position = state.points[point]
+        var sums = PointSums()
+        var pulls = SIMD3<Double>.zero
+        for observation in starts[point]..<starts[point + 1] where fill(&row, observation, position, scale: scale)
+        {
+            sums.add(row)
+            pulls += pull(row, Int(photos[observation]), solution)
+        }
+        guard let block = PointBlock(sums, damping: damping) else
+        {
+            return position
+        }
+        return position - block.inverse * (block.gradient + pulls)
+    }
+
     /// How much the change of a photo's pose and lens moves its point
-    private func pull(_ row: ObservationRow, _ photo: Int, _ solution: [Double]) -> SIMD3<Double>
+    private func pull(_ row: borrowing ObservationRow, _ photo: Int, _ solution: [Double]) -> SIMD3<Double>
     {
         let at = rigOf[photo] * size
         let lens = poseUnknowns + lensOf[photo] * 4

@@ -84,6 +84,8 @@ public final class Rig: @unchecked Sendable { // Everything happens on `queue`.
         /// Everyone else
         public var phones: [String: RigStatus] = [:]
         public var clockError: Int64?
+        /// Whether a take is going on, or ended so recently that the next one can't start yet. Only the main phone knows.
+        public var hasTake = false
     }
 
     /// Long enough for a message to arrive, even if it has to be sent again, and for all to get ready
@@ -91,6 +93,10 @@ public final class Rig: @unchecked Sendable { // Everything happens on `queue`.
     /// For a phone on its own, which only has to get itself ready
     private static let ownHeadStart: Int64 = 500_000_000
     private static let stopDelay: Int64 = 250_000_000
+    /// How long followers that missed the end of a take can still hear of it
+    private static let stopReminder: Int64 = 3_000_000_000
+    /// How long a phone on its own gets to end a take by itself, once it is over
+    private static let ownStopReminder: Int64 = 600_000_000
 
     public let role: Role
     private let link: any RigLink
@@ -147,17 +153,20 @@ public final class Rig: @unchecked Sendable { // Everything happens on `queue`.
     public func endTake() {
         queue.async { [self] in
             guard role == .main, var take, take.stop == nil else { return }
-            take.stop = max(now() + Self.stopDelay, take.start)
+            let now = now(), stop = max(now + Self.stopDelay, take.start)
+            take.stop = stop
             self.take = take
             announce()
             // Followers that missed it hear of it again with every plan, so it stays known for a while.
-            let id = take.id
-            queue.asyncAfter(deadline: .now() + 3) { [self] in
-                guard self.take?.id == id else { return }
-                self.take = nil
-                announce()
-            }
+            let reminder = state.phones.isEmpty ? stop - now + Self.ownStopReminder : Self.stopReminder
+            queue.asyncAfter(deadline: .now() + .nanoseconds(Int(reminder))) { [self] in forgetTake(take.id) }
         }
+    }
+
+    private func forgetTake(_ id: UUID) {
+        guard take?.id == id else { return }
+        take = nil
+        announce()
     }
 
     public func change(_ settings: RigSettings) {
@@ -172,6 +181,8 @@ public final class Rig: @unchecked Sendable { // Everything happens on `queue`.
     private func announce() {
         send(.plan(take, settings), reliable: true)
         tellTake()
+        state.hasTake = take != nil
+        stateChanged?(state)
     }
 
     // MARK: For all

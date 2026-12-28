@@ -34,6 +34,8 @@ import UIKit
     private(set) var joined: MultipeerLink.Leader?
     private(set) var phones: [(id: String, status: RigStatus)] = []
     private(set) var clockError: Int64?
+    /// See `Rig.State.hasTake`.
+    private(set) var hasTake = false
     private(set) var takes: [Saved] = []
     /// Made on this phone. They stay when their movie is deleted.
     private(set) var splats: [Saved] = []
@@ -87,7 +89,7 @@ import UIKit
     // MARK: Cameras
 
     var isBusy: Bool { switch activity { case .armed, .recording, .saving: true; default: false } }
-    var canRecord: Bool { activity == .ready && part != .following }
+    var canRecord: Bool { activity == .ready && part != .following && !hasTake }
 
     func start() async {
         _ = await CameraRig.askForAccess()
@@ -141,7 +143,7 @@ import UIKit
     func take(part: Part) {
         rig?.stop()
         link?.stop()
-        (self.part, leaders, joined, phones, clockError, link) = (part, [], nil, [], nil, nil)
+        (self.part, leaders, joined, phones, clockError, link, hasTake) = (part, [], nil, [], nil, nil, false)
         if part != .alone {
             let link = MultipeerLink(role: part == .leading ? .main : .follower, name: name, phone: id)
             link.found = { [weak self] found in Task { @MainActor in self?.leaders = found } }
@@ -154,10 +156,11 @@ import UIKit
             Task { @MainActor in self?.follow(take, turns) }
         }
         rig.settingsChanged = { [weak self] new in Task { @MainActor in await self?.use(new) } }
-        rig.stateChanged = { [weak self] state in
+        rig.stateChanged = { [weak self, weak rig] state in
             Task { @MainActor in
-                self?.phones = state.phones.map { ($0.key, $0.value) }.sorted { $0.id < $1.id }
-                self?.clockError = state.clockError
+                guard let self, let rig, self.rig === rig else { return } // From before the phone's part changed
+                self.phones = state.phones.map { ($0.key, $0.value) }.sorted { $0.id < $1.id }
+                (self.clockError, self.hasTake) = (state.clockError, state.hasTake)
             }
         }
         self.rig = rig
@@ -221,15 +224,23 @@ import UIKit
         case .recording: activity = .recording(since: Date())
         case .saved(let url, let dropped):
             (activity, self.dropped) = (.ready, dropped)
-            UIApplication.shared.isIdleTimerDisabled = part != .alone
+            endedHere()
             if dropped > 0 { problem = "\(dropped) frames were lost, because this iPhone couldn't keep up." }
             refresh()
             if mode == .splat { fresh = takes.first { $0.url.lastPathComponent == url.lastPathComponent } }
         case .failed(let reason):
             activity = cameras == nil ? .unavailable(reason) : .ready
             problem = reason
+            endedHere()
         }
         tellStatus()
+    }
+
+    /// This phone's recording is over, on purpose or not. If this phone leads, so is the take: nothing else would end it for the others,
+    /// and the next one could never start.
+    private func endedHere() {
+        UIApplication.shared.isIdleTimerDisabled = part != .alone
+        if part != .following { rig?.endTake() }
     }
 
     func refresh() {

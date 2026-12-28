@@ -72,6 +72,29 @@ private final class Heard: Sendable {
         rigs.forEach { $0.stop() }
     }
 
+    /// However a take ended, the next one can start as soon as the phone says so.
+    @Test func anotherTakeCanFollow() async throws {
+        let rig = Rig(role: .main, link: NoLink(), status: RigStatus(name: "alone"))
+        let heard = Heard(), hasTake = Mutex(false)
+        heard.listen(to: rig)
+        rig.stateChanged = { state in hasTake.withLock { $0 = state.hasTake } }
+        rig.start()
+
+        rig.record()
+        try await wait { heard.last != nil && hasTake.withLock { $0 } }
+        let first = try #require(heard.last).take.id
+        rig.record()
+        rig.endTake()
+        rig.endTake()
+        try await wait(2) { !hasTake.withLock { $0 } }
+        #expect(heard.last == nil)
+
+        rig.record()
+        try await wait { heard.last != nil }
+        #expect(heard.last?.take.id != first)
+        rig.stop()
+    }
+
     /// One that comes later learns what is going on, and one that was away hears that it is over.
     @Test func latecomersCatchUp() async throws {
         let room = Room(), main = room.join("main", hostNanoseconds), late = room.join("late") { hostNanoseconds() + 5_000_000_000 }

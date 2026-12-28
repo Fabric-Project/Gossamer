@@ -2,6 +2,8 @@ import Foundation
 import Metal
 
 /// Matches features that are each other's most similar one, and clearly more similar than the runner-up.
+///
+/// Shortened descriptors find the few that may be most similar, and the whole ones decide.
 final class FeatureMatcher
 {
     private static let pairsPerBatch = 32
@@ -16,9 +18,12 @@ final class FeatureMatcher
     init(gpu: GPU, features: [Features]) throws
     {
         self.gpu = gpu
-        matchTiles = try gpu.pipeline("matchTiles", in: "Matching")
+        descriptors = try FeatureDescriptorBuffer(features, gpu: gpu)
+        let constants = MTLFunctionConstantValues()
+        var shortLength = UInt32(descriptors.shortLength)
+        constants.setConstantValue(&shortLength, type: .uint, index: 0)
+        matchTiles = try gpu.pipeline("matchTiles", in: "Matching", constants: constants)
         joinTiles = try gpu.pipeline("joinTiles", in: "Matching")
-        descriptors = try FeatureDescriptorBuffer(features, device: gpu.device)
     }
 
     /// The matches of each pair of photos. `progress` may throw to stop.
@@ -67,15 +72,20 @@ final class FeatureMatcher
     private func encodeComparison(of pair: FeaturePair, _ buffers: FeatureMatchingBuffers, _ encoder: MTLComputeCommandEncoder)
     {
         encoder.set(
-            matchTiles, [0: descriptors.buffer, 1: descriptors.buffer, 3: buffers.partials],
-            offsets: [0: descriptors.byteOffset(ofPhoto: pair.firstPhoto), 1: descriptors.byteOffset(ofPhoto: pair.secondPhoto)])
+            matchTiles, [0: descriptors.short, 1: descriptors.short, 3: buffers.partials],
+            offsets: [0: descriptors.shortOffset(ofPhoto: pair.firstPhoto), 1: descriptors.shortOffset(ofPhoto: pair.secondPhoto)])
         encoder.setConstant(pair.size, index: 2)
         encoder.setThreadgroupMemoryLength(Self.tileMemory, index: 0)
         encoder.dispatchThreadgroups(
             MTLSize(width: pair.tilesAcross, height: pair.tilesDown, depth: 1),
             threadsPerThreadgroup: MTLSize(width: FeatureDescriptorBuffer.featuresPerTile, height: 1, depth: 1))
 
-        encoder.set(joinTiles, [3: buffers.partials, 4: buffers.records], offsets: [4: pair.recordOffset])
+        encoder.set(
+            joinTiles, [0: descriptors.exact, 1: descriptors.exact, 3: buffers.partials, 4: buffers.records],
+            offsets: [
+                0: descriptors.exactOffset(ofPhoto: pair.firstPhoto), 1: descriptors.exactOffset(ofPhoto: pair.secondPhoto),
+                4: pair.recordOffset
+            ])
         encoder.dispatch(threads: pair.recordCount)
     }
 

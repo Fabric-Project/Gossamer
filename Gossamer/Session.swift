@@ -66,6 +66,8 @@ extension LensKind {
     var degree = 3
     /// See `TrainingOptions.density`.
     var density = 0.5
+    /// See `SplatSettings.holdsOut`.
+    var holdsOut = false
     /// The preset that all settings are those of, or nil if none.
     var preset: Preset? {
         get { Preset.allCases.first { $0.values == (size, matches, retries, stepsPerPhoto) } }
@@ -96,6 +98,9 @@ extension LensKind {
     private(set) var statuses: [PhotoStatus] = []
     /// True once the 3D view has cameras to show.
     private(set) var hasCameras = false
+    /// Whether the phone recorded where it was, which is shown until there is something better
+    private(set) var hasRecorded = false
+    var isRecorded: Bool { if case .choosing = phase { hasRecorded } else { false } }
     /// Index of the photo that is looked at.
     private(set) var selection: Int?
     /// Lists only the photos that need attention.
@@ -108,6 +113,9 @@ extension LensKind {
     private(set) var finalLoss: Double?
     /// How close the finished splat comes to its photos, in dB.
     private(set) var photoMatch: Double?
+    /// The same for photos that were kept out of training.
+    private(set) var heldMatch: Double?
+    var heldCount: Int { statuses.count { $0 == .heldOut } }
     private(set) var isSaved = false
     private(set) var isExporting = false
     var exportError: String?
@@ -116,6 +124,7 @@ extension LensKind {
     @ObservationIgnored private var engine: SplatEngine?
     @ObservationIgnored private var reading: Task<Void, Never>?
     @ObservationIgnored private var stills: Task<Void, Never>?
+    @ObservationIgnored private var recording: Task<Void, Never>?
     /// When the splat was started.
     private(set) var began = Date()
 
@@ -131,7 +140,7 @@ extension LensKind {
 
     var settings: SplatSettings {
         var settings = SplatSettings()
-        (settings.longestSide, settings.matches, settings.retries) = (size.longestSide, matches, retries)
+        (settings.longestSide, settings.matches, settings.retries, settings.holdsOut) = (size.longestSide, matches, retries, holdsOut)
         (settings.training.steps, settings.training.degree, settings.training.density) = (steps, degree, density)
         return settings
     }
@@ -206,11 +215,13 @@ extension LensKind {
         if listed.indices.contains(i + by) { select(listed[i + by]) }
     }
 
-    private func forgetResult() {
-        viewport.clear()
+    private func forgetResult(keepsRecorded: Bool = false) {
+        recording?.cancel()
+        viewport.clear(keepsRecorded: keepsRecorded)
         viewport.showCameras(showsCameras)
-        (losses, finalLoss, hasClip, isPlaying) = ([], nil, false, true)
-        (progress, found, statuses, hasCameras, selection, showsProblems, splatCount, photoMatch) = (nil, nil, [], false, nil, false, 0, nil)
+        hasRecorded = hasRecorded && keepsRecorded
+        (losses, finalLoss, heldMatch, hasClip, isPlaying) = ([], nil, nil, false, true)
+        (progress, found, statuses, hasCameras, selection, showsProblems, splatCount, photoMatch) = (nil, nil, [], hasRecorded, nil, false, 0, nil)
     }
 
     // MARK: Photos
@@ -303,6 +314,23 @@ extension LensKind {
             photos = found.photos
             selection = nil
             unreadable = Array(Set(unreadable + found.unreadable)).sorted()
+            showRecorded()
+        }
+    }
+
+    /// Shows where Gossamer Capture says the frames were taken, and what LiDAR saw, until the splat's own cameras are known.
+    private func showRecorded() {
+        recording?.cancel()
+        viewport.clear()
+        viewport.showCameras(showsCameras)
+        (hasCameras, hasRecorded) = (false, false)
+        let photos = photos
+        guard photos.contains(where: { $0.capture != nil }) else { return }
+        recording = Task {
+            let scene = await Task.detached { PreviewScene(recorded: photos) }.value
+            guard !Task.isCancelled, case .choosing = phase, let scene else { return }
+            viewport.showRecorded(scene)
+            (hasCameras, hasRecorded) = (true, true)
         }
     }
 
@@ -340,7 +368,7 @@ extension LensKind {
     func start() {
         guard photos.count >= 3, !isWorking else { return }
         engine?.stop()
-        forgetResult()
+        forgetResult(keepsRecorded: true)
         (phase, isSaved, began) = (.working, false, Date())
         let engine = SplatEngine(viewport: viewport)
         self.engine = engine
@@ -352,14 +380,14 @@ extension LensKind {
                 case .locating(let known):
                     self.statuses = self.photos.indices.map { known.contains($0) ? .used : .waiting }
                     self.hasCameras = true
-                case .placed(let found):
-                    self.placed(found)
+                case .placed(let found, let held):
+                    self.placed(found, held)
                     self.hasCameras = true
                 case .playing: self.hasClip = true
                 case .training(let count, let loss, let share):
                     self.splatCount = count
                     self.losses.append((share, loss))
-                case .finished(let count, let match, let loss): (self.splatCount, self.photoMatch, self.finalLoss, self.phase, self.duration) = (count, match, loss, .finished, Date().timeIntervalSince(self.began))
+                case .finished(let count, let match, let heldMatch, let loss): (self.splatCount, self.photoMatch, self.heldMatch, self.finalLoss, self.phase, self.duration) = (count, match, heldMatch, loss, .finished, Date().timeIntervalSince(self.began))
                 case .failed(let message): self.phase = .failed(message)
                 case .stopped: break
                 }
@@ -367,9 +395,9 @@ extension LensKind {
         }
     }
 
-    private func placed(_ found: Reconstruction) {
+    private func placed(_ found: Reconstruction, _ held: Set<Int>) {
         self.found = found
-        statuses = found.statuses(of: photos.count)
+        statuses = found.statuses(of: photos.count, held: held)
         viewport.mark(Set(found.shots.filter { found.doubt($0) != nil }.map(\.photo)))
     }
 
@@ -377,8 +405,9 @@ extension LensKind {
     func cancel() {
         engine?.stop()
         engine = nil
-        forgetResult()
+        forgetResult(keepsRecorded: true)
         phase = .choosing
+        if !hasRecorded { showRecorded() }
     }
 
     /// Back to the photos and settings.

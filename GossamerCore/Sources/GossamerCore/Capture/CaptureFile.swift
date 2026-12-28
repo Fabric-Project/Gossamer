@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreGraphics
+import GossamerTracking
 import Synchronization
 import simd
 
@@ -11,15 +12,16 @@ public struct DepthPicture: Sendable {
     public var meters: [Float]
 
     /// Turned a quarter clockwise, `count` times
-    func turned(_ count: Int) -> DepthPicture {
+    public func turned(_ count: Int) -> DepthPicture {
         guard count > 0 else { return self }
         var result = DepthPicture(time: time, width: height, height: width, meters: meters)
         for y in 0..<width { for x in 0..<height { result.meters[y * height + x] = meters[(height - 1 - x) * width + y] } }
         return result.turned(count - 1)
     }
 
-    /// Near is red, and as far as LiDAR can be trusted is blue. Black where it is unknown or farther. Each color step is the same share of the distance.
-    public func image() -> CGImage? {
+    /// Near is red, and as far as LiDAR can be trusted is blue. Black where it is unknown or farther, or clear if that `isClear`. Each color step is the same
+    /// share of the distance.
+    public func image(isClear: Bool = false) -> CGImage? {
         let nearest: Float = 0.25, range = log(Lidar.farthest / nearest)
         var bytes = [UInt8](repeating: 255, count: width * height * 4)
         for (i, z) in meters.enumerated() {
@@ -30,10 +32,11 @@ public struct DepthPicture: Sendable {
                                                    simd_dot(a, [0.09140261, 2.19418839, 4.84296658, -14.18503333]) + simd_dot(b, [4.27729857, 2.82956604]),
                                                    simd_dot(a, [0.10667330, 12.64194608, -60.58204836, 110.36276771]) + simd_dot(b, [-89.90310912, 27.34824973])) : .zero
             for k in 0..<3 { bytes[i * 4 + k] = UInt8(min(max(color[k], 0), 1) * 255) }
+            if isClear, !(z < Lidar.farthest) { bytes[i * 4 + 3] = 0 }
         }
         guard let data = CGDataProvider(data: Data(bytes) as CFData), let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
         return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4, space: space,
-                       bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue), provider: data, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+                       bitmapInfo: CGBitmapInfo(rawValue: (isClear ? CGImageAlphaInfo.premultipliedLast : .noneSkipLast).rawValue), provider: data, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
     }
 }
 
@@ -96,7 +99,9 @@ public struct CaptureFile: Sendable {
     public var contents: String { [videos.count > 1 ? "\(videos.count) cameras" : nil, depth == nil ? nil : "LiDAR", hasMotion ? "motion" : nil].compactMap { $0 }.joined(separator: ", ") }
 
     /// What was measured closest to each of `times`, but at most `tolerance` seconds from it.
-    public func depths(at times: [CMTime], tolerance: Double = 0.02) throws -> [DepthPicture?] {
+    public func depths(at times: [CMTime], tolerance: Double = 0.02) throws -> [DepthPicture?] { try depths(at: times, tolerance: tolerance, isUpright: true) }
+
+    private func depths(at times: [CMTime], tolerance: Double, isUpright: Bool) throws -> [DepthPicture?] {
         guard let depth, let first = times.min(), let end = times.max() else { return times.map { _ in nil } }
         let margin = CMTime(seconds: tolerance + 0.1, preferredTimescale: 600)
         var result = [DepthPicture?](repeating: nil, count: times.count)
@@ -109,7 +114,7 @@ public struct CaptureFile: Sendable {
                 if let time, wanted > time { return }
                 let candidates = [last, time.flatMap { t in following.map { (t, $0) } }].compactMap { $0 }
                 if let best = candidates.min(by: { abs(($0.0 - wanted).seconds) < abs(($1.0 - wanted).seconds) }), abs((best.0 - wanted).seconds) <= tolerance {
-                    result[order[next]] = Self.picture(best.1, best.0).turned(quarterTurns)
+                    result[order[next]] = Self.picture(best.1, best.0).turned(isUpright ? quarterTurns : 0)
                 }
                 next += 1
             }
@@ -125,20 +130,52 @@ public struct CaptureFile: Sendable {
         return result
     }
 
-    private static func picture(_ pixels: CVPixelBuffer, _ time: CMTime) -> DepthPicture {
+    /// As it is stored, from half floats
+    static func picture(_ pixels: CVPixelBuffer, _ time: CMTime) -> DepthPicture {
         CVPixelBufferLockBaseAddress(pixels, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(pixels, .readOnly) }
         let (w, h, stride) = (CVPixelBufferGetWidth(pixels), CVPixelBufferGetHeight(pixels), CVPixelBufferGetBytesPerRow(pixels))
-        var meters = [Float](repeating: .infinity, count: w * h)
-        for y in 0..<h {
-            let row = (CVPixelBufferGetBaseAddress(pixels)! + y * stride).assumingMemoryBound(to: Float16.self)
-            for x in 0..<w where row[x] > 0 { meters[y * w + x] = Float(row[x]) } // Not NaN either
-        }
-        return DepthPicture(time: time, width: w, height: h, meters: meters)
+        return DepthPicture(time: time, width: w, height: h, meters: distances(CVPixelBufferGetBaseAddress(pixels)!, width: w, height: h, rowBytes: stride))
     }
 
     /// How the phone moved, from first to last.
     public func motion() throws -> [MotionSample] { try items(CaptureKeys.motion).flatMap { MotionSample.decode($0) }.sorted { $0.time < $1.time } }
+
+    private static let followed = Mutex<[String: [PoseSample]]>([:])
+
+    /// Whether these tell where the phone was nearly all the time, and how large things are if LiDAR ran
+    static func areWhole(_ poses: [PoseSample], hasDepth: Bool) -> Bool {
+        guard let first = poses.first, let last = poses.last, last.time > first.time else { return false }
+        let missed = zip(poses, poses.dropFirst()).reduce(0) { $0 + ($1.1.time - $1.0.time > 0.075 ? $1.1.time - $1.0.time : 0) }
+        return missed < 0.05 * (last.time - first.time) && (!hasDepth || last.perMeter > 0)
+    }
+
+    /// Where the phone was, frame by frame. Takes that don't tell, or where the phone couldn't keep up, are followed now, once, which takes about as long as
+    /// reading them.
+    func poses() throws -> [PoseSample] {
+        let written = try items(CaptureKeys.pose).flatMap { PoseSample.decode($0) }.sorted { $0.time < $1.time }
+        if Self.areWhole(written, hasDepth: depth != nil) { return written }
+        let changed = (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        let key = "\(url.standardizedFileURL.path) \(changed)"
+        if let known = Self.followed.withLock({ $0[key] }) { return known }
+        let motion = try motion(), lens = try lensSamples().filter { $0.lens == 0 && $0.focal != nil && $0.center != nil }
+        guard !motion.isEmpty, !lens.isEmpty else { return written }
+        var tracker = PoseTracker(), found: [PoseSample] = [], isFirst = true
+        let length = motion.last!.time, times = stride(from: 0.25, to: length, by: max(length / 100, 0.25)).map { CMTime(seconds: $0, preferredTimescale: 90_000) }
+        var measured = try depths(at: times, tolerance: 0.02, isUpright: false).compactMap { $0 }[...]
+        try read(videos[0], media: .video, as: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange) { sample in
+            guard let pixels = CMSampleBufferGetImageBuffer(sample) else { return true }
+            defer { isFirst = false }
+            if isFirst { return true } // It was taken before the time it has
+            let time = CMSampleBufferGetPresentationTimeStamp(sample).seconds, own = lens.last { $0.time <= time + 0.005 } ?? lens[0]
+            if let pose = tracker.add(pixels, seconds: time, focal: own.focal!, center: own.center!, motion) { found.append(pose) }
+            while let next = measured.first, next.time.seconds < time + 0.002 { if next.time.seconds > time - 0.002 { tracker.compare(with: next) }; measured.removeFirst() }
+            return true
+        }
+        if found.count < written.count { found = written }
+        Self.followed.withLock { $0[key] = found }
+        return found
+    }
 
     /// What the cameras were set to, whenever that changed.
     public func lensSamples() throws -> [LensSample] { try items(CaptureKeys.lens).flatMap { try JSONDecoder().decode([LensSample].self, from: $0) }.sorted { $0.time < $1.time } }
@@ -186,6 +223,11 @@ public struct CaptureFile: Sendable {
         }
         guard reader.status == .completed else { throw failure }
     }
+}
+
+extension DepthPicture {
+    /// What LiDAR just measured, from half floats
+    public init(_ pixels: CVPixelBuffer) { self = CaptureFile.picture(pixels, .zero) }
 }
 
 /// How seconds of a movie relate to the clock that all phones share: a straight line through what was measured, the surer the more it counts.

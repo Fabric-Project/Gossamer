@@ -6,11 +6,13 @@ enum PhotoStatus: Equatable {
     /// Not known yet.
     case waiting
     case used
+    /// Has a camera, but was kept out of training, to compare the splat with it.
+    case heldOut
     /// Used, but it may harm the splat.
     case doubtful(Reconstruction.Doubt)
     case leftOut(LeftOut.Reason)
 
-    var needsAttention: Bool { switch self { case .waiting, .used: false; case .doubtful, .leftOut: true } }
+    var needsAttention: Bool { switch self { case .waiting, .used, .heldOut: false; case .doubtful, .leftOut: true } }
 }
 
 extension PhotoStatus {
@@ -18,17 +20,19 @@ extension PhotoStatus {
         switch self {
         case .waiting: nil
         case .used: "checkmark.circle.fill"
+        case .heldOut: "eye.slash.circle.fill"
         case .doubtful: "exclamationmark.triangle.fill"
         case .leftOut: "xmark.circle.fill"
         }
     }
 
-    var color: Color { switch self { case .waiting: .secondary; case .used: .green; case .doubtful: .orange; case .leftOut: .red } }
+    var color: Color { switch self { case .waiting: .secondary; case .used: .green; case .heldOut: .blue; case .doubtful: .orange; case .leftOut: .red } }
 
     var title: String {
         switch self {
         case .waiting: ""
         case .used: "Used"
+        case .heldOut: "Held out: not trained on"
         case .doubtful(.fewPoints): "Used, but loosely placed"
         case .doubtful(.exposure): "Used, but exposed differently"
         case .leftOut(.onlyMatchesLeftOut): "Left out: cut off from the rest"
@@ -41,6 +45,7 @@ extension PhotoStatus {
     var advice: String? {
         switch self {
         case .waiting, .used: nil
+        case .heldOut: "The splat never learned from it, so it tells how good new views look. It still helped to place the cameras."
         case .doubtful(.fewPoints): "It shares little with the other photos, so its camera may be slightly off. More photos nearby would help."
         case .doubtful(.exposure): "It is more than twice as bright or dark as the others. Gossamer evened that out, but some detail is lost. Lock the exposure when you can."
         case .leftOut(.onlyMatchesLeftOut): "It overlaps with a few photos, but those are cut off from the others too. Photos taken in between would connect them."
@@ -52,10 +57,10 @@ extension PhotoStatus {
 }
 
 extension Reconstruction {
-    /// What became of each of the `count` photos.
-    func statuses(of count: Int) -> [PhotoStatus] {
+    /// What became of each of the `count` photos, of which those in `held` were kept out of training.
+    func statuses(of count: Int, held: Set<Int>) -> [PhotoStatus] {
         var statuses = [PhotoStatus](repeating: .waiting, count: count)
-        for shot in shots { statuses[shot.photo] = doubt(shot).map { .doubtful($0) } ?? .used }
+        for shot in shots { statuses[shot.photo] = held.contains(shot.photo) ? .heldOut : doubt(shot).map { .doubtful($0) } ?? .used }
         for photo in leftOut { statuses[photo.photo] = .leftOut(photo.reason) }
         return statuses
     }

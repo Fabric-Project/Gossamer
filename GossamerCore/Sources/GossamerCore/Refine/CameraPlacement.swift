@@ -1,4 +1,5 @@
 import Foundation
+import GossamerTracking
 import simd
 
 /// Finds the camera that sees known 3D points at given positions in a photo, when many of the pairs may be wrong.
@@ -70,7 +71,7 @@ enum CameraPlacement {
                 }
                 for a in 0..<6 { ata[a * 7] *= 1 + 1e-9 }
                 guard solveSymmetric(&ata, &atb, 6) else { return nil }
-                let step = GossamerCore.turn(SIMD3(atb[0], atb[1], atb[2]))
+                let step = GossamerTracking.turn(SIMD3(atb[0], atb[1], atb[2]))
                 (r, t) = (step * r, step * t + SIMD3(atb[3], atb[4], atb[5]))
             }
         }

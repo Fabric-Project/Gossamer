@@ -43,13 +43,16 @@ public final class CaptureWriter {
     private let writer: AVAssetWriter
     private let start: CMTime
     private var stop: CMTime?
-    private let videos: [Track], depth, sound: Track?, timecode, motion, lens, clock: Track
-    private let motionAdaptor, lensAdaptor, clockAdaptor: AVAssetWriterInputMetadataAdaptor
+    private let videos: [Track], depth, sound: Track?, timecode, motion, lens, pose, clock: Track
+    private let motionAdaptor, lensAdaptor, poseAdaptor, clockAdaptor: AVAssetWriterInputMetadataAdaptor
     private let timecodeFormat: CMTimeCodeFormatDescription
     private var depthFormat: CMVideoFormatDescription?, depthPool: CVPixelBufferPool?
     private var lastLens: [Int: LensSample] = [:]
     private var motions: [MotionSample] = []
     private var isFinishing = false
+    /// Depth that is to be written, at most two seconds of it
+    private var waiting: [CMSampleBuffer] = []
+    private static let mostWaiting = 60
     /// Frames that the encoder was too busy for
     public private(set) var dropped = 0
     /// How many seconds have their timecode
@@ -105,6 +108,7 @@ public final class CaptureWriter {
         }
         (motion, motionAdaptor) = try metadata(CaptureKeys.motion)
         (lens, lensAdaptor) = try metadata(CaptureKeys.lens)
+        (pose, poseAdaptor) = try metadata(CaptureKeys.pose)
         (clock, clockAdaptor) = try metadata(CaptureKeys.clock)
         guard writer.startWriting() else { throw writer.error ?? Failure.cannotWrite(setup.url.lastPathComponent) }
         writer.startSession(atSourceTime: start)
@@ -205,6 +209,9 @@ public final class CaptureWriter {
     /// Seconds into the movie, for what is timed by the host's clock
     public func seconds(_ host: Int64) -> Double { (Self.time(host, on: setup.clock) - start).seconds }
 
+    /// The same for what the cameras deliver
+    public func seconds(at time: CMTime) -> Double { (time - start).seconds }
+
     // MARK: While recording
 
     /// The movie ends here, by the clock of `hostNanoseconds`. Frames until then may still arrive.
@@ -212,27 +219,28 @@ public final class CaptureWriter {
 
     /// How far each track got, for the log
     var summary: String {
-        let all: [(String, Track?)] = videos.enumerated().map { ("video \($0)", $1) } + [("depth", depth), ("sound", sound), ("timecode", timecode), ("motion", motion), ("lens", lens), ("clock", clock)]
+        let all: [(String, Track?)] = videos.enumerated().map { ("video \($0)", $1) } + [("depth", depth), ("sound", sound), ("timecode", timecode), ("motion", motion), ("lens", lens), ("pose", pose), ("clock", clock)]
         return "status \(writer.status.rawValue), \(frames) frames, \(dropped) dropped, " + all.compactMap { name, track in track.map { String(format: "\(name) %.3f s", ($0.next - start).seconds) } }.joined(separator: ", ")
             + (writer.error.map { ", " + CaptureLog.describe($0) } ?? "")
     }
 
     /// Whether everything until the end arrived
-    public var isComplete: Bool { stop != nil && videos.allSatisfy(\.isDone) && depth?.isDone ?? true && sound?.isDone ?? true }
+    public var isComplete: Bool { stop != nil && waiting.isEmpty && videos.allSatisfy(\.isDone) && depth?.isDone ?? true && sound?.isDone ?? true }
     public var error: (any Error)? { writer.status == .failed ? writer.error : nil }
 
     /// Until when a frame is what a camera sees. The one that is on when the take starts belongs to it: without it, the movie would start with nothing.
     private func until(_ time: CMTime, rate: Int) -> CMTime { time + CMTime(value: CMTimeValue(Self.timescale) / CMTimeValue(rate), timescale: Self.timescale) }
 
     /// Whether a sample of this time belongs to the movie, and there is room for it
-    private func takes(_ track: Track, _ from: CMTime, _ to: CMTime? = nil) -> Bool {
+    private func takes(_ track: Track, _ from: CMTime, _ to: CMTime? = nil, waits: Bool = false) -> Bool {
         if let stop, from >= stop { track.isDone = true; return false }
         guard !isFinishing, writer.status == .writing, from >= track.next || to.map({ $0 > start && track.next == start }) ?? false else { return false }
-        guard track.input.isReadyForMoreMediaData else { dropped += 1; return false }
+        guard waits || track.input.isReadyForMoreMediaData else { dropped += 1; return false }
         return true
     }
 
     public func addVideo(_ sample: CMSampleBuffer, lens i: Int) {
+        writeDepth() // It may have waited
         let time = CMSampleBufferGetPresentationTimeStamp(sample)
         guard takes(videos[i], time, until(time, rate: setup.frameRate)), videos[i].input.append(sample) else { return }
         videos[i].next = time + CMTime(value: 1, timescale: Self.timescale)
@@ -240,7 +248,7 @@ public final class CaptureWriter {
     }
 
     public func addDepth(_ pixels: CVPixelBuffer, at time: CMTime) {
-        guard let depth, takes(depth, time, until(time, rate: min(setup.frameRate, 30))) else { return }
+        guard let depth, takes(depth, time, until(time, rate: min(setup.frameRate, 30)), waits: true) else { return }
         let pixels = copy(pixels) ?? pixels
         if depthFormat.map({ !CMVideoFormatDescriptionMatchesImageBuffer($0, imageBuffer: pixels) }) ?? true {
             CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: pixels, formatDescriptionOut: &depthFormat)
@@ -248,7 +256,17 @@ public final class CaptureWriter {
         var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: time, decodeTimeStamp: .invalid), sample: CMSampleBuffer?
         guard let depthFormat else { return }
         CMSampleBufferCreateReadyWithImageBuffer(allocator: nil, imageBuffer: pixels, formatDescription: depthFormat, sampleTiming: &timing, sampleBufferOut: &sample)
-        if let sample, depth.input.append(sample) { depth.next = time + CMTime(value: 1, timescale: Self.timescale) }
+        guard let sample else { return }
+        if waiting.count == Self.mostWaiting { waiting.removeFirst(); dropped += 1 }
+        waiting.append(sample)
+        depth.next = time + CMTime(value: 1, timescale: Self.timescale)
+        writeDepth()
+    }
+
+    /// While the writer puts the movie on disk, it takes nothing for a moment. Encoded video is small enough not to notice, but depth is not.
+    private func writeDepth() {
+        guard let depth, !isFinishing, writer.status == .writing else { return }
+        while !waiting.isEmpty, depth.input.isReadyForMoreMediaData { if !depth.input.append(waiting.removeFirst()) { return } }
     }
 
     /// Depth isn't encoded, so the writer would hold on to LiDAR's own few buffers until it writes them down. A copy is only 150 KB.
@@ -290,6 +308,12 @@ public final class CaptureWriter {
         if let first = motions.first { add(MotionSample.encode(motions), CaptureKeys.motion, first.time, motion, motionAdaptor) }
     }
 
+    /// Where the phone was. Its time is in seconds of the movie.
+    public func addPose(_ sample: PoseSample) {
+        guard sample.time >= 0 else { return }
+        add(PoseSample.encode([sample]), CaptureKeys.pose, sample.time, pose, poseAdaptor)
+    }
+
     /// Only written down if it changed. `at` is a time of the camera's.
     public func addLens(_ sample: LensSample, at time: CMTime) {
         var sample = sample
@@ -319,7 +343,7 @@ public final class CaptureWriter {
 
     /// A sample lasts until the next one of its track, and the writer fails if that takes many seconds. So an empty one ends it.
     private func endQuiet(before time: CMTime) {
-        for (track, adaptor) in [(motion, motionAdaptor), (lens, lensAdaptor), (clock, clockAdaptor)] where track.next > start && time - track.next > CMTime(value: 1, timescale: 1) {
+        for (track, adaptor) in [(motion, motionAdaptor), (lens, lensAdaptor), (pose, poseAdaptor), (clock, clockAdaptor)] where track.next > start && time - track.next > CMTime(value: 1, timescale: 1) {
             guard !isFinishing, writer.status == .writing, track.input.isReadyForMoreMediaData else { continue }
             if adaptor.append(AVTimedMetadataGroup(items: [], timeRange: CMTimeRange(start: time, duration: .invalid))) { track.next = time + CMTime(value: 1, timescale: Self.timescale) }
         }
@@ -332,9 +356,11 @@ public final class CaptureWriter {
         guard !isFinishing else { return }
         let end = stop ?? max(CMClockGetTime(setup.clock), start)
         flushMotion()
+        writeDepth()
+        dropped += waiting.count
         isFinishing = true
         guard writer.status == .writing else { done(writer.error ?? Failure.cannotWrite(setup.url.lastPathComponent)); return }
-        for track in videos + [depth, sound, timecode, motion, lens, clock].compactMap({ $0 }) { track.input.markAsFinished() }
+        for track in videos + [depth, sound, timecode, motion, lens, pose, clock].compactMap({ $0 }) { track.input.markAsFinished() }
         writer.endSession(atSourceTime: end)
         nonisolated(unsafe) let writer = writer
         writer.finishWriting { done(writer.status == .completed ? nil : writer.error ?? Failure.cannotWrite(writer.outputURL.lastPathComponent)) }

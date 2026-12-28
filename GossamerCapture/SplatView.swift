@@ -16,11 +16,10 @@ struct SplatView: View, SettingControls {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                ZStack(alignment: .top) {
-                    SplatCanvas(viewport: maker.viewport) { maker.select($0) }
-                    if isChoosing { settings.background(Color(.systemBackground)) }
-                    if let i = maker.selection, maker.photos.indices.contains(i) { FrameCard(maker: maker, index: i).padding(10) }
-                }
+                SplatCanvas(viewport: maker.viewport) { maker.select($0) }
+                    .overlay(alignment: .top) { if let i = maker.selection, maker.photos.indices.contains(i) { FrameCard(maker: maker, index: i).padding(10) } }
+                    .frame(height: !isChoosing ? nil : maker.isRecorded ? 220 : 0) // What the phone recorded, above the settings
+                if isChoosing { settings }
                 Divider()
                 FrameStrip(maker: maker)
                 bottom.padding(.horizontal).padding(.bottom, 8)
@@ -79,6 +78,7 @@ struct SplatView: View, SettingControls {
                        "How much a color may change with the direction you look from, as on shiny things. This is the degree of the spherical harmonics. Lower ones make smaller files.") { "\($0)" }
                 amount("Splat Density", $model.splatOptions.density, 0...1, usual: 0.5, densityNote(options.density) + " At most 500,000 on an iPhone.",
                        "How many splats to make, compared with what the scene asks for. That is known once part of the training is done. Fewer go where they are needed most, and make a smaller file. More take longer and need more memory, and don't always look better.")
+                holdOut($model.splatOptions.holdsOut)
             }
             .padding()
         }
@@ -98,8 +98,9 @@ struct SplatView: View, SettingControls {
                 if maker.splatCount > 0 { Text("\(maker.splatCount.formatted()) splats").font(.caption).monospacedDigit().foregroundStyle(.secondary) }
                 LossGraph(losses: maker.losses)
                 wide("Cancel") { maker.changeSettings() }.buttonStyle(.bordered)
-            case .done(let splats):
+            case .done(let splats, let match, let heldMatch):
                 Text("\(splats.formatted()) splats").font(.callout)
+                Text(String(format: "Photo match %.1f dB", match) + (heldMatch.map { String(format: ", held-out match %.1f dB", $0) } ?? "")).font(.caption).monospacedDigit().foregroundStyle(.secondary)
                 LossGraph(losses: maker.losses)
                 wide("Change Settings and Redo") { maker.changeSettings() }.buttonStyle(.bordered).disabled(maker.exported == nil)
             case .failed(let reason):
@@ -132,6 +133,8 @@ private struct FrameStrip: View {
                 Spacer()
                 let used = maker.statuses.count { $0 == .used }
                 if used > 0 { Label("\(used) used", systemImage: "checkmark.circle.fill").foregroundStyle(.green) }
+                let held = maker.statuses.count { $0 == .heldOut }
+                if held > 0 { Label("\(held) held out", systemImage: "eye.slash.circle.fill").foregroundStyle(.blue) }
             }
             .font(.caption).monospacedDigit().padding(.horizontal)
             ScrollViewReader { reader in

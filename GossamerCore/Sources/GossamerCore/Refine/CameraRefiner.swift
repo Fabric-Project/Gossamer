@@ -86,6 +86,7 @@ public final class CameraRefiner {
     func refine(_ shots: [Shot], pairs: [(Int, Int)], bends: Bool, count: MatchCount = .fast, retries: Int = 1, progress report: @escaping (Double) throws -> Void = { _ in }, watch: (([Camera?], [ColmapScene.Point]) -> Void)? = nil,
                 load: (([(photo: Int, image: PixelImage)]) throws -> Void) throws -> Void) throws -> Result {
         let urls = shots.map(\.url), sensed = shots.map(\.sensed), start = TurnGuide(sensed, shots.map(\.start)).corrected(shots.map(\.start)), lensOf = shots.map(\.lens), lensCount = lensOf.max()! + 1
+        let isPosed = sensed.allSatisfy { $0?.pose != nil } // All know where they are from the start
         (timings, log) = ([], [])
         var clock = Date(), reached = 0.0
         func progress(_ share: Double) throws { // Placing photos again must not turn it back
@@ -281,6 +282,22 @@ public final class CameraRefiner {
             return loose.count
         }
 
+        /// Moves parts that share next to nothing with the largest one to where the phone says they are, seen from it. Nothing else holds them there.
+        func arrange(_ tracks: [Track]) throws {
+            let now = cameras, solved = try Self.triangulate(tracks, now, limit: 2).compactMap { $0.map { Set($0.0.observations.map { groupOf[$0.photo] }) } }
+            let groups = Self.rigidGroups(members.count, solved.map(Array.init))
+            func fromPhone(_ group: Set<Int>) -> Similarity? {
+                Similarity(moving: cameras.indices.compactMap { i in group.contains(groupOf[i]) ? start[i].flatMap { s in now[i].map { (s, $0) } } : nil })
+            }
+            guard groups.count > 1, let main = fromPhone(groups[0]) else { return }
+            for group in groups.dropFirst() where solved.count(where: { !$0.isDisjoint(with: groups[0]) && !$0.isDisjoint(with: group) }) < 10 {
+                guard let own = fromPhone(group) else { continue }
+                let turn = own.rotation.inverse, back = Similarity(scale: 1 / own.scale, rotation: turn, translation: -turn.act(own.translation) / own.scale)
+                for i in cameras.indices where group.contains(groupOf[i]) { cameras[i] = now[i].map { main.applied(to: back.applied(to: $0)) } }
+                log.append("put \(group.count) photos where the phone says")
+            }
+        }
+
         for i in cameras.indices where cameras[i] != nil { cameras[i]!.focal = templates[i].focal }
         if bends {
             // A wrong guess here loses the matches near the edges, which show the distortion best. So try a few on some pairs.
@@ -321,7 +338,9 @@ public final class CameraRefiner {
         }
         var tracks = try connect()
         log.append("\(features.map(\.count).reduce(0, +) / urls.count) features per photo, \(pairs.count) pairs")
-        try solve(&tracks, Self.approximate, share: 0.6...0.62)
+        // With all photos in it, this is most of the work. What follows makes it exact.
+        let rough = isPosed && shots.count > 30 ? 5 : 30
+        try solve(&tracks, Self.approximate, iterations: rough, share: 0.6...0.62)
         if bends {
             // Correcting less than half a pixel would only blur the photos.
             for l in 0..<lensCount where isKnown[l] && !isFisheye[l] {
@@ -332,7 +351,7 @@ public final class CameraRefiner {
             try straighten()
             for i in matches.indices { matches[i] = nil } // More hold now that the lens is known
             tracks = try connect()
-            try solve(&tracks, [(12, 3), (5, 1.5)], share: 0.62...0.64)
+            try solve(&tracks, [(12, 3), (5, 1.5)], iterations: rough, share: 0.62...0.64)
         }
         let loose = try release(tracks, limit: 5, keepsGroups: true)
         log.append("kept \(given.count - loose) of \(given.count) given cameras")
@@ -403,7 +422,7 @@ public final class CameraRefiner {
         func place(beyond known: Int? = nil) throws -> Int {
             // Things can look alike from opposite sides, and a few dozen matches may agree on the wrong one. True neighbors share
             // many more, so photos with the most go first, and starting cameras veto what contradicts them.
-            var unsolved = 0
+            var unsolved = 0, changed = loose
             while cameras.contains(where: { $0 == nil }) {
                 let open = members.indices.filter { cameras[members[$0][0]] == nil }
                 let done = 0.65 + 0.15 * (1 - Double(open.count) / Double(members.count))
@@ -416,6 +435,7 @@ public final class CameraRefiner {
                 }
                 log.append("placed \(count) of \(open.count) photos, with at least \(fewest) points each")
                 unsolved += count
+                changed += count
                 if isNew { // Photos of a new lens must agree on one focal length first
                     setTemplates(cameras)
                     for i in cameras.indices where cameras[i] != nil { cameras[i]!.focal = templates[i].focal }
@@ -434,6 +454,7 @@ public final class CameraRefiner {
             for (i, result) in zip(settled, try locate(settled, tracks)) {
                 if let result, result.moved, result.details >= 50 { place(i, result.camera); corrected.formUnion(members[i]) }
             }
+            changed += corrected.count
             if !corrected.isEmpty {
                 log.append("moved \(corrected.count) photos to where their neighbors put them")
                 for i in pairs.indices where corrected.contains(pairs[i].0) || corrected.contains(pairs[i].1) { matches[i] = nil }
@@ -444,19 +465,24 @@ public final class CameraRefiner {
             try progress(0.8)
             // Where two stretches of photos disagree, points keep only the larger half of their observations, and what could pull
             // the stretches together is lost. So start over with all matches and a wide limit.
-            for i in matches.indices { matches[i] = nil }
-            tracks = try connect()
-            try solve(&tracks, [(40, 8), (12, 3)], iterations: 15, shifts: true, share: 0.8...0.88)
+            // Where the phone's poses held, all were solved together already.
+            if !isPosed || changed * 10 > shots.count {
+                for i in matches.indices { matches[i] = nil }
+                tracks = try connect()
+                try solve(&tracks, [(40, 8), (12, 3)], iterations: 15, shifts: true, share: 0.8...0.88)
+            }
             // Each round starts where the last one ended, so only the last needs to settle.
             try solve(&tracks, Array(Self.exact.dropLast()), shifts: true, share: 0.88...0.95)
             try solve(&tracks, Array(Self.exact.suffix(1)), until: 1e-5, shifts: true, share: 0.95...1)
             let turns = cameras.indices.filter { start[$0] != nil && cameras[$0] != nil }.map { Self.turnedAway($0, cameras[$0]!, start, cameras) }
             if let worst = turns.max() { log.append(String(format: "turned from the starting cameras by %.1f median, %.1f max degrees", PoseComparison.median(turns), worst)) }
-            let dropped = try release(tracks, limit: 2, keepsGroups: false)
+            // The phone knows where parts are that see too little of each other.
+            let dropped = try release(tracks, limit: 2, keepsGroups: isPosed)
             if dropped > 0 {
                 log.append("released \(dropped) photos")
                 tracks = try connect()
             }
+            if isPosed { try arrange(tracks) }
             lap("last solve")
             return dropped
         }

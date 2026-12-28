@@ -7,21 +7,23 @@ view of a moving scene together with other iPhones (4D), for Gossamer on a Mac t
 
 | Question | Choice | Why |
 |---|---|---|
-| Which cameras | The LiDAR depth camera, which includes the wide one, plus telephoto or ultra wide | The wide camera can't run next to it: it is the same camera. What a phone allows is asked of it (`supportedMultiCamDeviceSets`), with fallbacks |
+| Which cameras | The LiDAR depth camera, which includes the wide one, plus ultra wide or telephoto | The wide camera can't run next to it: it is the same camera. What a phone allows is asked of it (`supportedMultiCamDeviceSets`), with fallbacks |
 | Depth in the file | Its own movie track of raw 16-bit floats, in meters | Lossless, about 5 MB/s. In a test, Apple's depth HEVC was off by 5 to 90 cm |
 | Clock | Cristian's algorithm against the main phone, over Multipeer Connectivity | Bluetooth and Wi-Fi, with or without a network. The answer with the shortest way back is the best one, and its error is known |
 | Start | "Record at this time", 1.5 s ahead | However long the message takes, all start at the same moment. Second 0 of every movie is that moment |
 | Sound | Uncompressed, one channel | For lining up movies by sound, codecs would add their own delay |
 | LiDAR in training | Starting points, and a depth loss | See below |
 
-Not in this version: matching shutters between phones (they stay up to half a frame apart, and the file says by how much), camera poses
-recorded while filming, copying takes from phone to phone, the second camera in splats that move (Gossamer takes only the wide one).
+Not in this version: matching shutters between phones (they stay up to half a frame apart, and the file says by how much),
+copying takes from phone to phone, the second camera in splats that move (Gossamer takes only the wide one).
 
 ## Parts
 
 | Part | Where | What it does |
 |---|---|---|
 | `CaptureFile` | `GossamerCore/Capture` | The file format, and reading it. Everything else in Gossamer sees only this |
+| `PoseTracker` | `GossamerTracking` in the package | Where the phone is, frame by frame. A module of its own, so that debug builds can optimize it: without that, an iPhone follows only every fourth frame |
+| `PoseFollower` | `GossamerCore/Capture` | Runs the tracker while filming |
 | `SharedClock`, `Rig` | `GossamerCapture` in the package | Time and takes between phones. Knows nothing of cameras or of Multipeer Connectivity, so tests run on a Mac |
 | `MultipeerLink` | same | Finds phones and carries messages |
 | `CaptureWriter` | same | Writes a take. Runs on a Mac too |
@@ -33,18 +35,54 @@ recorded while filming, copying takes from phone to phone, the second camera in 
 One `.mov` per phone and take. Other apps see an ordinary movie, for only the first track is enabled.
 
 1. Wide video, HEVC. No frame reordering, a key frame every second, SDR.
-2. Telephoto or ultra wide video, the same.
+2. Ultra wide or telephoto video, the same.
 3. LiDAR depth, `hdep`, unfiltered: unknown is NaN or 0.
 4. Sound.
 5. Timecode: the time of day by the main phone's clock, in 1/240 s, once a second. Gossamer lines movies up by it.
 6. Motion, 100 times a second: turning, acceleration, gravity and attitude.
 7. Lenses: focal length, center, exposure, ISO and focus of both, whenever they change.
 8. Clock: how far this phone's clock was off from the main one, and how sure that is, twice a second.
+9. Poses: where the phone was and how it was turned at each wide frame, and how many of the tracker's units make a meter.
 
 What doesn't change is in the movie's metadata as JSON: phone, take, cameras, and where they sit on the phone.
 
 `AVAssetWriter` fails with -17771 if one sample of a track lasts many seconds, or comes seconds after the others have moved on. So no
 track may stay silent: `CaptureWriter` ends samples of quiet tracks itself.
+
+## Poses recorded while filming
+
+Takes in 3D mode record where the phone was at every wide frame. Gossamer starts from those cameras and goes straight to matching details and
+refining. The network isn't run, unless fewer than 3/4 of the frames can be placed that way. Then the better result of the two is used.
+
+1. `PoseTracker` follows corners of a small gray picture from frame to frame. The gyroscope tells how the phone turned, so the corners mostly
+   have to tell how it moved.
+2. LiDAR tells how large a unit is.
+3. A take whose track misses 5% of the time, or has no scale though there is depth, is followed again when it is opened. So are older takes.
+4. Until its own cameras are refined, Gossamer shows the recorded ones, with what LiDAR saw as colored points. The points then move along to
+   the refined cameras.
+5. Few frames can fall into parts that see too little of each other. They used to be dropped, all but the largest. Now each stays where the solver
+   has it, and one that shares fewer than 10 points with the largest goes to where the phone says.
+
+`--poses off` turns this off in the command-line tool. 80 frames, the phone's settings, held-out wide frames:
+
+| Take | Placed, without and with | Held-out, without and with |
+|---|---|---|
+| 08:31 | 74 and 74 of 75 | 28.86 and 28.87 dB |
+| 08:33 | 71 and 75 of 81 | 25.50 and 25.52 dB |
+| 08:44 | 76 and 81 of 82 | 24.08 and 23.98 dB |
+| 15:11, ultra wide | 82 and 82 of 82 | 22.14 and 22.23 dB |
+
+So it is the same quality, with a few more frames. A fifth take, at night with the ultra wide camera, gains the most:
+
+| Frames asked for | Placed without | Placed with | Off from the cameras of all 270 frames (median) |
+|---|---|---|---|
+| Auto | 170 of 270 | 269 of 270 | |
+| 80 | 24 of 82 | 76 of 82 | 0.5% of the distance, 0.25 degrees |
+| 60 | 13 of 62 | 55 of 62 | 0.9%, 0.5 degrees |
+| 40 | 11 of 42 | 26 of 42 | 2.6%, 0.7 degrees |
+
+As the cameras are nearly right, the first solve takes 5 rounds instead of 30, with the same error: with all frames, 17 instead of 29 s for 08:33, and
+37 instead of 39 s for 08:44. Half as many pairs to match lost 3 to 6 photos.
 
 ## Motion in finding cameras
 
@@ -143,7 +181,7 @@ One or two runs each on the three takes:
 
 ## Which frames
 
-Three wide ones for each of the telephoto camera. That sees little of the scene, and parts that few frames show turn into fog. With the same cameras
+Half and half with the ultra wide camera. Three wide ones for each of the telephoto camera: that sees little of the scene, and parts that few frames show turn into fog. With the same cameras
 and held-out frames, and 64 frames to train from:
 
 | Take | Wide, half and 3/4 of frames wide | Telephoto, half and 3/4 of frames wide |
@@ -153,6 +191,23 @@ and held-out frames, and 64 frames to train from:
 | 08:31 | 29.2 and 30.2 dB | 27.0 and 25.2 dB |
 
 All telephoto frames on top of all wide ones made wide views 0.3 to 1.8 dB worse than none did: they take half of the training steps.
+
+The ultra wide camera costs wide views next to nothing, and adds views of its own. So it is the usual second camera. One take, always the same
+cameras and held-out frames:
+
+| Wide and ultra wide frames to train from | Wide views | Ultra wide views |
+|---|---|---|
+| 64 and 0 | 23.5 dB | 13.7 dB |
+| 48 and 16 | 23.5 dB | 22.6 dB |
+| 32 and 32 | 23.1 dB | 23.6 dB |
+| 16 and 48 | 22.9 dB | 24.9 dB |
+| 64 and 64 | 23.7 dB | 24.6 dB |
+
+There is no take of one scene with both the ultra wide and the telephoto camera yet. At night the ultra wide picture was a fifth darker at the same
+exposure, which matching coped with.
+
+Only sharp frames, spread along the way, are used rather than all. At 30 frames a second, neighbors show the same, so more of them cost time and bring little.
+
 
 ## From lens to disk
 
@@ -172,6 +227,8 @@ All telephoto frames on top of all wide ones made wide views 0.3 to 1.8 dB worse
   30 frames a second with LiDAR at a cost of 0.5, and a pressure of 0.22. `systemPressureCost` may go up to 2: takes are short, and
   at 1, a phone that can't film forever would drop to small pictures. How long that lasts has yet to be measured on a phone.
 - Stabilization is off, for it bends the picture. Focus, exposure and white balance are locked while recording.
+- The longest exposure can be 1/24 to 1/500 s, but never longer than a frame lasts.
+- Depth that comes before the writer is ready waits, instead of being dropped. A take from before that lacked 14% of its depth, one from after 2%.
 - If the encoder falls behind, frames are dropped and counted. The camera is never blocked.
 
 ## Sessions

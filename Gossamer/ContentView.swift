@@ -93,6 +93,9 @@ private struct SceneArea: View {
                     .padding(6).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8)).padding(10)
                 }
             }
+            .overlay(alignment: .bottom) {
+                if session.isRecorded { Text("As recorded by the phone, with what LiDAR saw. Not refined yet.").font(.callout).padding(.horizontal, 10).padding(.vertical, 6).background(.regularMaterial, in: .capsule).padding(10) }
+            }
             .overlay(alignment: .bottom) { if session.hasClip { Player(session: session).padding(10) } }
             .overlay(alignment: .topLeading) { if let photo = session.selection { PhotoCard(session: session, index: photo).padding(10) } }
     }
@@ -268,6 +271,7 @@ private struct PhotoArea: View {
                 Spacer()
                 if session.isReading { ReadingBar(session: session) } else if session.found != nil {
                     tally(.used, session.statuses.count { $0 == .used }, "used")
+                    tally(.heldOut, session.heldCount, "held out")
                     tally(.doubtful(.fewPoints), session.statuses.count { if case .doubtful = $0 { true } else { false } }, "used with doubts")
                     tally(.leftOut(.unclear), session.leftOutCount, "left out")
                 } else {
@@ -369,6 +373,7 @@ private struct Sidebar: View, SettingControls {
                 steps("Auto takes 4 steps per picture, and at least 1,000, so that a large set gets as much attention as a small one. More brings out detail, but the time grows with it. With few pictures, more makes other views worse, so the slider stops before that.",
                       $session.stepsPerPhoto, usual: TrainingOptions.usualStepsPerPhoto)
                 splatSettings
+                holdOut($session.holdsOut)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -475,7 +480,7 @@ private struct Sidebar: View, SettingControls {
     @ViewBuilder private var finished: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Your splat is ready").font(.title3.weight(.semibold))
-            Text("\(session.splatCount.formatted()) splats from \(session.count(session.photos.count - (session.leftOutCount)))").foregroundStyle(.secondary)
+            Text("\(session.splatCount.formatted()) splats from \(session.count(session.photos.count - session.leftOutCount - session.heldCount))").foregroundStyle(.secondary)
         }
         leftOut
         details
@@ -504,7 +509,7 @@ private struct Sidebar: View, SettingControls {
 
     private var steps: some View {
         VStack(alignment: .leading, spacing: 14) {
-            let titles = session.movies != nil ? MovieStep.allCases.map(\.title) : SplatStep.allCases.map(\.title)
+            let titles = session.movies != nil ? MovieStep.allCases.map(\.title) : SplatStep.allCases.map { $0.title(refines: session.hasRecorded) }
             ForEach(titles.indices, id: \.self) { step in
                 let current = session.progress?.step ?? 0, isCurrent = step == current, isDone = step < current
                 VStack(alignment: .leading, spacing: 5) {
@@ -522,7 +527,7 @@ private struct Sidebar: View, SettingControls {
         if session.found != nil {
             let missing = session.leftOutCount, total = session.photos.count
             if missing == 0 {
-                Label("All \(session.count(total)) used", systemImage: "checkmark.circle.fill").foregroundStyle(.secondary)
+                Label("All \(session.count(total)) \(session.heldCount > 0 ? "placed" : "used")", systemImage: "checkmark.circle.fill").foregroundStyle(.secondary)
             } else {
                 VStack(alignment: .leading, spacing: 6) {
                     Label("\(session.count(missing)) of \(total.formatted()) left out", systemImage: "xmark.circle.fill").foregroundStyle(.red)
@@ -541,6 +546,10 @@ private struct Sidebar: View, SettingControls {
                 if let match = session.photoMatch {
                     row("Photo match", String(format: "%.1f dB", match))
                         .help("How close the splat comes to the photos it learned from (PSNR). Higher is closer. Compare it only between splats of the same photos: with more photos to satisfy it can drop, though the splat got better.")
+                }
+                if let match = session.heldMatch {
+                    row("Held-out match", String(format: "%.1f dB, %@", match, session.count(session.heldCount)))
+                        .help("The same for photos that were kept out of training. It tells how good new views look, so compare settings by this.")
                 }
                 if let loss = session.finalLoss {
                     row("Final loss", loss.formatted(.number.precision(.fractionLength(3)))).help("What training made as small as it could: how far the splat is from its photos. Lower is closer. Compare it only between splats of the same photos and image size.")
@@ -589,5 +598,8 @@ private extension MovieStep {
 }
 
 private extension SplatStep {
-    var title: String { switch self { case .findingCameras: "Finding cameras"; case .placingPhotos: "Placing photos"; case .training: "Training" } }
+    /// `refines` if the phone recorded the cameras already
+    func title(refines: Bool) -> String {
+        switch self { case .findingCameras: refines ? "Cameras from the iPhone" : "Finding cameras"; case .placingPhotos: refines ? "Refining cameras" : "Placing photos"; case .training: "Training" }
+    }
 }

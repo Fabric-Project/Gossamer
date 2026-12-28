@@ -130,5 +130,22 @@ extension SettingControls {
         }
     }
 
+    /// Something to turn on or off
+    func check(_ title: String, _ isOn: Binding<Bool>, _ text: String, _ about: String) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Toggle(title, isOn: isOn).font(.sectionTitle)
+                Spacer(minLength: 8)
+                InfoButton(title: title, text: about)
+            }
+            note(text)
+        }
+    }
+
+    func holdOut(_ isOn: Binding<Bool>) -> some View {
+        check("Hold Out", isOn, isOn.wrappedValue ? "Keeps 1 in 8 pictures out of training, and compares the splat with them." : "Trains on all pictures.",
+              "Shows how good views look that the splat never learned from, in dB next to the match with its own pictures. That is the number to compare settings by. The pictures still help to place the cameras, so it is a little optimistic. Turn it off for the best splat.")
+    }
+
     func note(_ text: String) -> some View { Text(text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
 }

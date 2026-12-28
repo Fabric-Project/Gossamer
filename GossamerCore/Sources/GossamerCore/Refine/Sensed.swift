@@ -8,21 +8,51 @@ struct Sensed: Sendable {
     var seconds: Double
     /// From directions in which z is up to those of the upright picture. The gyroscope drifts, so frames close in time agree best.
     var turn: simd_float3x3?
+    /// Where the phone found itself to be, if it did
+    var pose: Pose?
+
+    struct Pose: Sendable {
+        /// The camera at the size of the photo
+        var camera: Camera
+        /// How far away most of what it sees is
+        var distance: Float
+        /// Only cameras of the same movie and stretch are in the same place.
+        var stretch: Int
+    }
 
     /// Per photo, or nil if it isn't from such a movie.
-    static func read(_ photos: [PhotoInfo]) -> [Sensed?] {
+    static func read(_ photos: [PhotoInfo], poses: Bool = false) -> [Sensed?] {
         var result = [Sensed?](repeating: nil, count: photos.count)
         let movies = Dictionary(grouping: photos.indices.filter { photos[$0].time != nil && photos[$0].cut == nil }) { photos[$0].url }
         for (number, (_, frames)) in movies.sorted(by: { $0.key.path < $1.key.path }).enumerated() {
             guard let file = photos[frames[0]].capture else { continue }
             // A take without motion still has pictures.
-            let samples = (try? file.motion()) ?? []
+            let samples = (try? file.motion()) ?? [], known = poses ? (try? file.poses()) ?? [] : []
             for i in frames {
                 let seconds = photos[i].time!.seconds
                 result[i] = Sensed(movie: number, seconds: seconds, turn: attitude(samples, at: seconds).map { fromPhone(file.quarterTurns) * simd_float3x3($0.inverse) })
+                result[i]!.pose = pose(photos[i], file, known)
             }
         }
         return result
+    }
+
+    /// Where the camera of a frame was, between the two closest samples
+    private static func pose(_ photo: PhotoInfo, _ file: CaptureFile, _ samples: [PoseSample]) -> Pose? {
+        let seconds = photo.time!.seconds, number = photo.track.flatMap { file.videos.firstIndex(of: $0) } ?? 0, lens = file.info.lenses[number]
+        guard let after = samples.firstIndex(where: { $0.time >= seconds - 1e-4 }) ?? samples.indices.last, abs(samples[after].time - seconds) < 0.05, let focal = lens.focal else { return nil }
+        let b = samples[after], a = after > 0 && samples[after - 1].stretch == b.stretch ? samples[after - 1] : b
+        let share = b.time > a.time ? Float(min(max((seconds - a.time) / (b.time - a.time), 0), 1)) : 1
+        var turn = simd_float3x3(simd_slerp(simd_quatf(vector: a.turn), simd_quatf(vector: b.turn), share)), place = a.place + share * (b.place - a.place)
+        if number > 0, let m = lens.fromFirst, m.count == 12 {
+            let own = simd_float3x3(rows: [[m[0], m[1], m[2]], [m[4], m[5], m[6]], [m[8], m[9], m[10]]])
+            place -= (own * turn).transpose * SIMD3(m[3], m[7], m[11]) / 1000
+            turn = own * turn
+        }
+        let quarter = simd_float3x3(rows: [[0, -1, 0], [1, 0, 0], [0, 0, 1]]), upright = (0..<file.quarterTurns).reduce(turn) { turned, _ in quarter * turned }, rows = upright.transpose
+        let size = SIMD2(Float(photo.width), Float(photo.height)), zoom = max(size.x, size.y) / Float(max(lens.width, lens.height))
+        return Pose(camera: Camera(rotation: (rows[0], rows[1], rows[2]), translation: -(upright * place), focal: (file.quarterTurns % 2 == 0 ? focal : [focal.y, focal.x]) * zoom,
+                                   center: size / 2, width: photo.width, height: photo.height), distance: a.distance + share * (b.distance - a.distance), stretch: Int(b.stretch))
     }
 
     /// From the phone's axes (x to the right, y up, z out of the screen) to those of a picture that its rear camera took and that was turned

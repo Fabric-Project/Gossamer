@@ -22,6 +22,10 @@ public struct SplatSettings: Sendable {
     public var lidarWeight: Float = 0.5
     /// The same movies tell how the phone was turned, which helps to find the cameras.
     public var usesMotion = true
+    /// Whether to start from where the phone found itself to be, which skips the network
+    public var usesPoses = true
+    /// Keeps some photos out of training, to see how well the splat shows views it never learned from
+    public var holdsOut = false
     public init() {}
 
     /// For an iPhone, where an app gets about 3 GB of memory
@@ -73,7 +77,8 @@ public final class SplatJob {
         var finding = CameraFinder.Settings()
         (finding.matches, finding.retries, finding.core, finding.matchingSize) = (settings.matches, settings.retries, settings.core, settings.matchingSize)
         finding.usesMotion = settings.usesMotion
-        finder = try CameraFinder(device: device, model: model, settings: finding)
+        finding.usesPoses = settings.usesMotion && settings.usesPoses
+        finder = try CameraFinder(device: device, model: model, settings: finding, photos: photos)
         estimate = Estimate(photos: photos, longestSide: settings.longestSide, matches: settings.matches, training: settings.training)
     }
 
@@ -87,6 +92,13 @@ public final class SplatJob {
         timings = finder.timings
         reconstruction = found
         return found
+    }
+
+    /// The photos to keep out of training: every 8th placed one of each camera, or none if the settings don't ask for it.
+    public func heldOut(_ found: Reconstruction) -> Set<Int> {
+        guard settings.holdsOut else { return [] }
+        let lenses = PhotoInfo.lenses(photos.infos)
+        return Set(Dictionary(grouping: found.shots.map(\.photo).sorted(), by: { lenses[$0] }).values.flatMap { all in all.indices.filter { $0 % 8 == 4 }.map { all[$0] } })
     }
 
     /// A trainer for the photos whose cameras are known, with their lenses corrected. `holdOut` photos are prepared too, but

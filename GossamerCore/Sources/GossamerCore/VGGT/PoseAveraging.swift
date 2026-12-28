@@ -1,4 +1,5 @@
 import Foundation
+import GossamerTracking
 import simd
 
 /// Finds the cameras that agree best with guesses of how each lies relative to each other one, as in VGGT-mu.

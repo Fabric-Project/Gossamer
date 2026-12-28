@@ -52,6 +52,8 @@ import Testing
         return made!
     }
 
+    static func pose(_ k: Int, _ seconds: Double) -> PoseSample { .init(time: seconds, turn: [0, 0, 0, 1], place: [Float(k), 2, -3], distance: 1.5, support: Int32(100 + k), stretch: 1, perMeter: 2.5) }
+
     /// Frames come 10 ms after each full 1/30 s of the take. From 0.2 s before it to 0.2 s after.
     static func write(seconds: Double, to url: URL, quarterTurns: Int = 0) async throws -> CaptureInfo {
         let start = hostNanoseconds() + 400_000_000, stop = start + Int64(seconds * 1e9), host = CMClockGetHostTimeClock()
@@ -76,6 +78,7 @@ import Testing
             writer.addSound(sound(k, time))
             for m in 0..<3 { writer.addMotion(.init(time: 0, turning: [Float(k), 0, 0], acceleration: .zero, gravity: [0, -1, 0], attitude: [0, 0, 0, 1]), at: at + Int64(m) * 10_000_000) }
             writer.addLens(.init(time: 0, lens: 0, focal: [k < 10 ? 500 : 510, 500], center: [320, 240], exposure: 0.008, iso: 100), at: time)
+            writer.addPose(pose(k, writer.seconds(at: time)))
             if k % 15 == 0 { writer.addClock(shared: 987_654_321_000 + at - start, error: 500_000, at: at) }
         }
         #expect(writer.isComplete)
@@ -127,6 +130,10 @@ import Testing
         #expect(abs(motion[0].time - 0) < 0.012 && abs(Double(motion[60].turning.x) / 30 + 0.01 - motion[60].time) < 0.025)
         let lenses = try file.lensSamples()
         #expect(lenses.count == 2 && lenses[1].focal?.x == 510, "\(lenses)")
+        // One pose for each frame, exactly as it was
+        let poses = try file.poses()
+        #expect(poses.count == 60, "\(poses.count)")
+        for (k, found) in poses.enumerated() { #expect(found == Self.pose(k, found.time) && abs(found.time - Double(k) / 30 - 0.01) < 1e-4, "\(found)") }
         let shared = try file.sharedTime()
         #expect(abs(shared.shared(1.5) - 987_654_321_000 - 1.5e9) < 20_000, "\(shared)")
     }

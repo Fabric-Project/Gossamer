@@ -81,6 +81,8 @@ public final class CameraFinder {
         public var retries = 1
         /// Whether to go by how the phone was turned, which movies of Gossamer Capture tell.
         public var usesMotion = true
+        /// Whether to start from where the phone found itself to be while it filmed, instead of asking the network.
+        public var usesPoses = true
         public init() {}
     }
 
@@ -94,10 +96,10 @@ public final class CameraFinder {
     /// The network's cameras of the last call, in pixels of the full photos.
     public private(set) var guesses: [(photo: Int, camera: Camera)] = []
 
-    /// Starts reading the model in the background.
-    public init(device: MTLDevice, model: URL, settings: Settings = Settings(), size: Int = 256) throws {
+    /// Starts reading the model in the background, if `photos` need it.
+    public init(device: MTLDevice, model: URL, settings: Settings = Settings(), size: Int = 256, photos: [PhotoInfo] = []) throws {
         load = { try VGGTMu(device: device, weights: model, size: size) }
-        network = try load()
+        network = settings.usesPoses && Self.areFromOneTake(photos) ? nil : try load()
         refiner = try CameraRefiner(device: device)
         self.settings = settings
     }
@@ -106,10 +108,43 @@ public final class CameraFinder {
     /// that improves.
     public func find(_ photos: PhotoSet, guessing: @escaping (Double) throws -> Void = { _ in }, placing: @escaping (Double) throws -> Void = { _ in },
                      watch: ((PreviewScene) -> Void)? = nil) throws -> Reconstruction {
+        var note: [String] = [], best: (found: Reconstruction, timings: [(part: String, seconds: Double)], log: [String])?
+        if settings.usesPoses, Self.areFromOneTake(photos.infos) {
+            let start = Date(), sensed = Sensed.read(photos.infos, poses: true), poses = sensed.compactMap { $0?.pose }, seconds = Date().timeIntervalSince(start)
+            if poses.count == sensed.count, Set(poses.map(\.stretch)).count == 1 {
+                // The network is slower, but doesn't lose its way.
+                do {
+                    let found = try find(photos, sensed: sensed, poses: poses, guessing: guessing, placing: placing, watch: watch)
+                    timings.insert(("poses", seconds), at: 0)
+                    if found.shots.count * 4 >= photos.infos.count * 3 { return found }
+                    best = (found, timings, log)
+                    note = ["from the phone's poses, only \(found.shots.count) of \(photos.infos.count) photos could be placed, so the network is asked"]
+                } catch is GossamerError { note = ["the phone's poses don't hold together, so the network is asked"] }
+            } else { note = ["the phone lost its way, so the network is asked"] }
+        }
+        do {
+            let found = try find(photos, sensed: settings.usesMotion ? Sensed.read(photos.infos) : photos.infos.map { _ in nil }, poses: nil, guessing: guessing, placing: placing, watch: watch)
+            log = note + log
+            if found.shots.count >= best?.found.shots.count ?? 0 { return found }
+            note.append("the network places only \(found.shots.count)")
+        } catch let error as GossamerError { if best == nil { throw error } }
+        (timings, log) = (best!.timings, note + best!.log)
+        return best!.found
+    }
+
+    /// Whether all are frames of one movie of Gossamer Capture that tells how the phone moved
+    private static func areFromOneTake(_ photos: [PhotoInfo]) -> Bool {
+        guard let first = photos.first, first.capture?.hasMotion == true else { return false }
+        return photos.allSatisfy { $0.url == first.url && $0.time != nil && $0.cut == nil }
+    }
+
+    private func find(_ photos: PhotoSet, sensed: [Sensed?], poses: [Sensed.Pose]?, guessing: @escaping (Double) throws -> Void, placing: @escaping (Double) throws -> Void,
+                      watch: ((PreviewScene) -> Void)?) throws -> Reconstruction {
         let infos = photos.infos, all = Array(infos.indices)
         guard infos.count >= 3 else { throw GossamerError.scene("Gossamer needs at least 3 photos") }
         (timings, log) = ([], [])
-        let (chosen, embeddings) = try guess(photos, guessing)
+        var seen: (chosen: [Int], embeddings: [[Float]])?
+        if let poses { guesses = poses.enumerated().map { ($0, $1.camera) } } else { seen = try guess(photos, guessing) }
         let sizes = all.map { photos.size($0, longestSide: settings.matchingSize) } // At which details are matched
         func scale(_ i: Int) -> Float { min(1, Float(settings.matchingSize) / Float(infos[i].cut?.largest ?? 1)) } // Of parts
         // Of a panorama or fisheye photo, the network places the front. The other sides follow from it.
@@ -126,7 +161,6 @@ public final class CameraFinder {
             return .init(url: infos[i].url, start: nil, guess: whole.resized(width: sizes[i].width, height: sizes[i].height), lens: lenses[i], rig: rigOf[i],
                          turn: cut?.side.turn ?? matrix_identity_float3x3, fisheye: cut?.fisheye?.scaled(scale(i)))
         }
-        let sensed = settings.usesMotion ? Sensed.read(infos) : all.map { _ in nil }
         for i in all { shots[i].sensed = sensed[i] }
         for (i, camera) in guesses { shots[i].start = camera.resized(width: sizes[i].width, height: sizes[i].height) }
         let fronts = Dictionary(uniqueKeysWithValues: guesses.compactMap { i, _ in rigOf[i].map { ($0, shots[i].start!) } })
@@ -138,12 +172,13 @@ public final class CameraFinder {
         }
 
         func show(_ cameras: [(photo: Int, camera: Camera)], _ points: [ColmapScene.Point]) {
-            guard let watch, let scene = Self.preview(cameras, points) else { return }
+            guard let watch, poses == nil || !points.isEmpty, let scene = Self.preview(cameras, points, down: poses == nil ? nil : [0, 0, -1]) else { return }
             watch(scene)
         }
         show(guesses, [])
-        let pairs = CameraRefiner.similar(embeddings, core: chosen, neighbors: settings.neighbors, apart: rigOf)
-        let found = try refiner.refine(shots, pairs: pairs, bends: true, count: settings.matches, retries: settings.retries, progress: placing, watch: { cameras, points in
+        let pairs = seen.map { CameraRefiner.similar($0.embeddings, core: $0.chosen, neighbors: settings.neighbors, apart: rigOf) }
+            ?? CameraRefiner.overlapping(guesses.map(\.camera), Self.surfaces(poses!), neighbors: settings.neighbors)
+        let found = try refiner.refine(shots, pairs: pairs, bends: true, count: settings.matches, retries: poses == nil ? settings.retries : 0, progress: placing, watch: { cameras, points in
             show(all.compactMap { i in cameras[i].map { (i, $0) } }, points)
         }) { try photos.resized(all, longestSide: self.settings.matchingSize, $0) }
         timings += refiner.timings
@@ -157,6 +192,17 @@ public final class CameraFinder {
         }
         let points = found.points.map { point in var p = point; p.position = level.applied(to: p.position); return p }
         return Reconstruction(shots: result, points: points, leftOut: found.leftOut, medianError: found.medianError)
+    }
+
+    /// Points about where the things are that the cameras see
+    private static func surfaces(_ poses: [Sensed.Pose]) -> [SIMD3<Float>] {
+        poses.flatMap { pose -> [SIMD3<Float>] in
+            let c = pose.camera, back = simd_float3x3(c.matrix).transpose
+            return (0..<16).map { k in
+                let at = SIMD2(Float(k % 4) + 0.5, Float(k / 4) + 0.5) / 4 * SIMD2(Float(c.width), Float(c.height))
+                return c.position + back * (SIMD3((at - c.center) / c.focal, 1) * pose.distance)
+            }
+        }
     }
 
     private func add(_ part: String, _ seconds: Double) {
@@ -292,10 +338,10 @@ public final class CameraFinder {
     #endif
 
     /// Upright, and about where and as large as the result will be, so that the view stays steady while it is worked on.
-    private static func preview(_ cameras: [(photo: Int, camera: Camera)], _ points: [ColmapScene.Point]) -> PreviewScene? {
+    private static func preview(_ cameras: [(photo: Int, camera: Camera)], _ points: [ColmapScene.Point], down: SIMD3<Float>? = nil) -> PreviewScene? {
         guard cameras.count >= 2 else { return nil }
         let own = cameras.map(\.camera), focus = Orbit(at: own[0], among: own).target
-        var level = leveling(own, points.isEmpty ? [focus] : points.map(\.position))
+        var level = leveling(own, points.isEmpty ? [focus] : points.map(\.position), down: down)
         let some = stride(from: 0, to: points.count, by: max(points.count / 200, 1)).map { points[$0].position }
         // Without knowing which camera sees which point, distances to all of them are close enough.
         let depths = own.flatMap { c in some.isEmpty ? [simd_distance(c.position, focus)] : [PoseComparison.median(some.map { simd_distance(c.position, $0) })] }

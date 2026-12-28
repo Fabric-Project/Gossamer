@@ -306,6 +306,16 @@ public final class Trainer {
         } / Double(count)
     }
 
+    /// The same for photos that were kept out of training. Nil without any.
+    public func photoMatch(_ held: [HeldPhoto], check: () throws -> Void = {}) throws -> Double? {
+        guard !held.isEmpty else { return nil }
+        try learnControllers()
+        return try held.reduce(0) { sum, photo in
+            try check()
+            return try sum + autoreleasepool { ImageQuality(try render(photo), photo.image.photo).psnr }
+        } / Double(held.count)
+    }
+
     /// The same as `ImageQuality.psnr` for what `camera` sees, but quicker.
     func psnr(_ photo: MTLBuffer, _ camera: Camera, _ settings: PPISP.Settings? = nil, _ part: PPISP.Part = .init()) throws -> Double {
         return try psnr(photo, render(camera, settings, part), camera)

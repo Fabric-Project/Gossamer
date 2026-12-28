@@ -34,6 +34,8 @@ final class Viewport: @unchecked Sendable {
         /// Asks the engine to draw. Nil until there is a splat.
         var redraw: (@Sendable () -> Void)?
         var scene: PreviewScene?
+        /// What the phone recorded. What LiDAR saw is shown until there is a splat.
+        var recorded: PreviewScene?
         var isNewScene = false
         /// Whether someone chose the viewpoint, which then stays.
         var isTouched = false
@@ -53,11 +55,17 @@ final class Viewport: @unchecked Sendable {
     // MARK: What to show
 
     func show(_ scene: PreviewScene) {
+        let recorded = state.withLock { $0.recorded }, scene = recorded.map(scene.adding) ?? scene
         state.withLock {
             ($0.scene, $0.isNewScene) = (scene, true)
             if !$0.isTouched, let overview = Orbit(over: scene.shots.map(\.camera)) { Self.move(&$0, to: overview) }
         }
         invalidate()
+    }
+
+    func showRecorded(_ scene: PreviewScene) {
+        show(scene)
+        state.withLock { $0.recorded = scene }
     }
 
     func showSplat(from orbit: Orbit, redraw: @escaping @Sendable () -> Void) {
@@ -68,8 +76,14 @@ final class Viewport: @unchecked Sendable {
         invalidate()
     }
 
-    func clear() {
+    /// Forgets the splat and its cameras. `keepsRecorded` goes back to what the phone recorded, seen from the same place.
+    func clear(keepsRecorded: Bool = false) {
         state.withLock {
+            if keepsRecorded, let recorded = $0.recorded {
+                ($0.redraw, $0.selected, $0.doubtful, $0.playback, $0.scene, $0.isNewScene) = (nil, nil, [], nil, recorded, true)
+                return
+            }
+            $0.recorded = nil
             ($0.orbit, $0.flight, $0.redraw, $0.isTouched, $0.selected, $0.doubtful, $0.playback) = (nil, nil, nil, false, nil, [], nil)
             ($0.scene, $0.isNewScene) = (PreviewScene(shots: [], points: []), true)
         }

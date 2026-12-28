@@ -82,6 +82,11 @@ It looks best from between the cameras. Views from beyond them, or from sides th
 **Known issue:** cameras can settle into a slightly bent path that still fits the photos well. We saw it in one of eight versions
 of a test movie.
 
+### Comparing settings
+
+Turn on **Hold Out**: 1 in 8 photos then stays out of training, and Gossamer shows how well the splat matches those. The match with photos
+it learned from is always higher, and says little about new views.
+
 ### Gossamer Capture
 
 An app for iPhones with LiDAR. Run the scheme **Gossamer Capture** on a phone.
@@ -90,7 +95,7 @@ An app for iPhones with LiDAR. Run the scheme **Gossamer Capture** on a phone.
 - **4D:** put 3 or more iPhones on tripods. Under Phones, one **Leads** and the others **Follow** it: recording on the first records on all.
   Then drop all the movies into Gossamer.
 
-Gossamer uses LiDAR's depth by itself. [Its design](docs/CAPTURE.md) tells what is in the movies.
+Gossamer uses LiDAR's depth and the recorded camera positions by itself. [Its design](docs/CAPTURE.md) tells what is in the movies.
 
 ## How it works
 

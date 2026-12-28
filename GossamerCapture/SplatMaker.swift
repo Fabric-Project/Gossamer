@@ -11,7 +11,7 @@ struct SplatOptions: Equatable {
     var frames = 80, longestSide = 960, retries = 1, degree = 3
     var matches = MatchCount.fast
     var stepsPerPhoto = TrainingOptions.usualStepsPerPhoto, density = 0.5
-    var usesLidar = true
+    var usesLidar = true, holdsOut = false
 
     static let allFrames = [40, 80, 120], allSides = [640, 960, 1280]
 
@@ -33,7 +33,7 @@ struct SplatOptions: Equatable {
 
     func settings(photos: Int) -> SplatSettings {
         var settings = SplatSettings.phone
-        (settings.longestSide, settings.matches, settings.retries, settings.usesLidar) = (longestSide, matches, retries, usesLidar)
+        (settings.longestSide, settings.matches, settings.retries, settings.usesLidar, settings.holdsOut) = (longestSide, matches, retries, usesLidar, holdsOut)
         (settings.training.density, settings.training.degree, settings.training.steps) = (density, degree, steps(photos: photos))
         return settings
     }
@@ -41,7 +41,7 @@ struct SplatOptions: Equatable {
 
 /// Makes a splat of a take, on this phone.
 @MainActor @Observable final class SplatMaker {
-    enum Step: Equatable { case picking(Double), choosing, working(String, Double, remaining: Double), done(splats: Int), failed(String) }
+    enum Step: Equatable { case picking(Double), choosing, working(String, Double, remaining: Double), done(splats: Int, match: Double, heldMatch: Double?), failed(String) }
 
     private(set) var step = Step.picking(0) {
         didSet {
@@ -77,6 +77,9 @@ struct SplatOptions: Equatable {
     /// How far the splat was from its frames while it learned, by share of the training done
     private(set) var losses: [(share: Double, loss: Double)] = []
     private(set) var splatCount = 0
+    /// Whether the 3D view shows what the phone recorded, until the splat's own cameras are known
+    private(set) var isRecorded = false
+    @ObservationIgnored private var recording: Task<Void, Never>?
     var showsCameras = true { didSet { viewport.showCameras(showsCameras) } }
 
     var problems: [Int] { statuses.indices.filter { statuses[$0].needsAttention } }
@@ -107,13 +110,30 @@ struct SplatOptions: Equatable {
             guard !Task.isCancelled else { return }
             photos = found ?? []
             finish(photos.isEmpty ? .failed("This movie can't be read.") : .choosing)
+            showRecorded()
+        }
+    }
+
+    private func showRecorded() {
+        recording?.cancel()
+        isRecorded = false
+        viewport.clear()
+        viewport.showCameras(showsCameras)
+        let photos = photos
+        recording = Task {
+            let scene = await Task.detached { PreviewScene(recorded: photos) }.value
+            guard !Task.isCancelled, step == .choosing, let scene else { return }
+            viewport.showRecorded(scene)
+            isRecorded = true
         }
     }
 
     func make(_ movie: URL, _ options: SplatOptions) {
         guard engine == nil, step == .choosing else { return }
         UIApplication.shared.isIdleTimerDisabled = true
-        step = .working("Finding cameras", 0, remaining: 0)
+        recording?.cancel()
+        let refines = isRecorded
+        step = .working(refines ? "Refining cameras" : "Finding cameras", 0, remaining: 0)
         let engine = SplatEngine(viewport: viewport)
         self.engine = engine
         engine.start(.photos(photos, options.settings(photos: photos.count))) { [weak self] event in
@@ -121,17 +141,17 @@ struct SplatOptions: Equatable {
                 guard let self, self.engine === engine else { return }
                 switch event {
                 case .progress(let p):
-                    let title = switch SplatStep(rawValue: p.step) { case .findingCameras: "Finding cameras"; case .placingPhotos: "Placing frames"; default: "Training" }
+                    let title = switch SplatStep(rawValue: p.step) { case .findingCameras: refines ? "Reading cameras" : "Finding cameras"; case .placingPhotos: refines ? "Refining cameras" : "Placing frames"; default: "Training" }
                     self.step = .working(title, p.fraction, remaining: p.remaining)
                 case .locating(let known): self.statuses = self.photos.indices.map { known.contains($0) ? .used : .waiting }
-                case .placed(let found):
-                    self.statuses = found.statuses(of: self.photos.count)
+                case .placed(let found, let held):
+                    self.statuses = found.statuses(of: self.photos.count, held: held)
                     self.viewport.mark(Set(found.shots.filter { found.doubt($0) != nil }.map(\.photo)))
                 case .training(let count, let loss, let share):
                     self.splatCount = count
                     self.losses.append((share, loss))
-                case .finished(let splats, _, _):
-                    self.finish(.done(splats: splats))
+                case .finished(let splats, let match, let heldMatch, _):
+                    self.finish(.done(splats: splats, match: match, heldMatch: heldMatch))
                     self.export(movie)
                 case .failed(let reason): self.finish(.failed(reason))
                 default: break
@@ -145,10 +165,11 @@ struct SplatOptions: Equatable {
         engine?.stop()
         engine = nil
         UIApplication.shared.isIdleTimerDisabled = false
-        viewport.clear()
+        viewport.clear(keepsRecorded: true)
         viewport.showCameras(showsCameras)
         (statuses, selection, exported, losses, splatCount) = ([], nil, nil, [], 0)
         step = photos.isEmpty ? .failed("This movie can't be read.") : .choosing
+        if step == .choosing, !isRecorded { showRecorded() }
     }
 
     private func finish(_ step: Step) {
@@ -176,6 +197,7 @@ struct SplatOptions: Equatable {
 
     func stop() {
         picking?.cancel()
+        recording?.cancel()
         engine?.stop()
         engine = nil
         UIApplication.shared.isIdleTimerDisabled = false

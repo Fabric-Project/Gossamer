@@ -11,10 +11,13 @@ let package = Package(
     targets: [
         // Shaders ship as source and compile at launch, because `swift build` does not compile .metal files.
         // Moving splats are made on Macs only, so iPhones go without these models.
-        .target(name: "GossamerCore", dependencies: [.product(name: "MPSRTMPose", package: "MPS-RTMPose", condition: .when(platforms: [.macOS])),
+        .target(name: "GossamerCore", dependencies: ["GossamerTracking", .product(name: "MPSRTMPose", package: "MPS-RTMPose", condition: .when(platforms: [.macOS])),
                                               .product(name: "MPSEfficientTAM", package: "MPS-EfficientTAM", condition: .when(platforms: [.macOS])),
                                               .product(name: "MPSDepthAnything3", package: "MPS-DepthAnything3", condition: .when(platforms: [.macOS]))],
                 resources: [.copy("Shaders")]),
+        // Where a phone is while it films. Optimized in debug builds too, for without that an iPhone follows only every fourth frame. All of
+        // GossamerCore can't be, as its tests crash then.
+        .target(name: "GossamerTracking", swiftSettings: [.unsafeFlags(["-O"], .when(configuration: .debug))]),
         // What the iPhone app is made of. Only its cameras need an iPhone.
         .target(name: "GossamerCapture", dependencies: ["GossamerCore"]),
         .executableTarget(name: "gossamer-bench", dependencies: ["GossamerCore"]),

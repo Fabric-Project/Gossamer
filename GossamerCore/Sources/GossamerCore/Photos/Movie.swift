@@ -64,7 +64,9 @@ enum Movie {
         // The decoder knows best how large its frames are.
         guard let length = try? length(url), let whole = try? Movie.frames(url, track: track, [CMTime(seconds: length / 2, preferredTimescale: 600)])[0] else { throw unreadable }
         let isPanorama = label == .panorama || lens == .panorama || lens == .automatic && label == nil && Panorama.isOne(width: whole.width, height: whole.height, small: whole)
-        let frames = try seen(url, track, isPanorama, progress) { isPanorama ? try look(url, length, progress) : try scan(url, track: track, progress) }
+        var frames = try seen(url, track, isPanorama, progress) { isPanorama ? try look(url, length, progress) : try scan(url, track: track, progress) }
+        // A take starts between two frames. The one before counts as second 0, but was taken earlier, and by when is what depth and motion go.
+        if frames.count > 2, CaptureFile.known(url) != nil { frames.removeFirst() }
         let wanted = count.map { max(isPanorama ? min($0, mostPanoramas) : $0, 1) }.map { $0...$0 } ?? (isPanorama ? wantedPanoramas : Self.wanted)
         let chosen = pick(frames, wanted: wanted)
         guard !chosen.isEmpty else { throw unreadable }

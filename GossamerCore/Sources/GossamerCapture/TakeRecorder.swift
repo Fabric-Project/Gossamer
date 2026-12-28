@@ -2,6 +2,7 @@
 import AVFoundation
 import CoreMotion
 import GossamerCore
+import Synchronization
 
 /// Records what the cameras see during a take, along with sound, motion and the shared clock.
 public final class TakeRecorder: @unchecked Sendable { // Everything happens on the cameras' queue.
@@ -20,6 +21,18 @@ public final class TakeRecorder: @unchecked Sendable { // Everything happens on 
     private var shared: (@Sendable (Int64) -> (nanoseconds: Int64, error: Int64)?)?
     private var hasStarted = false
     private var latest: [Int: LensSample] = [:]
+    /// Tells where the phone is. Nil if the GPU can't
+    private let follower = MTLCreateSystemDefaultDevice().flatMap { try? PoseFollower(device: $0) }
+    /// How the phone was turned lately, in seconds of the movie
+    private var turns: [MotionSample] = []
+    /// The last depth, until the frame it came with is looked at
+    private var depth: (pixels: CVPixelBuffer, time: CMTime)?
+    private let showsDepth = Mutex(false), painter = DispatchQueue(label: "graphics.fabric.gossamer.painter", qos: .userInitiated)
+    private var isPainting = false, painted = 0.0
+    /// What LiDAR sees, upright and clear where that is unknown, ten times a second while it is asked for. Called on another thread
+    public var sawDepth: (@Sendable (CGImage) -> Void)?
+    /// Where the phone is, frame by frame while recording. Called on the cameras' queue
+    public var moved: (@Sendable (PoseSample) -> Void)?
     /// Called on the cameras' queue
     public var report: (@Sendable (Event) -> Void)?
 
@@ -27,7 +40,7 @@ public final class TakeRecorder: @unchecked Sendable { // Everything happens on 
         self.cameras = cameras
         motionQueue.underlyingQueue = cameras.queue
         cameras.queue.async { [self] in
-            cameras.output = .init(video: { [unowned self] in video($0, $1) }, depth: { [unowned self] in writer?.addDepth($0, at: $1) }, sound: { [unowned self] in writer?.addSound($0) })
+            cameras.output = .init(video: { [unowned self] in video($0, $1) }, depth: { [unowned self] in measured($0, $1) }, sound: { [unowned self] in writer?.addSound($0) })
         }
     }
 
@@ -69,6 +82,7 @@ public final class TakeRecorder: @unchecked Sendable { // Everything happens on 
                 let asked = hostNanoseconds(), made = try CaptureWriter.ready(setup)
                 CaptureLog.note(String(format: "writer ready in %.0f ms, movie starts %.0f ms after the take", Double(hostNanoseconds() - asked) / 1e6, Double(made.setup.start - new.start) / 1e6))
                 writer = made
+                follower?.reset()
                 (take, self.shared, hasStarted) = (new, shared, false)
                 self.cameras.lock(true)
                 startMotion()
@@ -105,12 +119,42 @@ public final class TakeRecorder: @unchecked Sendable { // Everything happens on 
         cameras.queue.asyncAfter(deadline: .now() + .nanoseconds(Int(wait))) { [self] in if take?.take.id == id { finish() } }
     }
 
+    public func showDepth(_ shows: Bool) { showsDepth.withLock { $0 = shows } }
+
+    private func measured(_ pixels: CVPixelBuffer, _ time: CMTime) {
+        writer?.addDepth(pixels, at: time)
+        if writer != nil { depth = (pixels, time) }
+        guard let sawDepth, !isPainting, time.seconds - painted > 0.09, showsDepth.withLock({ $0 }) else { return }
+        (isPainting, painted) = (true, time.seconds)
+        let picture = DepthPicture(pixels) // A copy, for LiDAR needs its own back
+        painter.async { [self] in
+            if let image = picture.turned(1).image(isClear: true) { sawDepth(image) } // The app itself stays upright.
+            cameras.queue.async { self.isPainting = false }
+        }
+    }
+
+    /// Finds out where the phone was, and writes that down.
+    private func follow(_ sample: CMSampleBuffer, _ settings: LensSample, _ writer: CaptureWriter) {
+        guard let follower, let pixels = CMSampleBufferGetImageBuffer(sample), let focal = settings.focal, let center = settings.center else { return }
+        let time = CMSampleBufferGetPresentationTimeStamp(sample), seconds = writer.seconds(at: time)
+        guard seconds >= 0, let id = take?.take.id else { return }
+        follower.follow(pixels, seconds: seconds, focal: focal, center: center, turns, depth: depth.flatMap { abs(($0.time - time).seconds) < 0.005 ? $0.pixels : nil }) { [weak self] pose in
+            self?.cameras.queue.async {
+                guard let self, self.take?.take.id == id else { return } // The take is over
+                self.writer?.addPose(pose)
+                self.moved?(pose)
+            }
+        }
+        depth = nil
+    }
+
     private func video(_ sample: CMSampleBuffer, _ lens: Int) {
         let settings = CameraRig.lens(of: sample, number: lens)
         latest[lens] = settings
         guard let writer else { return }
         writer.addVideo(sample, lens: lens)
         writer.addLens(settings, at: CMSampleBufferGetPresentationTimeStamp(sample))
+        if lens == 0 { follow(sample, settings, writer) }
         if !hasStarted, writer.frames > 0 { hasStarted = true; report?(.recording) }
         if writer.isComplete || writer.error != nil { finish() }
     }
@@ -119,7 +163,7 @@ public final class TakeRecorder: @unchecked Sendable { // Everything happens on 
         guard let writer else { return }
         CaptureLog.note("ending the take: \(writer.summary)")
         let (url, dropped, isEmpty) = (writer.setup.url, writer.dropped, writer.frames == 0)
-        (self.writer, take, shared) = (nil, nil, nil)
+        (self.writer, take, shared, depth, turns) = (nil, nil, nil, nil, [])
         motion.stopDeviceMotionUpdates()
         ticker?.cancel()
         ticker = nil
@@ -140,11 +184,14 @@ public final class TakeRecorder: @unchecked Sendable { // Everything happens on 
         guard motion.isDeviceMotionAvailable else { return }
         motion.deviceMotionUpdateInterval = 0.01
         motion.startDeviceMotionUpdates(using: .xArbitraryZVertical, to: motionQueue) { [weak self] found, _ in
-            guard let found, let writer = self?.writer else { return }
+            guard let self, let found, let writer else { return }
             let r = found.rotationRate, a = found.userAcceleration, g = found.gravity, q = found.attitude.quaternion
             // Its times count from when the phone was switched on, like the host's clock.
-            writer.addMotion(MotionSample(time: 0, turning: [Float(r.x), Float(r.y), Float(r.z)], acceleration: [Float(a.x), Float(a.y), Float(a.z)],
-                                          gravity: [Float(g.x), Float(g.y), Float(g.z)], attitude: [Float(q.x), Float(q.y), Float(q.z), Float(q.w)]), at: Int64(found.timestamp * 1e9))
+            let host = Int64(found.timestamp * 1e9), sample = MotionSample(time: writer.seconds(host), turning: [Float(r.x), Float(r.y), Float(r.z)], acceleration: [Float(a.x), Float(a.y), Float(a.z)],
+                                                                          gravity: [Float(g.x), Float(g.y), Float(g.z)], attitude: [Float(q.x), Float(q.y), Float(q.z), Float(q.w)])
+            writer.addMotion(sample, at: host)
+            turns.append(sample)
+            if turns.count > 200 { turns.removeFirst(100) }
         }
     }
 

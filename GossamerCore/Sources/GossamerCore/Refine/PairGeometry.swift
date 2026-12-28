@@ -1,4 +1,5 @@
 import Foundation
+import GossamerTracking
 import simd
 
 /// Keeps the matches between two photos that fit one relative camera motion.
@@ -64,12 +65,6 @@ enum PairGeometry {
         let kept = p.indices.filter { abs(error(e, s, $0)) < last }
         return kept.count >= 15 && kept.count * 4 > p.count ? kept : []
     }
-}
-
-/// Rotation by the vector's length around its direction.
-func turn(_ v: SIMD3<Double>) -> simd_double3x3 {
-    let angle = simd_length(v)
-    return angle > 1e-300 ? simd_double3x3(simd_quatd(angle: angle, axis: v / angle)) : matrix_identity_double3x3
 }
 
 extension Camera {

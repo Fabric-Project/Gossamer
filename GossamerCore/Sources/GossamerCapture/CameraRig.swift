@@ -204,6 +204,10 @@ public final class CameraRig: NSObject, @unchecked Sendable { // The session is 
             }
         }
         let all = inputs.indices.map(formats)
+        for (input, formats) in zip(inputs, all) {
+            let sizes = Set(formats.map { f in let size = CMVideoFormatDescriptionGetDimensions(f.formatDescription); return SIMD2(Int(size.width), Int(size.height)) })
+            CaptureLog.note("\(input.device.localizedName) can do " + sizes.sorted { $0.x * $0.y > $1.x * $1.y }.map { "\($0.x)×\($0.y)" }.joined(separator: ", "))
+        }
         guard all.allSatisfy({ !$0.isEmpty }) else { throw Failure.tooMuch }
         var fallback: [AVCaptureDevice.Format]?
         for (w, h) in [(1920, 1440), (1920, 1080), (1440, 1080), (1280, 960), (1280, 720), (640, 480)] {
@@ -251,7 +255,7 @@ public final class CameraRig: NSObject, @unchecked Sendable { // The session is 
     private func prepare(_ device: AVCaptureDevice, _ settings: RigSettings) throws {
         try device.lockForConfiguration()
         defer { device.unlockForConfiguration() }
-        let longest = CMTime(value: 1, timescale: CMTimeScale(max(settings.shutter, 1)))
+        let longest = CMTime(value: 1, timescale: CMTimeScale(max(settings.shutter, settings.frameRate, 1))) // Longer than a frame would cost frames
         device.activeMaxExposureDuration = min(max(longest, device.activeFormat.minExposureDuration), device.activeFormat.maxExposureDuration)
         Self.follow(device)
     }
@@ -353,7 +357,9 @@ extension CameraRig: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAudi
         if let first = videoOutputs.first, let video = data.synchronizedData(for: first) as? AVCaptureSynchronizedSampleBufferData {
             if video.sampleBufferWasDropped { watch.missed("wide \(video.droppedReason.rawValue)") } else { saw(0, video.sampleBuffer) }
         }
-        if let first = videoOutputs.first, let video = data.synchronizedData(for: first) as? AVCaptureSynchronizedSampleBufferData, !video.sampleBufferWasDropped { output?.video(video.sampleBuffer, 0) }
+        defer { // Depth first, so that it is known when its frame comes
+            if let first = videoOutputs.first, let video = data.synchronizedData(for: first) as? AVCaptureSynchronizedSampleBufferData, !video.sampleBufferWasDropped { output?.video(video.sampleBuffer, 0) }
+        }
         if let depthOutput, let depth = data.synchronizedData(for: depthOutput) as? AVCaptureSynchronizedDepthData {
             if depth.depthDataWasDropped { watch.missed("depth \(depth.droppedReason.rawValue)") } else { watch.saw(2, at: depth.timestamp.seconds, now: CMClockGetTime(clock).seconds) }
         } else if depthOutput != nil { watch.missed("no depth") }

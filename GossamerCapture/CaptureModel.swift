@@ -42,6 +42,20 @@ import UIKit
     /// A movie that was just recorded in 3D mode, to make a splat of
     var fresh: Saved?
 
+    /// Whether LiDAR's distances are drawn over the picture
+    var showsDepth = UserDefaults.standard.bool(forKey: "showsDepth") {
+        didSet {
+            UserDefaults.standard.set(showsDepth, forKey: "showsDepth")
+            recorder.showDepth(showsDepth)
+            if !showsDepth { depth = nil }
+        }
+    }
+    private(set) var depth: CGImage?
+    /// Where the phone was during this take, every tenth of a second or so
+    private(set) var way: [PoseSample] = []
+    /// Where it is
+    private(set) var pose: PoseSample?
+
     /// How this phone is called for the others. iOS only tells apps "iPhone".
     var name: String {
         didSet {
@@ -77,7 +91,13 @@ import UIKit
 
     func start() async {
         _ = await CameraRig.askForAccess()
+        #if DEBUG // To find out how near LiDAR can measure, see `DepthProbe`
+        if ProcessInfo.processInfo.environment["GOSSAMER_DEPTH"] != nil { await Task.detached { DepthProbe.run() }.value }
+        #endif
         recorder.report = { [weak self] event in Task { @MainActor in self?.heard(event) } }
+        recorder.sawDepth = { [weak self] image in nonisolated(unsafe) let image = image; Task { @MainActor in if self?.showsDepth == true { self?.depth = image } } }
+        recorder.moved = { [weak self] pose in Task { @MainActor in self?.moved(pose) } }
+        recorder.showDepth(showsDepth)
         camera.trouble = { [weak self] text, isOver in
             Task { @MainActor in
                 self?.note = text
@@ -187,10 +207,16 @@ import UIKit
         recorder.follow(take, cameras, .init(id: id, name: name, model: Self.model, isMain: part != .following), quarterTurns: turns, to: Self.folder) { rig.shared(at: $0) }
     }
 
+    private func moved(_ pose: PoseSample) {
+        if pose.stretch != self.pose?.stretch { way = [] }
+        if way.last.map({ pose.time - $0.time > 0.1 }) ?? true { way.append(pose) }
+        self.pose = pose
+    }
+
     private func heard(_ event: TakeRecorder.Event) {
         switch event {
         case .armed:
-            activity = .armed
+            (activity, way, pose) = (.armed, [], nil)
             UIApplication.shared.isIdleTimerDisabled = true
         case .recording: activity = .recording(since: Date())
         case .saved(let url, let dropped):

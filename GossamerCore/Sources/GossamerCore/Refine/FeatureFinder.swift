@@ -12,6 +12,8 @@ final class FeatureFinder
     private static let parts = 16
     /// Most points to consider per photo, before the largest are chosen.
     private static let candidates = 1 << 17
+    /// Keypoints that are described side by side, and the numbers of fast memory each has. Matches `kHistogramSize` in Features.metal.
+    private static let threadsPerGroup = 32, histogramSize = 128
 
     private let gpu: GPU
     private let brightness, blur, halve, extrema, orientations, descriptors: MTLComputePipelineState
@@ -256,10 +258,21 @@ final class FeatureFinder
                 {
                     encoder.set(pipeline, [0: pyramids[i], 2: try gpu.upload(keypoints[i], as: "features.keypoints.\(i)"), 3: output[i]])
                     encoder.setBytes(octaves[i], length: octaves[i].count * MemoryLayout<Octave>.stride, index: 1)
-                    encoder.dispatch(threads: keypoints[i].count)
+                    encoder.setBuffer(try gpu.upload(Self.orderBySize(keypoints[i]), as: "features.order.\(i)"), offset: 0, index: 6)
+                    encoder.setThreadgroupMemoryLength(Self.threadsPerGroup * Self.histogramSize * 4, index: 0)
+                    encoder.dispatchThreads(
+                        MTLSize(width: keypoints[i].count, height: 1, depth: 1),
+                        threadsPerThreadgroup: MTLSize(width: Self.threadsPerGroup, height: 1, depth: 1))
                 }
             }
         }
+    }
+
+    /// The numbers of the keypoints, those that cover similarly many pixels together. Threads that run side by side take as long as the slowest.
+    private static func orderBySize(_ keypoints: [Keypoint]) -> [UInt32]
+    {
+        // Positive floats sort like their bits, and plain numbers sort several times faster than with a closure.
+        keypoints.enumerated().map { UInt64($1.blur.bitPattern) << 32 | UInt64($0) }.sorted().map { UInt32(truncatingIfNeeded: $0) }
     }
 
     /// Mean of 3 x 3 pixels, which has less noise than one.

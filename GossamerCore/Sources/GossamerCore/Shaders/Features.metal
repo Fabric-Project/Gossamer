@@ -2,6 +2,7 @@
 
 constant int kLevels = 3;            // Blur levels per octave. Each octave stores three more.
 constant float kBaseBlur = 1.6f, kPeak = 0.02f / 3, kEdge = 10;
+constant int kHistogramSize = 128;   // Numbers per keypoint. In threadgroup memory, for a thread's own is slow to add to.
 
 /// Matches `Features.Keypoint` in Swift.
 struct Keypoint {
@@ -42,6 +43,14 @@ kernel void blur(device const float *input [[buffer(0)]], constant uint2 &size [
                  constant float *weights [[buffer(3)]], constant int2 &direction [[buffer(4)]], device float *output [[buffer(5)]],
                  uint2 id [[thread_position_in_grid]]) {
     float sum = 0;
+    int along = direction.x ? id.x : id.y, end = direction.x ? size.x : size.y;
+    if (along >= radius && along + radius < end) { // Most pixels are far from the edge
+        int stride = direction.x + direction.y * int(size.x);
+        device const float *first = input + int(id.y * size.x + id.x) - radius * stride;
+        for (int k = 0; k <= 2 * radius; k++) { sum += weights[k] * first[k * stride]; }
+        output[id.y * size.x + id.x] = sum;
+        return;
+    }
     for (int k = -radius; k <= radius; k++) {
         int2 at = clamp(int2(id) + k * direction, int2(0), int2(size) - 1);
         sum += weights[k + radius] * input[at.y * size.x + at.x];
@@ -119,11 +128,15 @@ template <typename Body> static void gradients(device const float *image, int2 s
 
 /// At most two strong gradient directions around a keypoint, strongest first. -100 stands for none.
 kernel void orientations(device const float *pyramid [[buffer(0)]], constant Octave *octaves [[buffer(1)]], device const Keypoint *keypoints [[buffer(2)]],
-                         device float2 *angles [[buffer(3)]], uint id [[thread_position_in_grid]]) {
+                         device float2 *angles [[buffer(3)]], device const uint *order [[buffer(6)]], threadgroup float *histograms [[threadgroup(0)]],
+                         uint place [[thread_position_in_grid]], uint lane [[thread_index_in_threadgroup]]) {
+    uint id = order[place];
     Keypoint k = keypoints[id];
     Octave octave = octaves[k.octave];
     int2 size = int2(octave.width, octave.height);
-    float histogram[36] = {}, old[36];
+    threadgroup float *histogram = histograms + lane * kHistogramSize;
+    float old[36];
+    for (int i = 0; i < 36; i++) { histogram[i] = 0; }
     float spread = 1.5f * k.blur;
     gradients(pyramid + octave.offset + k.level * size.x * size.y, size, float2(k.x, k.y), int(round(3 * spread)), [&](float2 d, float2 g) {
         int bin = int(round(atan2(g.y, g.x) / (2 * M_PI_F) * 36));
@@ -151,18 +164,42 @@ kernel void orientations(device const float *pyramid [[buffer(0)]], constant Oct
     angles[id] = result;
 }
 
+/// As `gradients`, but only where a square of 5 x 5 cells may be that is turned and scaled by `turn`. One loop over all rows, so that threads
+/// whose rows differ in length don't wait for each other.
+template <typename Body> static void turnedGradients(device const float *image, int2 size, float2 center, int radius, float2 turn, Body body) {
+    int2 middle = int2(round(center)), first = max(middle - radius, 1), end = min(middle + radius + 1, size - 1);
+    float2 slopes = float2(-turn.y, turn.x) / select(turn, float2(1e-9f), abs(turn) < 1e-9f), reach = 2.51f / max(abs(turn), 1e-9f);
+    int x = 0, last = 0, y = first.y - 1;
+    while (true) {
+        if (x >= last) {
+            if (++y >= end.y) { return; }
+            float2 centers = slopes * (y - center.y);
+            float2 from = centers - reach, to = centers + reach;
+            x = max(first.x, int(max(max(from.x, from.y) + center.x, -1.0f)));
+            last = min(end.x, int(min(min(to.x, to.y) + center.x, float(size.x))) + 1);
+            continue;
+        }
+        int i = y * size.x + x;
+        float2 gradient = float2(image[i + 1] - image[i - 1], image[i + size.x] - image[i - size.x]);
+        if (any(gradient != 0)) { body(float2(x, y) - center, gradient); } // atan2(0, 0) is not a number here
+        x++;
+    }
+}
+
 /// 4 x 4 cells of 8 gradient directions, relative to the keypoint's own direction and size, with the square root taken
 /// (Arandjelovic and Zisserman, 2012).
 kernel void descriptors(device const float *pyramid [[buffer(0)]], constant Octave *octaves [[buffer(1)]], device const Keypoint *keypoints [[buffer(2)]],
-                        device uchar *output [[buffer(3)]], uint id [[thread_position_in_grid]]) {
+                        device uchar *output [[buffer(3)]], device const uint *order [[buffer(6)]],
+                        threadgroup float *histograms [[threadgroup(0)]], uint place [[thread_position_in_grid]], uint lane [[thread_index_in_threadgroup]]) {
+    uint id = order[place];
     Keypoint k = keypoints[id];
     Octave octave = octaves[k.octave];
     int2 size = int2(octave.width, octave.height);
-    // A border around the cells keeps the interpolation free of special cases.
-    float bins[6 * 6 * 8] = {};
+    threadgroup float *bins = histograms + lane * kHistogramSize;
+    for (int i = 0; i < kHistogramSize; i++) { bins[i] = 0; }
     float cell = 3 * k.blur, c = cos(k.angle) / cell, s = sin(k.angle) / cell;
     int radius = min(int(ceil(cell * 2.5f * M_SQRT2_F)), max(size.x, size.y));
-    gradients(pyramid + octave.offset + k.level * size.x * size.y, size, float2(k.x, k.y), radius, [&](float2 d, float2 g) {
+    turnedGradients(pyramid + octave.offset + k.level * size.x * size.y, size, float2(k.x, k.y), radius, float2(c, s), [&](float2 d, float2 g) {
         float2 at = float2(c * d.x + s * d.y, -s * d.x + c * d.y), place = at + 2.5f;
         if (any(place < 0) || any(place >= 5)) { return; } // After adding, which may round up to 5
         float weight = length(g) * exp(-dot(at, at) / 8), turn = (atan2(g.y, g.x) - k.angle) / (2 * M_PI_F);
@@ -171,20 +208,20 @@ kernel void descriptors(device const float *pyramid [[buffer(0)]], constant Octa
         float3 f = where - float3(low);
         for (int corner = 0; corner < 4; corner++) {
             int2 step = int2(corner & 1, corner >> 1);
+            int2 to = low.xy + step - 1;
+            if (any(to < 0) || any(to > 3)) { continue; }
             float amount = weight * (step.x ? f.x : 1 - f.x) * (step.y ? f.y : 1 - f.y);
-            int first = ((low.y + step.y) * 6 + low.x + step.x) * 8;
+            int first = (to.y * 4 + to.x) * 8;
             bins[first + low.z % 8] += amount * (1 - f.z);
             bins[first + (low.z + 1) % 8] += amount * f.z;
         }
     });
     // Limiting single directions makes lighting changes matter less.
     float squares = 0, sum = 0;
-    for (int j = 1; j <= 4; j++) { for (int i = 1; i <= 4; i++) { for (int m = 0; m < 8; m++) { float v = bins[(j * 6 + i) * 8 + m]; squares += v * v; } } }
+    for (int i = 0; i < kHistogramSize; i++) { squares += bins[i] * bins[i]; }
     float limit = 0.2f * sqrt(squares);
-    for (int j = 1; j <= 4; j++) { for (int i = 1; i <= 4; i++) { for (int m = 0; m < 8; m++) { sum += min(bins[(j * 6 + i) * 8 + m], limit); } } }
+    for (int i = 0; i < kHistogramSize; i++) { sum += min(bins[i], limit); }
     sum = max(sum, 1e-12f);
     device uchar *own = output + id * 128;
-    for (int j = 0; j < 4; j++) { for (int i = 0; i < 4; i++) { for (int m = 0; m < 8; m++) {
-        own[(j * 4 + i) * 8 + m] = uchar(min(512 * sqrt(min(bins[((j + 1) * 6 + i + 1) * 8 + m], limit) / sum), 255.0f));
-    } } }
+    for (int i = 0; i < kHistogramSize; i++) { own[i] = uchar(min(512 * sqrt(min(bins[i], limit) / sum), 255.0f)); }
 }

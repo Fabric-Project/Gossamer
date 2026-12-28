@@ -87,8 +87,10 @@ public final class PoseFollower: @unchecked Sendable
         encoder.dispatchThreads(
             MTLSize(width: small.x, height: small.y, depth: 1), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
         encoder.endEncoding()
-        nonisolated(unsafe) let kept = (made, buffer) // Until the GPU is done with them
+        let lease = TextureLease(made)
+        nonisolated(unsafe) let kept = buffer
         commands.addCompletedHandler { [self] commands in
+            lease.end()
             let isDone = commands.status == .completed
             queue.async { [self] in
                 defer { free.signal() }
@@ -96,7 +98,7 @@ public final class PoseFollower: @unchecked Sendable
                 {
                     return
                 }
-                let bytes = [UInt8](UnsafeRawBufferPointer(start: kept.1.contents(), count: small.x * small.y))
+                let bytes = [UInt8](UnsafeRawBufferPointer(start: kept.contents(), count: small.x * small.y))
                 let pose = tracker.add(
                     GrayPicture(width: small.x, height: small.y, pixels: bytes), cell: cell, seconds: seconds, focal: focal, center: center,
                     turn: turn)

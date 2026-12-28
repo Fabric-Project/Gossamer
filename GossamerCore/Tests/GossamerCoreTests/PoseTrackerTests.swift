@@ -97,6 +97,21 @@ import simd
         }
     }
 
+    /// A phone may stop filming while the GPU still works on the last frame.
+    @Test func mayGoAwayWhileAFrameIsUnderWay() throws
+    {
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        nonisolated(unsafe) let wall = Self.wall(0)
+        try concurrentMap(400) { k in
+            let follower = try PoseFollower(device: device)
+            follower.follow(wall, seconds: 0, focal: [700, 700], center: [480, 360], Self.motion) { _ in }
+            if k % 2 == 0
+            {
+                follower.finish()
+            }
+        }
+    }
+
     /// iOS may hand over depth before its frame, or some frames later. In both cases it tells how large a unit is.
     @Test(arguments: [0, 1, 3]) func learnsMetersFromDepth(thatIsLate late: Int) throws
     {

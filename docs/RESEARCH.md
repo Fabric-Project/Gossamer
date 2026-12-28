@@ -92,6 +92,7 @@ memory would not have helped, since the pixels being blended already stay in reg
 
 | | What it does | What it could do for Gossamer | Catch | Status |
 |---|---|---|---|---|
+| [InstantSplat](https://instantsplat.github.io) ([paper](https://arxiv.org/abs/2403.20309), code Apache-2.0, but it starts from DUSt3R, CC BY-NC-SA 4.0) | Splats from as few as 3 photos. A network (MASt3R) gives cameras and dense points, points seen twice are dropped, then cameras and splats are trained together. | Cameras that keep improving while splats train: for takes where few details match. | Meant for few photos. It adds no splats later, and its times are for a handful of views. | Project page and abstract read |
 | [InstantHDR](https://arxiv.org/abs/2603.11298) | Learns how each exposure maps to light. | Better than our one gain per color where exposures differ a lot. | A network trained on rendered scenes. | Abstract read |
 | [LightFuse](https://arxiv.org/abs/2608.29269) | Joins scans taken under different light. | Mixing two shoots of one thing. Less pressing now: much of what we lost there came from the [centers](#the-center-of-each-photo), not the light. | Splits material from light with ray tracing: a research project of its own. | Abstract read |
 | [CoherentGS](https://arxiv.org/abs/2512.10369) | Repairs few and blurry photos with generative networks. | Shaky movies. | Invents detail, and needs two large networks. | Abstract read |

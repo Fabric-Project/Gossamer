@@ -66,6 +66,11 @@ out.
 **Known issue:** cameras can settle into a slightly bent path that still fits the photos well. We saw it in one of eight versions
 of a test movie.
 
+### Comparing settings
+
+Turn on **Hold Out**: 1 in 8 photos then stays out of training, and Gossamer shows how well the splat matches those. The match with photos
+it learned from is always higher, and says little about new views.
+
 ## How it works
 
 1. **Rough cameras.** VGGT-μ guesses the cameras of up to 100 photos, and tells which photos look alike.

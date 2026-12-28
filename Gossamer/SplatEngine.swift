@@ -10,11 +10,12 @@ final class SplatEngine: @unchecked Sendable {
         case progress(SplatProgress)
         /// These photos have a camera so far.
         case locating(Set<Int>)
-        case placed(Reconstruction)
+        /// The photos in `held` have a camera too, but are kept out of training.
+        case placed(Reconstruction, held: Set<Int>)
         /// `share` is how much of the training is done.
         case training(splats: Int, loss: Double, share: Double)
-        /// `match` is how close the splat comes to its photos, in dB.
-        case finished(splats: Int, match: Double, loss: Double)
+        /// `match` is how close the splat comes to its photos, in dB, and `heldMatch` to those that were kept out of training.
+        case finished(splats: Int, match: Double, heldMatch: Double?, loss: Double)
         case failed(String)
         case stopped
     }
@@ -37,8 +38,8 @@ final class SplatEngine: @unchecked Sendable {
             let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Making a splat")
             defer { ProcessInfo.processInfo.endActivity(activity) }
             do {
-                try make(photos, settings, report)
-            } catch is Stopped {
+                try Interruption.$check.withValue({ [self] in try checkStopped() }) { try make(photos, settings, report) }
+            } catch where isStopped.load(ordering: .relaxed) { // Whatever the error: some parts turn it into their own
                 trainer = nil
                 report(.stopped)
             } catch {
@@ -48,19 +49,21 @@ final class SplatEngine: @unchecked Sendable {
         }
     }
 
+    private func checkStopped() throws { if isStopped.load(ordering: .relaxed) { throw Stopped() } }
+
     private func make(_ photos: [PhotoInfo], _ settings: SplatSettings, _ report: @escaping @Sendable (Event) -> Void) throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw GossamerError.unsupportedDevice("no Metal device") }
         guard let model = Bundle.main.url(forResource: "vggt-mu-half", withExtension: "safetensors") else { throw GossamerError.model("no model in the app") }
         // A few reports per second are enough for the window.
         var last = Date.distantPast, lastStep: SplatStep?
         func tell(_ progress: SplatProgress) throws {
-            if isStopped.load(ordering: .relaxed) { throw Stopped() }
+            try checkStopped()
             guard progress.step != lastStep || Date().timeIntervalSince(last) > 0.2 else { return }
             (last, lastStep) = (Date(), progress.step)
             report(.progress(progress))
         }
 
-        let trainer: Trainer
+        let trainer: Trainer, held: [HeldPhoto]
         do { // Gives back the memory of the network before training
             let job = try SplatJob(device: device, photos: photos, model: model, settings: settings)
             let found = try job.findCameras(tell) { [self] scene in
@@ -68,11 +71,12 @@ final class SplatEngine: @unchecked Sendable {
                 viewport.show(scene)
                 report(.locating(Set(scene.shots.map(\.photo))))
             }
-            if isStopped.load(ordering: .relaxed) { throw Stopped() }
+            try checkStopped()
             viewport.show(PreviewScene(found))
-            report(.placed(found))
-            trainer = try job.makeTrainer(found).trainer
-            if isStopped.load(ordering: .relaxed) { throw Stopped() }
+            let out = job.heldOut(found)
+            report(.placed(found, held: out))
+            (trainer, held) = try job.makeTrainer(found, holdOut: out)
+            try checkStopped()
             viewport.showSplat(from: Orbit(found)) { [weak self] in self?.redraw() }
             var drawn = Date.distantPast
             try job.train(trainer) { progress, training in
@@ -86,8 +90,9 @@ final class SplatEngine: @unchecked Sendable {
         self.trainer = trainer
         viewport.needsDrawing.store(true, ordering: .relaxed)
         _ = try viewport.draw(trainer)
-        let match = try trainer.photoMatch { if isStopped.load(ordering: .relaxed) { throw Stopped() } }
-        report(.finished(splats: trainer.splatCount, match: match, loss: trainer.meanLoss()))
+        let match = try trainer.photoMatch { try checkStopped() }
+        let loss = trainer.meanLoss(), heldMatch = try trainer.photoMatch(held) { try checkStopped() }
+        report(.finished(splats: trainer.splatCount, match: match, heldMatch: heldMatch, loss: loss))
     }
 
     /// While training runs, the queue is busy and the training loop draws instead.

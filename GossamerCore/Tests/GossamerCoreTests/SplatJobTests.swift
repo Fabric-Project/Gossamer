@@ -120,7 +120,7 @@ import simd
     @Test func photosBecomeASplat() throws {
         let device = MTLCreateSystemDefaultDevice()!
         var settings = SplatSettings()
-        settings.longestSide = 500
+        (settings.longestSide, settings.holdsOut) = (500, true)
         let job = try SplatJob(device: device, photos: Self.photos(16, every: 2), model: Benchmark.model, settings: settings)
         var steps: [SplatStep] = []
         let found = try job.findCameras { p in
@@ -129,6 +129,7 @@ import simd
         }
         #expect(steps == [.findingCameras, .placingPhotos])
         try #require(found.shots.count == 16)
+        #expect(job.heldOut(found) == [4, 12])
         let (trainer, held) = try job.makeTrainer(found, holdOut: [7])
         try #require(held.count == 1 && held[0].image.width == 500)
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 320, height: 200, mipmapped: false)
@@ -143,6 +144,8 @@ import simd
         let quality = ImageQuality(try trainer.render(held[0].camera), held[0].image.photo)
         #expect(quality.psnr > 19, "\(quality)")
         #expect(abs(try trainer.psnr(held[0].image.pixels, held[0].camera, trainer.cameras?.look) - quality.psnr) < 0.001)
-        #expect(try trainer.photoMatch() > quality.psnr, "photos it learned from match better")
+        let heldMatch = try #require(try trainer.photoMatch(held))
+        #expect(try heldMatch > 19 && trainer.photoMatch() > heldMatch, "photos it learned from match better than \(heldMatch) dB")
+        #expect(try trainer.photoMatch([]) == nil)
     }
 }

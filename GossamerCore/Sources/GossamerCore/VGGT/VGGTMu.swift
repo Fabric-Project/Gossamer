@@ -60,6 +60,7 @@ public final class VGGTMu: CameraNetwork {
         try encodeImages(images, rows: rows, columns: columns, into: encoded, classes: classes) { try progress(share * $0) }
         let describing = classes.contents().assumingMemoryBound(to: Float.self)
         let embeddings = images.indices.map { Array(UnsafeBufferPointer(start: describing + $0 * Self.encoderDim, count: Self.encoderDim)) }
+        guard embeddings.allSatisfy({ $0.allSatisfy(\.isFinite) }) else { throw GossamerError.gpu("the camera network failed on this device") }
         lap("image encoder")
 
         let source = encoded.contents().assumingMemoryBound(to: Float.self)

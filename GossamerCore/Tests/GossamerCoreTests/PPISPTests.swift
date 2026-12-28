@@ -132,9 +132,9 @@ private func reference(_ rgb: [Double], at uv: SIMD2<Double>, photo: [Double], l
     {
         let e = example()
         let isp = try PPISP(gpu: gpu, lenses: [0], start: e.photo + e.lens)
-        _ = try isp.encodeGradient(
-            gpu.upload(e.image, as: "in"), gpu.upload(e.weights, as: "weights"), photo: 0, lens: 0, width: width, height: height)
-        let byImage = try gpu.buffer("developGradient", length: 16).array(of: SIMD4<Float>.self, count: width * height)
+        let gradient = try gpu.upload(e.weights, as: "weights")
+        try isp.encodeGradient(gpu.upload(e.image, as: "in"), gradient, photo: 0, lens: 0, width: width, height: height)
+        let byImage = gradient.array(of: SIMD4<Float>.self, count: width * height)
         let found = isp.parameterGradient()
         func loss(_ p: [Double]) -> Double
         {
@@ -232,7 +232,7 @@ private func reference(_ rgb: [Double], at uv: SIMD2<Double>, photo: [Double], l
             {
                 let seen = try isp.encodeDevelop(gpu.upload(wall, as: "wall"), isp.settings(photo: photo, lens: 0), width: w, height: h)
                     .array(of: SIMD4<Float>.self, count: w * h)
-                _ = try isp.encodeGradient(
+                try isp.encodeGradient(
                     gpu.upload(wall, as: "wall"),
                     gpu.upload(zip(seen, truths[photo]).map { ($0 - $1) * 2 / Float(3 * w * h) }, as: "difference"), photo: photo, lens: 0,
                     width: w, height: h)

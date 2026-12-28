@@ -1,24 +1,23 @@
 import Foundation
 import Metal
-import MetalPerformanceShaders
 
 /// Matches features that are each other's most similar one, and clearly more similar than the runner-up.
 final class FeatureMatcher
 {
     private static let pairsPerBatch = 32
+    /// For 32 x 33 similarities
+    private static let tileMemory = 32 * 33 * 4
 
     private let gpu: GPU
-    private let findBestInRow: MTLComputePipelineState
-    private let sizeCandidateList: MTLComputePipelineState
-    private let findBestInColumn: MTLComputePipelineState
+    private let matchTiles: MTLComputePipelineState
+    private let joinTiles: MTLComputePipelineState
     private let descriptors: FeatureDescriptorBuffer
 
     init(gpu: GPU, features: [Features]) throws
     {
         self.gpu = gpu
-        findBestInRow = try gpu.pipeline("bestInRow", in: "Matching")
-        sizeCandidateList = try gpu.pipeline("sizeList", in: "Matching")
-        findBestInColumn = try gpu.pipeline("bestInColumn", in: "Matching")
+        matchTiles = try gpu.pipeline("matchTiles", in: "Matching")
+        joinTiles = try gpu.pipeline("joinTiles", in: "Matching")
         descriptors = try FeatureDescriptorBuffer(features, device: gpu.device)
     }
 
@@ -39,11 +38,12 @@ final class FeatureMatcher
     {
         let pairs = locateRecords(of: photoPairs)
         let buffers = try FeatureMatchingBuffers(gpu: gpu, pairs: pairs)
-        try gpu.run("match") { commands in
-            for pair in pairs where !pair.isEmpty
-            {
-                try encodeRows(of: pair, buffers, commands)
-                try encodeColumns(of: pair, buffers, commands)
+        try gpu.run("match") {
+            try $0.compute { encoder in
+                for pair in pairs where !pair.isEmpty
+                {
+                    encodeComparison(of: pair, buffers, encoder)
+                }
             }
         }
         nonisolated(unsafe) let records = buffers.records.contents().assumingMemoryBound(to: SimilarityRecord.self)
@@ -63,84 +63,20 @@ final class FeatureMatcher
         }
     }
 
-    // MARK: On the GPU
-
-    /// For each feature of the first photo, finds the best one of the second, and lists those that may match.
-    private func encodeRows(of pair: FeaturePair, _ buffers: FeatureMatchingBuffers, _ commands: MTLCommandBuffer) throws
-    {
-        try commands.clear(buffers.candidateCount, length: MemoryLayout<UInt32>.stride)
-        for firstRow in stride(from: 0, to: pair.firstCount, by: FeatureMatchingBuffers.rowsPerTable)
-        {
-            let lastRow = min(firstRow + FeatureMatchingBuffers.rowsPerTable, pair.firstCount)
-            encodeSimilarities(of: pair, rows: firstRow..<lastRow, into: buffers.similarities, commands)
-            try commands.compute { encodeBestInRow($0, of: pair, rows: firstRow..<lastRow, buffers) }
-        }
-    }
-
-    /// Fills `table` with the similarities of some features of the first photo, its rows, to all of the second, its columns.
-    private func encodeSimilarities(of pair: FeaturePair, rows: Range<Int>, into table: MTLBuffer, _ commands: MTLCommandBuffer)
-    {
-        let product = MPSMatrixMultiplication(
-            device: gpu.device, transposeLeft: false, transposeRight: true,
-            resultRows: rows.count, resultColumns: pair.secondCount,
-            interiorColumns: Features.descriptorSize, alpha: 1, beta: 0)
-        product.leftMatrixOrigin = MTLOrigin(x: rows.lowerBound, y: 0, z: 0)
-
-        let tableLayout = MPSMatrixDescriptor(
-            rows: rows.count, columns: pair.secondCount,
-            rowBytes: FeatureMatchingBuffers.rowLength(pair.secondCount) * FeatureMatchingBuffers.bytesPerSimilarity, dataType: .float16)
-        product.encode(
-            commandBuffer: commands, leftMatrix: descriptors.matrix(ofPhoto: pair.firstPhoto),
-            rightMatrix: descriptors.matrix(ofPhoto: pair.secondPhoto),
-            resultMatrix: MPSMatrix(buffer: table, descriptor: tableLayout))
-    }
-
-    private func encodeBestInRow(
-        _ encoder: MTLComputeCommandEncoder, of pair: FeaturePair, rows: Range<Int>, _ buffers: FeatureMatchingBuffers
-    )
-    {
-        // A little generous, because `SimilarityRecord.matchingAngle` decides.
-        let limits = SIMD2(SimilarityRecord.largestAngle, SimilarityRecord.largestAngleRatio) * 1.001
-
-        encoder.set(
-            findBestInRow, [0: buffers.similarities, 2: buffers.records, 5: buffers.candidates, 6: buffers.candidateCount],
-            offsets: [2: pair.forwardRecordOffset])
-        encoder.setConstant(pair.size, index: 1)
-        encoder.setValue(FeatureMatchingBuffers.rowLength(pair.secondCount), index: 3)
-        encoder.setConstant(limits, index: 4)
-        encoder.setValue(rows.lowerBound, index: 8)
-        encoder.dispatch(threads: rows.count)
-    }
-
-    /// For each match that is still possible, finds the best feature of the first photo for the one of the second.
-    private func encodeColumns(of pair: FeaturePair, _ buffers: FeatureMatchingBuffers, _ commands: MTLCommandBuffer) throws
-    {
-        try commands.compute { encoder in
-            encoder.set(sizeCandidateList, [6: buffers.candidateCount, 7: buffers.candidateGroups])
-            encoder.dispatch(threads: 1)
-            encodeBestInColumn(encoder, of: pair, buffers)
-        }
-    }
-
-    private func encodeBestInColumn(_ encoder: MTLComputeCommandEncoder, of pair: FeaturePair, _ buffers: FeatureMatchingBuffers)
+    /// Finds what each feature of either photo is most similar to in the other.
+    private func encodeComparison(of pair: FeaturePair, _ buffers: FeatureMatchingBuffers, _ encoder: MTLComputeCommandEncoder)
     {
         encoder.set(
-            findBestInColumn,
-            [
-                0: descriptors.buffer, 2: buffers.records, 3: buffers.records, 4: descriptors.buffer, 5: buffers.candidates,
-                6: buffers.candidateCount
-            ],
-            offsets: [
-                0: descriptors.byteOffset(ofPhoto: pair.firstPhoto), 2: pair.forwardRecordOffset,
-                3: pair.backwardRecordOffset, 4: descriptors.byteOffset(ofPhoto: pair.secondPhoto)
-            ])
-        encoder.setConstant(pair.size, index: 1)
-        encoder.setThreadgroupMemoryLength(32 * 128 * 2, index: 0)
-        encoder.setThreadgroupMemoryLength(8 * 32 * 16 * 4, index: 1)
-        encoder.setThreadgroupMemoryLength(8 * 32 * MemoryLayout<SimilarityRecord>.stride, index: 2)
+            matchTiles, [0: descriptors.buffer, 1: descriptors.buffer, 3: buffers.partials],
+            offsets: [0: descriptors.byteOffset(ofPhoto: pair.firstPhoto), 1: descriptors.byteOffset(ofPhoto: pair.secondPhoto)])
+        encoder.setConstant(pair.size, index: 2)
+        encoder.setThreadgroupMemoryLength(Self.tileMemory, index: 0)
         encoder.dispatchThreadgroups(
-            indirectBuffer: buffers.candidateGroups, indirectBufferOffset: 0,
-            threadsPerThreadgroup: MTLSize(width: 8 * 32, height: 1, depth: 1))
+            MTLSize(width: pair.tilesAcross, height: pair.tilesDown, depth: 1),
+            threadsPerThreadgroup: MTLSize(width: FeatureDescriptorBuffer.featuresPerTile, height: 1, depth: 1))
+
+        encoder.set(joinTiles, [3: buffers.partials, 4: buffers.records], offsets: [4: pair.recordOffset])
+        encoder.dispatch(threads: pair.recordCount)
     }
 
     // MARK: On the CPU
@@ -154,15 +90,14 @@ final class FeatureMatcher
         }
         let forward = records + pair.firstRecord
         let backward = forward + pair.firstCount
-        return (0..<pair.firstCount).compactMap { mutualMatch(ofFeature: $0, forward: forward[$0], backward: backward + $0) }
+        return (0..<pair.firstCount).compactMap { mutualMatch(ofFeature: $0, forward: forward[$0], backward: backward) }
     }
 
-    /// `backward` was only written if `forward` has a matching angle, so it is read last.
+    /// `backward` tells what each feature of the second photo is most similar to in the first.
     private static func mutualMatch(ofFeature feature: Int, forward: SimilarityRecord, backward: UnsafePointer<SimilarityRecord>) -> Match?
     {
-        guard let angle = forward.matchingAngle,
-            Int(backward.pointee.index) == feature,
-            backward.pointee.matchingAngle != nil
+        let other = backward[Int(forward.index)]
+        guard Int(other.index) == feature, let angle = forward.matchingAngle, other.matchingAngle != nil
         else
         {
             return nil

@@ -3,8 +3,8 @@ import simd
 
 extension BundleAdjuster
 {
-    /// Nil if the camera can't see the point.
-    func row(_ observation: Int, _ point: SIMD3<Double>, scale: Double) -> ObservationRow?
+    /// Fills `row`, which is large to copy. False if the camera can't see the point.
+    func fill(_ row: inout ObservationRow, _ observation: Int, _ point: SIMD3<Double>, scale: Double) -> Bool
     {
         let photo = Int(photos[observation])
         let pose = state.poses[rigOf[photo]]
@@ -14,7 +14,7 @@ extension BundleAdjuster
         let position = turns[photo] * inRig
         guard let ray = direction(position, lensNumber), !Self.foldsBack(ray, lens) else
         {
-            return nil
+            return false
         }
         let r2 = simd_length_squared(ray)
         let bend = 1 + r2 * (lens.z + r2 * lens.w)
@@ -27,13 +27,16 @@ extension BundleAdjuster
         let toWorld = pose.r.transpose
         let bends = bends[lensNumber] ? weight * r2 : 0
         let free = isExact[lensNumber] ? 0 : weight
-        return ObservationRow(
-            turn: (simd_cross(inRig, across), simd_cross(inRig, down)), shift: (across, down), point: (toWorld * across, toWorld * down),
-            center: (SIMD3(free, 0, 0), SIMD3(0, free, 0)),
-            lens: (
-                LensValues(ray.x * bend * free, 0, focal.x * ray.x * bends, focal.x * ray.x * bends * r2),
-                LensValues(0, ray.y * bend * free, focal.y * ray.y * bends, focal.y * ray.y * bends * r2)
-            ), error: error * weight)
+        row.turn = (simd_cross(inRig, across), simd_cross(inRig, down))
+        row.shift = (across, down)
+        row.point = (toWorld * across, toWorld * down)
+        row.center = (SIMD3(free, 0, 0), SIMD3(0, free, 0))
+        row.lens = (
+            LensValues(ray.x * bend * free, 0, focal.x * ray.x * bends, focal.x * ray.x * bends * r2),
+            LensValues(0, ray.y * bend * free, focal.y * ray.y * bends, focal.y * ray.y * bends * r2)
+        )
+        row.error = error * weight
+        return true
     }
 
     /// How x and y in the photo follow the position of the point, as seen from the camera

@@ -29,6 +29,8 @@ struct BundleAdjuster
     let photos: [Int32]
     let pixels: [SIMD2<Double>] // Relative to the image center
     let starts: [Int]
+    /// Per point, its number among those given
+    let order: [Int]
     /// Points that take about as long to handle as those of any other share
     let shares: [Range<Int>]
     var state: State
@@ -44,6 +46,9 @@ struct BundleAdjuster
     {
         self.shifts = shifts
         precondition(points.count == tracks.count)
+        let order = Self.order(tracks)
+        self.order = order
+        let tracks = order.map { tracks[$0] }
         template = cameras
         let lensOf = lenses ?? [Int](repeating: 0, count: cameras.count)
         self.lensOf = lensOf
@@ -89,7 +94,7 @@ struct BundleAdjuster
             let own = zip(poses, firsts).filter { lensOf[$0.1] == l }.map(\.0.center)
             return own.reduce(.zero, +) / Double(max(own.count, 1))
         }
-        state = State(poses: poses, lenses: values, points: points.map { SIMD3($0) })
+        state = State(poses: poses, lenses: values, points: order.map { SIMD3(points[$0]) })
     }
 
     var cameras: [Camera]
@@ -112,7 +117,32 @@ struct BundleAdjuster
 
     var distortions: [Distortion] { state.lenses.map { Distortion(k1: Float($0.z), k2: Float($0.w)) } }
 
-    var points: [SIMD3<Float>] { state.points.map { SIMD3($0) } }
+    var points: [SIMD3<Float>]
+    {
+        var points = [SIMD3<Float>](repeating: .zero, count: order.count)
+        for (point, position) in zip(order, state.points)
+        {
+            points[point] = SIMD3(position)
+        }
+        return points
+    }
+
+    /// By the first photo that sees each point, then by the last, so that points in much the same photos come together. Each pair of photos has
+    /// its own place in the equations, and fetching those from all over takes longer than the arithmetic.
+    private static func order(_ tracks: [Track]) -> [Int]
+    {
+        let keys = tracks.map { track -> UInt64 in
+            var first = Int.max
+            var last = 0
+            for observation in track.observations
+            {
+                first = min(first, observation.photo)
+                last = max(last, observation.photo)
+            }
+            return track.observations.isEmpty ? 0 : UInt64(first) << 32 | UInt64(last)
+        }
+        return tracks.indices.sorted { (keys[$0], $0) < (keys[$1], $1) }
+    }
 
     /// `scale` is the error in pixels beyond which an observation starts to lose influence.
     mutating func solve(scale: Double, iterations: Int = 30, until: Double = 1e-6)

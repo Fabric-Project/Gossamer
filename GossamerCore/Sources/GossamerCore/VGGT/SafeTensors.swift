@@ -37,7 +37,7 @@ final class SafeTensors
         {
             guard let value = value as? [String: Any], let type = value["dtype"] as? String, let shape = value["shape"] as? [Int],
                 let offsets = value["data_offsets"] as? [Int], offsets.count == 2, offsets[0] >= 0, offsets[0] <= offsets[1],
-                start + offsets[1] <= data.count
+                offsets[1] <= data.count - start
             else
             {
                 throw GossamerError.model("\(url.path): \(name) is damaged or the file is incomplete")

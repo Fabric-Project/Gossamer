@@ -13,13 +13,19 @@ struct FeatureMatchingBuffers
     /// Features of the first photo that may have a match
     let candidates: MTLBuffer
     let candidateCount: MTLBuffer
-    /// The size of a dispatch with one group for each candidate
+    /// The size of a dispatch with one group for 32 candidates
     let candidateGroups: MTLBuffer
+
+    /// Rows of the table begin where the GPU reads best.
+    static func rowLength(_ columns: Int) -> Int
+    {
+        (columns + 63) / 64 * 64
+    }
 
     init(gpu: GPU, pairs: [FeaturePair]) throws
     {
         let recordCount = pairs.map(\.recordCount).reduce(0, +)
-        let largestTable = pairs.map { min($0.firstCount, Self.rowsPerTable) * $0.secondCount }.max() ?? 0
+        let largestTable = pairs.map { min($0.firstCount, Self.rowsPerTable) * Self.rowLength($0.secondCount) }.max() ?? 0
         let mostCandidates = pairs.map(\.firstCount).max() ?? 0
 
         records = try gpu.buffer("matches", length: recordCount * MemoryLayout<SimilarityRecord>.stride)

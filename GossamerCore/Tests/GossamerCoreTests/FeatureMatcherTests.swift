@@ -20,6 +20,60 @@ import Testing
         #expect(matches[1].map(\.b) == copiedIndices && matches[1].map(\.a) == [0, 1, 2, 3])
     }
 
+    /// Counts that don't fill the blocks the GPU works in, against comparing all with all
+    @Test(arguments: [(1003, 530), (530, 1003), (37, 40), (9, 700), (64, 64), (1, 5)])
+    func matchesWhatComparingEverythingFinds(counts: (Int, Int)) throws
+    {
+        var generator = SeededGenerator(state: 12)
+        let first = features(count: counts.0, using: &generator)
+        var second = features(count: counts.1, using: &generator)
+        // Half look like one of the first photo, some more than others, and some twice
+        for feature in 0..<counts.1 / 2
+        {
+            let original = Int.random(in: 0..<counts.0, using: &generator) * Features.descriptorSize
+            for place in 0..<Features.descriptorSize
+            {
+                let value = Int(first.descriptors[original + place]) + Int.random(in: 0...feature % 60, using: &generator)
+                second.descriptors[feature * Features.descriptorSize + place] = UInt8(min(value, 255))
+            }
+        }
+
+        let matcher = try FeatureMatcher(gpu: GPU(device: MTLCreateSystemDefaultDevice()!), features: [first, second])
+        let matches = try matcher.match([(0, 1)])[0]
+
+        let expected = Self.mutualMatches(first, second)
+        #expect(matches.map(\.a) == expected.map(\.0) && matches.map(\.b) == expected.map(\.1))
+        #expect(counts.0 < 30 || expected.count > 5, "\(expected.count) matches are too few to tell")
+    }
+
+    private static func mutualMatches(_ first: Features, _ second: Features) -> [(Int, Int)]
+    {
+        let backwards = (0..<second.count).map { best(of: first, for: second, $0) }
+        return (0..<first.count).compactMap { feature in
+            guard let other = best(of: second, for: first, feature), backwards[other] == feature else
+            {
+                return nil
+            }
+            return (feature, other)
+        }
+    }
+
+    /// The most similar one, if it is clearly more similar than the runner-up
+    private static func best(of others: Features, for features: Features, _ feature: Int) -> Int?
+    {
+        let similarities = (0..<others.count).map { other in
+            (0..<Features.descriptorSize).reduce(0) {
+                $0 + Int(features.descriptors[feature * Features.descriptorSize + $1])
+                    * Int(others.descriptors[other * Features.descriptorSize + $1])
+            }
+        }
+        let order = similarities.indices.sorted { (similarities[$0], $1) > (similarities[$1], $0) }
+        let record = SimilarityRecord(
+            index: UInt32(order[0]), bestSimilarity: Float(similarities[order[0]]) / 262_144,
+            secondSimilarity: order.count > 1 ? Float(similarities[order[1]]) / 262_144 : -1)
+        return record.matchingAngle == nil ? nil : order[0]
+    }
+
     /// Each has a few large values in random places, so that no two are alike.
     private func features(count: Int, using generator: inout SeededGenerator) -> Features
     {

@@ -17,7 +17,8 @@ let package = Package(
                 resources: [.copy("Shaders")]),
         // Where a phone is while it films. Optimized in debug builds too, for without that an iPhone follows only every fourth frame. All of
         // GossamerCore can't be, as its tests crash then.
-        .target(name: "GossamerTracking", swiftSettings: [.unsafeFlags(["-O"], .when(configuration: .debug))]),
+        .target(name: "GossamerTracking", dependencies: ["GossamerLAPACK"], swiftSettings: [.unsafeFlags(["-O"], .when(configuration: .debug))]),
+        .target(name: "GossamerLAPACK", cSettings: [.define("ACCELERATE_NEW_LAPACK")], linkerSettings: [.linkedFramework("Accelerate")]),
         // What the iPhone app is made of. Only its cameras need an iPhone.
         .target(name: "GossamerCapture", dependencies: ["GossamerCore"]),
         .executableTarget(name: "gossamer-bench", dependencies: ["GossamerCore"]),

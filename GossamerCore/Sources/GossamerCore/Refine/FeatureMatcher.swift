@@ -88,7 +88,7 @@ final class FeatureMatcher
 
         let tableLayout = MPSMatrixDescriptor(
             rows: rows.count, columns: pair.secondCount,
-            rowBytes: pair.secondCount * FeatureMatchingBuffers.bytesPerSimilarity, dataType: .float16)
+            rowBytes: FeatureMatchingBuffers.rowLength(pair.secondCount) * FeatureMatchingBuffers.bytesPerSimilarity, dataType: .float16)
         product.encode(
             commandBuffer: commands, leftMatrix: descriptors.matrix(ofPhoto: pair.firstPhoto),
             rightMatrix: descriptors.matrix(ofPhoto: pair.secondPhoto),
@@ -106,6 +106,7 @@ final class FeatureMatcher
             findBestInRow, [0: buffers.similarities, 2: buffers.records, 5: buffers.candidates, 6: buffers.candidateCount],
             offsets: [2: pair.forwardRecordOffset])
         encoder.setConstant(pair.size, index: 1)
+        encoder.setValue(FeatureMatchingBuffers.rowLength(pair.secondCount), index: 3)
         encoder.setConstant(limits, index: 4)
         encoder.setValue(rows.lowerBound, index: 8)
         encoder.dispatch(threads: rows.count)
@@ -125,15 +126,21 @@ final class FeatureMatcher
     {
         encoder.set(
             findBestInColumn,
-            [0: descriptors.buffer, 2: buffers.records, 3: buffers.records, 4: descriptors.buffer, 5: buffers.candidates],
+            [
+                0: descriptors.buffer, 2: buffers.records, 3: buffers.records, 4: descriptors.buffer, 5: buffers.candidates,
+                6: buffers.candidateCount
+            ],
             offsets: [
                 0: descriptors.byteOffset(ofPhoto: pair.firstPhoto), 2: pair.forwardRecordOffset,
                 3: pair.backwardRecordOffset, 4: descriptors.byteOffset(ofPhoto: pair.secondPhoto)
             ])
         encoder.setConstant(pair.size, index: 1)
+        encoder.setThreadgroupMemoryLength(32 * 128 * 2, index: 0)
+        encoder.setThreadgroupMemoryLength(8 * 32 * 16 * 4, index: 1)
+        encoder.setThreadgroupMemoryLength(8 * 32 * MemoryLayout<SimilarityRecord>.stride, index: 2)
         encoder.dispatchThreadgroups(
             indirectBuffer: buffers.candidateGroups, indirectBufferOffset: 0,
-            threadsPerThreadgroup: MTLSize(width: 32, height: 1, depth: 1))
+            threadsPerThreadgroup: MTLSize(width: 8 * 32, height: 1, depth: 1))
     }
 
     // MARK: On the CPU

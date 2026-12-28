@@ -2,23 +2,29 @@ import simd
 
 /// Adds up the equations for poses and lenses, point by point. Each point is taken out of them right away (Schur complement).
 ///
-/// Keeps its arrays from one point to the next, for there are too many points to ask for memory each time.
+/// Keeps its arrays from one point to the next, for there are too many points to ask for memory each time. This is where solving spends most of its time, so
+/// it handles all unknowns of a pose at once.
 struct PointElimination
 {
-    /// How a pose and the point depend on each other
-    private typealias PoseBlock = (turn: simd_double3x3, shift: simd_double3x3, center: simd_double3x3)
-    /// How a lens and the point do, one column per lens value
-    private typealias LensBlock = (at: Int, rows: simd_double4x3)
+    /// One number per unknown of a pose: turn, shift, and center. The center's are 0 if it isn't solved for.
+    private typealias PoseValues = SIMD8<Double>
+    /// How a pose and the point depend on each other, one column per coordinate of the point
+    private typealias PoseBlock = (x: PoseValues, y: PoseValues, z: PoseValues)
+    /// How a lens and the point do
+    private typealias LensBlock = (at: Int, x: SIMD4<Double>, y: SIMD4<Double>, z: SIMD4<Double>)
 
-    private let matrix: UnsafeMutableBufferPointer<Double>
-    private let right: UnsafeMutableBufferPointer<Double>
-    /// Rows and columns of the matrix
-    private let count: Int
-    private let shifts: Bool
+    /// See `NormalSums`
+    private let pairs: UnsafeMutablePointer<Double>
+    private let lensColumns: UnsafeMutablePointer<Double>
+    private let right: UnsafeMutablePointer<Double>
+    private let poseUnknowns: Int
+    private let lensUnknowns: Int
+    /// Unknowns per pose
+    private let size: Int
 
     /// Of the point at hand
     private var rows: [ObservationRow] = []
-    /// Per row, where the unknowns of its pose and lens begin
+    /// Per row, the number of its pose, and where the unknowns of its lens begin among those of all lenses
     private var poses: [Int] = []
     private var lenses: [Int] = []
     private var poseBlocks: [PoseBlock] = []
@@ -26,12 +32,30 @@ struct PointElimination
     private var lensBlocks: [LensBlock] = []
     private var solvedLensBlocks: [LensBlock] = []
 
-    init(_ matrix: UnsafeMutableBufferPointer<Double>, _ right: UnsafeMutableBufferPointer<Double>, shifts: Bool)
+    /// Only valid within `body`
+    static func add(to sums: NormalSums, _ body: (inout PointElimination) -> Void)
     {
-        self.matrix = matrix
+        sums.pairs.withUnsafeMutableBufferPointer { pairs in
+            sums.lenses.withUnsafeMutableBufferPointer { lenses in
+                sums.right.withUnsafeMutableBufferPointer { right in
+                    var elimination = PointElimination(sums, pairs.baseAddress!, lenses.baseAddress!, right.baseAddress!)
+                    body(&elimination)
+                }
+            }
+        }
+    }
+
+    private init(
+        _ sums: NormalSums, _ pairs: UnsafeMutablePointer<Double>, _ lensColumns: UnsafeMutablePointer<Double>,
+        _ right: UnsafeMutablePointer<Double>
+    )
+    {
+        self.pairs = pairs
+        self.lensColumns = lensColumns
         self.right = right
-        count = right.count
-        self.shifts = shifts
+        poseUnknowns = sums.poseUnknowns
+        lensUnknowns = sums.lensUnknowns
+        size = sums.size
     }
 
     /// Begins with a new point.
@@ -49,7 +73,7 @@ struct PointElimination
     {
         rows.append(row)
         poses.append(pose)
-        lenses.append(lens)
+        lenses.append(lens * 4)
     }
 
     /// Adds the rows since `clear`, without their point.
@@ -65,7 +89,7 @@ struct PointElimination
         }
         for block in lensBlocks
         {
-            solvedLensBlocks.append((block.at, point.inverse * block.rows))
+            solvedLensBlocks.append(Self.solved(block, point.inverse))
         }
         let solved = point.inverse * point.gradient
         for index in poseBlocks.indices
@@ -80,130 +104,106 @@ struct PointElimination
 
     private mutating func addRow(_ row: ObservationRow, _ pose: Int, _ lens: Int)
     {
-        if !lensBlocks.contains(where: { $0.at == lens })
+        let across = values(row.turn.0, row.shift.0, row.center.0)
+        let down = values(row.turn.1, row.shift.1, row.center.1)
+        for k in 0..<size
         {
-            lensBlocks.append((lens, simd_double4x3(0)))
+            addToPair(across * across[k] + down * down[k], NormalSums.pair(pose, pose), k)
+            addToLenses(row.lens.0 * across[k] + row.lens.1 * down[k], pose * size + k, lens)
         }
-        addPose(row, pose)
-        if shifts
+        let pull = across * row.error.x + down * row.error.y
+        for k in 0..<size
         {
-            addCenter(row, pose, lens)
+            right[pose * size + k] -= pull[k]
         }
-        addLens(row, pose, lens)
-        add(-row.gradient(row.turn), pose)
-        add(-row.gradient(row.shift), pose + 3)
+        addLens(row, lens)
         poseBlocks.append(
             (
-                ObservationRow.outer(row.turn, row.point), ObservationRow.outer(row.shift, row.point),
-                ObservationRow.outer(row.center, row.point)
+                across * row.point.0.x + down * row.point.1.x, across * row.point.0.y + down * row.point.1.y,
+                across * row.point.0.z + down * row.point.1.z
             ))
     }
 
-    private func addPose(_ row: ObservationRow, _ pose: Int)
+    private func values(_ turn: SIMD3<Double>, _ shift: SIMD3<Double>, _ center: SIMD3<Double>) -> PoseValues
     {
-        let turnShift = ObservationRow.outer(row.turn, row.shift)
-        add(ObservationRow.outer(row.turn, row.turn), pose, pose)
-        add(turnShift, pose, pose + 3)
-        add(turnShift.transpose, pose + 3, pose)
-        add(ObservationRow.outer(row.shift, row.shift), pose + 3, pose + 3)
+        let solvesCenter = size == 8
+        return PoseValues(turn.x, turn.y, turn.z, shift.x, shift.y, shift.z, solvesCenter ? center.x : 0, solvesCenter ? center.y : 0)
     }
 
-    private func addCenter(_ row: ObservationRow, _ pose: Int, _ lens: Int)
+    private mutating func addLens(_ row: ObservationRow, _ lens: Int)
     {
-        add(ObservationRow.outer(row.center, row.turn), pose + 6, pose, height: 2)
-        add(ObservationRow.outer(row.center, row.shift), pose + 6, pose + 3, height: 2)
-        add(ObservationRow.outer(row.center, row.center), pose + 6, pose + 6, height: 2, width: 2)
-        add(-row.gradient(row.center), pose + 6, height: 2)
         for value in 0..<4
         {
-            for k in 0..<2
-            {
-                matrix[(pose + 6 + k) * count + lens + value] += row.center.0[k] * row.lens.0[value] + row.center.1[k] * row.lens.1[value]
-            }
+            addToLenses(row.lens.0 * row.lens.0[value] + row.lens.1 * row.lens.1[value], poseUnknowns + lens + value, lens)
+            right[poseUnknowns + lens + value] -= row.lens.0[value] * row.error.x + row.lens.1[value] * row.error.y
         }
+        let index = lensBlocks.firstIndex { $0.at == lens } ?? lensBlocks.count
+        if index == lensBlocks.count
+        {
+            lensBlocks.append((lens, .zero, .zero, .zero))
+        }
+        lensBlocks[index].x += row.lens.0 * row.point.0.x + row.lens.1 * row.point.1.x
+        lensBlocks[index].y += row.lens.0 * row.point.0.y + row.lens.1 * row.point.1.y
+        lensBlocks[index].z += row.lens.0 * row.point.0.z + row.lens.1 * row.point.1.z
     }
 
-    private mutating func addLens(_ row: ObservationRow, _ pose: Int, _ lens: Int)
+    private static func solved(_ block: LensBlock, _ inverse: simd_double3x3) -> LensBlock
     {
-        let own = lensBlocks.firstIndex { $0.at == lens }!
-        for value in 0..<4
+        func column(_ k: Int) -> SIMD4<Double>
         {
-            let x = row.lens.0[value]
-            let y = row.lens.1[value]
-            for k in 0..<3
-            {
-                matrix[(pose + k) * count + lens + value] += row.turn.0[k] * x + row.turn.1[k] * y
-                matrix[(pose + 3 + k) * count + lens + value] += row.shift.0[k] * x + row.shift.1[k] * y
-            }
-            for k in 0..<4
-            {
-                matrix[(lens + value) * count + lens + k] += x * row.lens.0[k] + y * row.lens.1[k]
-            }
-            right[lens + value] -= x * row.error.x + y * row.error.y
-            lensBlocks[own].rows[value] += x * row.point.0 + y * row.point.1
+            simd_muladd(
+                block.z, SIMD4(repeating: inverse[2][k]), simd_muladd(block.y, SIMD4(repeating: inverse[1][k]), block.x * inverse[0][k]))
         }
+        return (block.at, column(0), column(1), column(2))
     }
 
     /// Takes what the point explains out of the equations of one pose.
     private func subtractFromPose(_ block: PoseBlock, _ pose: Int, _ inverse: simd_double3x3, _ solved: SIMD3<Double>)
     {
-        let solvedBlock = (turn: block.turn * inverse, shift: block.shift * inverse, center: block.center * inverse)
-        for index in poseBlocks.indices where poses[index] <= pose
-        { // The solver reads only the lower half
-            subtractPosePair(solvedBlock, pose, poseBlocks[index], poses[index])
+        let solvedBlock = (
+            Self.sum(block, inverse[0]), Self.sum(block, inverse[1]), Self.sum(block, inverse[2])
+        )
+        poseBlocks.withUnsafeBufferPointer { others in
+            for index in others.indices where poses[index] <= pose
+            { // The solver reads only the lower half
+                subtractPosePair(solvedBlock, pose, others[index], poses[index])
+            }
         }
         for lens in solvedLensBlocks
         {
             subtractPoseLens(block, pose, lens)
         }
-        add(block.turn * solved, pose)
-        add(block.shift * solved, pose + 3)
-        if shifts
+        let explained = Self.sum(block, solved)
+        for k in 0..<size
         {
-            add(block.center * solved, pose + 6, height: 2)
+            right[pose * size + k] += explained[k]
         }
+    }
+
+    /// The columns of the block, each times one of the factors
+    private static func sum(_ block: PoseBlock, _ factors: SIMD3<Double>) -> PoseValues
+    {
+        simd_muladd(
+            block.z, PoseValues(repeating: factors.z),
+            simd_muladd(block.y, PoseValues(repeating: factors.y), block.x * factors.x))
     }
 
     private func subtractPosePair(_ solved: PoseBlock, _ pose: Int, _ other: PoseBlock, _ otherPose: Int)
     {
-        let turn = other.turn.transpose
-        let shift = other.shift.transpose
-        add(-(solved.turn * turn), pose, otherPose)
-        add(-(solved.turn * shift), pose, otherPose + 3)
-        add(-(solved.shift * turn), pose + 3, otherPose)
-        add(-(solved.shift * shift), pose + 3, otherPose + 3)
-        guard shifts else
+        let pair = NormalSums.pair(pose, otherPose)
+        for k in 0..<size
         {
-            return
+            addToPair(-Self.sum(other, SIMD3(solved.x[k], solved.y[k], solved.z[k])), pair, k)
         }
-        let center = other.center.transpose
-        add(-(solved.center * turn), pose + 6, otherPose, height: 2)
-        add(-(solved.center * shift), pose + 6, otherPose + 3, height: 2)
-        add(-(solved.center * center), pose + 6, otherPose + 6, height: 2, width: 2)
-        add(-(solved.turn * center), pose, otherPose + 6, width: 2)
-        add(-(solved.shift * center), pose + 3, otherPose + 6, width: 2)
     }
 
     private func subtractPoseLens(_ block: PoseBlock, _ pose: Int, _ lens: LensBlock)
     {
-        for value in 0..<4
+        for k in 0..<size
         {
-            let turn = block.turn * lens.rows[value]
-            let shift = block.shift * lens.rows[value]
-            for k in 0..<3
-            {
-                matrix[(pose + k) * count + lens.at + value] -= turn[k]
-                matrix[(pose + 3 + k) * count + lens.at + value] -= shift[k]
-            }
-            guard shifts else
-            {
-                continue
-            }
-            let center = block.center * lens.rows[value]
-            for k in 0..<2
-            {
-                matrix[(pose + 6 + k) * count + lens.at + value] -= center[k]
-            }
+            let x = lens.x * block.x[k]
+            let xy = simd_muladd(lens.y, SIMD4(repeating: block.y[k]), x)
+            addToLenses(-simd_muladd(lens.z, SIMD4(repeating: block.z[k]), xy), pose * size + k, lens.at)
         }
     }
 
@@ -214,31 +214,23 @@ struct PointElimination
         {
             for other in solvedLensBlocks
             {
-                for k in 0..<4
-                {
-                    matrix[(block.at + value) * count + other.at + k] -= simd_dot(block.rows[value], other.rows[k])
-                }
+                addToLenses(
+                    -(other.x * block.x[value] + other.y * block.y[value] + other.z * block.z[value]), poseUnknowns + block.at + value,
+                    other.at)
             }
-            right[block.at + value] += simd_dot(block.rows[value], solved)
+            right[poseUnknowns + block.at + value] += simd_dot(SIMD3(block.x[value], block.y[value], block.z[value]), solved)
         }
     }
 
-    private func add(_ block: simd_double3x3, _ row: Int, _ column: Int, height: Int = 3, width: Int = 3)
+    private func addToPair(_ values: PoseValues, _ pair: Int, _ row: Int)
     {
-        for r in 0..<height
-        {
-            for c in 0..<width
-            {
-                matrix[(row + r) * count + column + c] += block[c][r]
-            }
-        }
+        let at = UnsafeMutableRawPointer(pairs + pair + row * 8)
+        at.storeBytes(of: at.loadUnaligned(as: PoseValues.self) + values, as: PoseValues.self)
     }
 
-    private func add(_ block: SIMD3<Double>, _ row: Int, height: Int = 3)
+    private func addToLenses(_ values: SIMD4<Double>, _ row: Int, _ lens: Int)
     {
-        for k in 0..<height
-        {
-            right[row + k] += block[k]
-        }
+        let at = UnsafeMutableRawPointer(lensColumns + row * lensUnknowns + lens)
+        at.storeBytes(of: at.loadUnaligned(as: SIMD4<Double>.self) + values, as: SIMD4<Double>.self)
     }
 }

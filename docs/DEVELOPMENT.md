@@ -45,9 +45,9 @@ With Pose Match Count at Fast. Rotation errors are against COLMAP's cameras:
 
 | Scene | Photos placed | Largest rotation error | Cameras | Training | PSNR | SSIM |
 |---|---|---|---|---|---|---|
-| Truck | 251 of 251 | 0.57° | 34 s | 20 s | 27.18 | 0.906 |
-| Stump | 125 of 125 | 0.37° | 20 s | 35 s | 28.10 | 0.824 |
-| Bonsai | 292 of 292 | 0.58° | 82 s | 36 s | 33.00 | 0.954 |
+| Truck | 251 of 251 | 0.57° | 28 s | 20 s | 27.18 | 0.906 |
+| Stump | 125 of 125 | 0.37° | 19 s | 38 s | 28.09 | 0.825 |
+| Bonsai | 292 of 292 | 0.58° | 58 s | 37 s | 32.98 | 0.954 |
 
 Training used up to 6.2 GB of GPU memory (Stump).
 

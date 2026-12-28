@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import Testing
+
 @testable import GossamerCore
 
 @Suite struct WholePhotosTests
@@ -9,7 +10,8 @@ import Testing
     @Test func keepsTheSidesOfOnePhotoTogether() throws
     {
         let sides = Panorama.cuts(width: 64)
-        let plain = try photo(), panorama = try photo()
+        let plain = try photo()
+        let panorama = try photo()
         defer { [plain, panorama].forEach { try? FileManager.default.removeItem(at: $0.url) } }
 
         let photos = [plain] + sides.map { PhotoInfo($0, of: panorama) }
@@ -22,8 +24,10 @@ import Testing
     private func photo() throws -> PhotoInfo
     {
         let url = FileManager.default.temporaryDirectory.appending(path: "gossamer-\(UUID().uuidString).png")
-        let context = try #require(CGContext(data: nil, width: 64, height: 32, bitsPerComponent: 8, bytesPerRow: 0,
-                                             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let context = try #require(
+            CGContext(
+                data: nil, width: 64, height: 32, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
         let image = try #require(context.makeImage())
         let destination = try #require(CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil))
         CGImageDestinationAddImage(destination, image, nil)

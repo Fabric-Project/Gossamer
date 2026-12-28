@@ -4,31 +4,55 @@ import Metal
 
 // Trains on a COLMAP scene, then compares renders of the held-out photos with the real ones.
 
-func fail(_ message: String) -> Never {
+func fail(_ message: String) -> Never
+{
     FileHandle.standardError.write(Data((message + "\n").utf8))
     exit(1)
 }
 
-let usage = "usage: gossamer-train <scene folder> [--images images] [--dssim 1] [--coverage 0.7] [--seed 0] [--ppisp 1] [--output splats.ply] [--renders folder] [--profile 1] [--sparse folder with .bin files] [--degree 3] [--splats count] [--steps 1000] [--density 0.5]"
+let usage =
+    "usage: gossamer-train <scene folder> [--images images] [--dssim 1] [--coverage 0.7] [--seed 0] [--ppisp 1] [--output splats.ply] [--renders folder] [--profile 1] [--sparse folder with .bin files] [--degree 3] [--splats count] [--steps 1000] [--density 0.5]"
 var arguments = Array(CommandLine.arguments.dropFirst())
 var values: [String: String] = [:]
 var folder: String?
-while let argument = arguments.first {
+while let argument = arguments.first
+{
     arguments.removeFirst()
-    if argument.hasPrefix("--") {
-        guard ["--images", "--dssim", "--coverage", "--seed", "--ppisp", "--output", "--renders", "--profile", "--sparse", "--degree", "--splats", "--steps", "--density"].contains(argument), let value = arguments.first else { fail(usage) }
+    if argument.hasPrefix("--")
+    {
+        guard
+            [
+                "--images", "--dssim", "--coverage", "--seed", "--ppisp", "--output", "--renders", "--profile", "--sparse", "--degree",
+                "--splats", "--steps", "--density"
+            ].contains(argument), let value = arguments.first
+        else
+        {
+            fail(usage)
+        }
         arguments.removeFirst()
         values[argument] = value
-    } else {
+    }
+    else
+    {
         folder = argument
     }
 }
-@MainActor func number(_ name: String, _ fallback: Float) -> Float {
-    guard let text = values[name] else { return fallback }
-    guard let value = Float(text) else { fail("\(name) needs a number\n\(usage)") }
+@MainActor func number(_ name: String, _ fallback: Float) -> Float
+{
+    guard let text = values[name] else
+    {
+        return fallback
+    }
+    guard let value = Float(text) else
+    {
+        fail("\(name) needs a number\n\(usage)")
+    }
     return value
 }
-guard let folder else { fail(usage) }
+guard let folder else
+{
+    fail(usage)
+}
 var options = TrainingOptions()
 options.loss.dssim = number("--dssim", 1)
 options.loss.l1 = 1 - options.loss.dssim
@@ -38,54 +62,79 @@ options.learnsCameras = number("--ppisp", 0) != 0
 options.degree = Int(number("--degree", 3))
 options.steps = Int(number("--steps", 1000))
 options.density = Double(number("--density", 0.5))
-if values["--splats"] != nil { options.splats = max(Int(number("--splats", 0)), 1) }
+if values["--splats"] != nil
+{
+    options.splats = max(Int(number("--splats", 0)), 1)
+}
 
-do {
+do
+{
     var clock = Date()
-    func lap() -> Double { defer { clock = Date() }; return Date().timeIntervalSince(clock) }
-    let scene = try ColmapScene(folder: URL(fileURLWithPath: folder), images: values["--images"] ?? "images",
-                                sparse: values["--sparse"].map { URL(fileURLWithPath: $0) })
+    func lap() -> Double
+    {
+        defer { clock = Date() }
+        return Date().timeIntervalSince(clock)
+    }
+    let scene = try ColmapScene(
+        folder: URL(fileURLWithPath: folder), images: values["--images"] ?? "images",
+        sparse: values["--sparse"].map { URL(fileURLWithPath: $0) })
     let trainer = try Trainer(device: MTLCreateSystemDefaultDevice()!, scene: scene, options: options)
     print(String(format: "loaded %d photos and %d points in %.1f s", scene.train.count, scene.points.count, lap()))
     var before: [String: Double] = [:]
     try trainer.train(profile: values["--profile"] != nil) { p in
-        if values["--profile"] != nil, [200, 400, 600, 800, 999].contains(p.iteration) {
+        if values["--profile"] != nil, [200, 400, 600, 800, 999].contains(p.iteration)
+        {
             let now = trainer.stageMilliseconds
             let spent = now.merging(before) { total, earlier in total - earlier }.sorted { $0.value > $1.value }
             print("GPU ms since the last report: " + spent.map { "\($0.key) \(Int($0.value))" }.joined(separator: ", "))
             before = now
         }
-        if p.iteration % 100 == 0 || p.iteration == p.iterations - 1 { print(String(format: "%4d  %8d splats  %6.1f s", p.iteration, p.splatCount, p.seconds)) }
+        if p.iteration % 100 == 0 || p.iteration == p.iterations - 1
+        {
+            print(String(format: "%4d  %8d splats  %6.1f s", p.iteration, p.splatCount, p.seconds))
+        }
     }
-    print(String(format: "trained in %.1f s, GPU memory %.1f GB", lap(), Double(MTLCreateSystemDefaultDevice()!.currentAllocatedSize) / 1e9))
-    if let path = values["--output"] {
+    print(
+        String(format: "trained in %.1f s, GPU memory %.1f GB", lap(), Double(MTLCreateSystemDefaultDevice()!.currentAllocatedSize) / 1e9))
+    if let path = values["--output"]
+    {
         try trainer.write(to: URL(fileURLWithPath: path))
         print(String(format: "saved \(path) in %.1f s", lap()))
     }
     let lenses = try scene.test.map { try trainer.lens(of: $0.url) }
     try trainer.learnControllers()
     let renders = try zip(scene.test, lenses).map { try trainer.render($0.camera, lens: $1) }
-    if let path = values["--renders"] {
+    if let path = values["--renders"]
+    {
         let directory = URL(fileURLWithPath: path)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        for (view, render) in zip(scene.test, renders) {
+        for (view, render) in zip(scene.test, renders)
+        {
             try render.writePNG(to: directory.appending(path: view.url.deletingPathExtension().lastPathComponent + ".png"))
         }
         _ = lap()
     }
     let quality = try concurrentQuality(scene.test.map(\.url), renders)
     let count = Double(quality.count)
-    print(String(format: "%d held-out photos: PSNR %.2f dB, SSIM %.3f  (%.1f s)", quality.count,
-                 quality.reduce(0) { $0 + $1.psnr } / count, quality.reduce(0) { $0 + $1.ssim } / count, lap()))
-} catch {
+    print(
+        String(
+            format: "%d held-out photos: PSNR %.2f dB, SSIM %.3f  (%.1f s)", quality.count,
+            quality.reduce(0) { $0 + $1.psnr } / count, quality.reduce(0) { $0 + $1.ssim } / count, lap()))
+}
+catch
+{
     fail("\(error)")
 }
 
-func concurrentQuality(_ urls: [URL], _ renders: [Photo]) throws -> [ImageQuality] {
+func concurrentQuality(_ urls: [URL], _ renders: [Photo]) throws -> [ImageQuality]
+{
     let lock = NSLock()
     nonisolated(unsafe) var results: [ImageQuality?] = Array(repeating: nil, count: urls.count)
     DispatchQueue.concurrentPerform(iterations: urls.count) { i in
-        guard let photo = try? Photo(contentsOf: urls[i]) else { return }
+        guard let photo = try? Photo(contentsOf: urls[i]) else
+        {
+            return
+        }
         let quality = ImageQuality(renders[i], photo)
         lock.withLock { results[i] = quality }
     }

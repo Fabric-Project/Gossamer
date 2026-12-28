@@ -63,9 +63,6 @@ Open `Gossamer.xcodeproj` and run it.
 **For good results,** take 50 or more photos from all around, each overlapping a lot with the next. With fewer, some may be left
 out.
 
-**Known issue:** cameras can settle into a slightly bent path that still fits the photos well. We saw it in one of eight versions
-of a test movie.
-
 ### Comparing settings
 
 Turn on **Hold Out**: 1 in 8 photos then stays out of training, and Gossamer shows how well the splat matches those. The match with photos
@@ -76,8 +73,8 @@ it learned from is always higher, and says little about new views.
 1. **Rough cameras.** VGGT-μ guesses the cameras of up to 100 photos, and tells which photos look alike.
 2. **Exact cameras.** Details matched between similar photos (SIFT) place the rest. Bundle adjustment then solves for all cameras,
    lenses and points together.
-3. **Training.** InstantGS's schedule turns the points into a splat in 1,000 steps, or 2,000 or 3,000
-   for more detail.
+3. **Training.** InstantGS's schedule turns the points into a splat. The number of steps fits the number of photos: 4 for each,
+   and at least 1,000.
 
 Images, matching, the network and training all run on the GPU, through Metal and MPSGraph.
 [Development](docs/DEVELOPMENT.md) has the details, command-line tools and tests.

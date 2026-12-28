@@ -21,5 +21,7 @@ import Synchronization
         case finished(splats: Int, match: Double, heldMatch: Double?, loss: Double)
         case failed(String)
         case stopped
+        /// The splat of a project is there
+        case opened(SavedSplat)
     }
 }

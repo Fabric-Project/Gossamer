@@ -1,0 +1,46 @@
+#if os(macOS) // Moving splats are only made on Macs.
+    extension MovieSet
+    {
+        /// Seconds into each movie at which the last one starts, and what told. `wanted` leaves no choice.
+        static func lineUp(_ tracks: [MovieTracks], by wanted: Clock?) throws -> (starts: [Double], clock: Clock)
+        {
+            if wanted == .firstFrames
+            {
+                return (tracks.map { _ in 0 }, .firstFrames)
+            }
+            let heard = wanted == .timecode ? nil : SoundAligner.align(tracks.map(\.sound))
+            let codes = wanted == .sound ? [] : tracks.compactMap(\.timecode)
+            let stated = codes.count == tracks.count ? fromLast(codes) : nil
+            // Timecode is exact if the cameras' clocks were set together, and far off if not. Sound takes a few ms per meter.
+            if let stated, heard.map({ zip($0, stated).allSatisfy { abs($0 - $1) < 0.05 } }) ?? true
+            {
+                return (stated, .timecode)
+            }
+            guard let heard else
+            {
+                throw GossamerError.scene(
+                    "Gossamer couldn't line up these movies in time. They need sound from the same moment, or matching timecode")
+            }
+            return (heard, .sound)
+        }
+
+        /// Turns the time of day at which each started into seconds until the last one did.
+        private static func fromLast(_ times: [Double]) -> [Double]
+        {
+            let last = times.max()!
+            return times.map { last - $0 }
+        }
+
+        /// The same movies, but one of them started `frames` of its frames later than thought. Nil if they then show nothing in common.
+        public func nudging(_ movie: Int, by frames: Int) -> MovieSet?
+        {
+            var starts = starts
+            starts[movie] -= Double(frames) / frameRates[movie]
+            var nudges = nudges
+            nudges[movie] += frames
+            let least = starts.min()!
+            return try? MovieSet(
+                movies, starts: starts.map { $0 - least }, lengths: lengths, frameRates: frameRates, clock: clock, nudges: nudges)
+        }
+    }
+#endif

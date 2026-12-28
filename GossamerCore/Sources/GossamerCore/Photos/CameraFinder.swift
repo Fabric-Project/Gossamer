@@ -18,11 +18,11 @@ public final class CameraFinder
     /// The network's cameras of the last call, in pixels of the full photos.
     public private(set) var guesses: [(photo: Int, camera: Camera)] = []
 
-    /// Starts reading the model in the background, if `photos` need it.
-    public init(device: MTLDevice, model: URL, settings: Settings = Settings(), size: Int = 256, photos: [PhotoInfo] = []) throws
+    /// Starts reading the model in the background, if `photos` need it. Without `isNeeded`, only once it is.
+    public init(device: MTLDevice, model: URL, settings: Settings = Settings(), size: Int = 256, photos: [PhotoInfo] = [], isNeeded: Bool = true) throws
     {
         load = { try VGGTMu(device: device, weights: model, size: size) }
-        network = settings.usesPoses && Self.areFromTakes(photos) ? nil : try load()
+        network = !isNeeded || settings.usesPoses && Self.areFromTakes(photos) ? nil : try load()
         refiner = try CameraRefiner(device: device)
         self.settings = settings
     }

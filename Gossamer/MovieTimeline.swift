@@ -55,7 +55,7 @@ struct MovieTimeline: View
             }
         }
         .background(Color(nsColor: .windowBackgroundColor))
-        .task(id: session.clipStart) { if skimmer.place == nil { rest() } }
+        .task(id: movies.starts + [session.clipStart]) { if skimmer.place == nil { rest() } }
     }
 
     /// Points per second
@@ -79,16 +79,16 @@ struct MovieTimeline: View
     private var header: some View
     {
         HStack(spacing: 12) {
-            if case .choosing = session.phase
-            {
-                AddRemoveButtons(session: session)
-            }
             Spacer()
             if session.isReading
             {
                 ReadingBar(session: session)
             }
-            if isChoosing
+            if isChoosing, let selected = session.selection, movies.nudges.indices.contains(selected)
+            {
+                Nudger(session: session, movies: movies, movie: selected)
+            }
+            else if isChoosing
             {
                 Text("Drag the yellow part, or press I and O to set where it starts and ends").foregroundStyle(.tertiary).lineLimit(1)
             }

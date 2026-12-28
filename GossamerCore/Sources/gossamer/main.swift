@@ -14,8 +14,10 @@ let usage = """
                 [--hold-out 8] [--dssim 1] [--coverage 0.7] [--colmap scene folder] [--images images] [--cameras folder] [--colors off]
                 [--matches fast|balanced|high] [--retries 0|1|2] [--steps count] [--train off] [--lens automatic|normal|fisheye|360]
                 [--frames count] [--degree 0|1|2|3] [--splats count] [--density 0.5] [--lidar off] [--motion off] [--poses off] [--phone on]
+                [--use-cameras folder] [--refine steps]
     --hold-out leaves every nth photo out of training and compares it with a render. --colmap compares the cameras with COLMAP's.
-    --cameras saves the cameras in COLMAP's format. --matches is how many details are compared to find the cameras, and
+    --cameras saves the cameras in COLMAP's format, and --use-cameras takes them from such a folder instead of looking for them. --refine goes
+    on with the finished splat for some more steps. --matches is how many details are compared to find the cameras, and
     --retries how often photos that could not be tied to the rest are placed again. --steps is how long to train, 4 per photo if not given.
     --frames is how many to take of a movie, --degree how much colors may depend on the direction, --splats how many to aim for,
     and --density 0 to 1 a quarter to four times as many as the photos ask for.
@@ -68,7 +70,7 @@ while let argument = arguments.first
             [
                 "--model", "--size", "--output", "--limit", "--hold-out", "--dssim", "--coverage", "--colmap", "--images", "--cameras",
                 "--colors", "--matches", "--retries", "--steps", "--density", "--train", "--lens", "--frames", "--degree", "--splats",
-                "--lidar", "--motion", "--poses", "--phone"
+                "--lidar", "--motion", "--poses", "--phone", "--use-cameras", "--refine"
             ].contains(argument),
             let value = arguments.first
         else
@@ -200,7 +202,17 @@ do
     }
     print(String(format: "%d photos, estimated %.0f s", photos.count, SplatJob.estimate(photos: photos, settings: settings)))
 
-    let job = try SplatJob(device: device, photos: photos, model: URL(fileURLWithPath: model), settings: settings)
+    let fit = try values["--use-cameras"].flatMap { try KnownCameras.read(in: [URL(fileURLWithPath: $0)])?.fit(photos) }
+    if let fit
+    {
+        print("\(fit.matched) of \(fit.total) photos have a camera in the file" + (fit.isGuess ? ", going by parts of their names" : ""))
+    }
+    else if let path = values["--use-cameras"]
+    {
+        fail("\(path) has no cameras in it")
+    }
+    let job = try SplatJob(
+        device: device, photos: photos, model: URL(fileURLWithPath: model), settings: settings, known: fit?.reconstruction)
     let found = try job.findCameras()
     print(
         job.timings.map { String(format: "\($0.part) %.1f s", $0.seconds) }.joined(separator: ", ")
@@ -248,9 +260,7 @@ do
     }
     if let path = values["--cameras"]
     {
-        try ColmapScene.write(
-            views: found.shots.map { .init(url: photos[$0.photo].url, camera: $0.camera) }, points: found.points,
-            to: URL(fileURLWithPath: path))
+        try found.save(to: URL(fileURLWithPath: path), photos: photos)
     }
     if values["--train"] == "off"
     {
@@ -259,29 +269,41 @@ do
     let wholePhotos = PhotoInfo.wholePhotos(photos, among: Array(photos.indices))
     let heldOut = holdOutInterval.map { interval in stride(from: 0, to: wholePhotos.count, by: interval).flatMap { wholePhotos[$0] } } ?? []
     let (trainer, held) = try job.makeTrainer(found, holdOut: Set(heldOut))
-    job.log.filter { $0.hasPrefix("LiDAR") }.forEach { print("  " + $0) }
-    try job.train(trainer)
-    print(
-        job.timings.suffix(2).map { String(format: "\($0.part) %.1f s", $0.seconds) }.joined(separator: ", ")
-            + String(format: ", %d splats, GPU memory %.1f GB", trainer.splatCount, Double(device.currentAllocatedSize) / 1e9))
-    if let path = values["--output"]
+    func compare(_ when: String) throws
     {
-        try trainer.write(to: URL(fileURLWithPath: path))
-    }
-    print(String(format: "done after %.1f s", Date().timeIntervalSince(start)))
-    let measuring = Date()
-    let match = try trainer.photoMatch()
-    print(String(format: "photos used for training: PSNR %.2f dB, measured in %.1f s", match, Date().timeIntervalSince(measuring)))
-    if !held.isEmpty
-    {
+        let measuring = Date()
+        let match = try trainer.photoMatch()
+        print(String(format: "\(when): photos used for training: PSNR %.2f dB, measured in %.1f s", match, Date().timeIntervalSince(measuring)))
+        guard !held.isEmpty else
+        {
+            return
+        }
         try trainer.learnControllers()
         let quality = try held.map { ImageQuality(try trainer.render($0), $0.image.photo) }
         let count = Double(quality.count)
         print(
             String(
-                format: "%d held-out photos: PSNR %.2f dB, SSIM %.3f", quality.count, quality.reduce(0) { $0 + $1.psnr } / count,
+                format: "\(when): %d held-out photos: PSNR %.2f dB, SSIM %.3f", quality.count, quality.reduce(0) { $0 + $1.psnr } / count,
                 quality.reduce(0) { $0 + $1.ssim } / count))
     }
+    job.log.filter { $0.hasPrefix("LiDAR") }.forEach { print("  " + $0) }
+    try job.train(trainer)
+    print(
+        job.timings.suffix(2).map { String(format: "\($0.part) %.1f s", $0.seconds) }.joined(separator: ", ")
+            + String(format: ", %d splats, GPU memory %.1f GB", trainer.splatCount, Double(device.currentAllocatedSize) / 1e9))
+    if let steps = count("--refine", 100...)
+    {
+        try compare("before refining")
+        let start = Date()
+        try trainer.refine(steps: steps)
+        print(String(format: "refined for %.1f s", Date().timeIntervalSince(start)))
+    }
+    if let path = values["--output"]
+    {
+        try trainer.write(to: URL(fileURLWithPath: path))
+    }
+    print(String(format: "done after %.1f s", Date().timeIntervalSince(start)))
+    try compare("done")
 }
 catch
 {

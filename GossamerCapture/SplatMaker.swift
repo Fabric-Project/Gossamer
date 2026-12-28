@@ -148,7 +148,7 @@ import os
         step = .working(refines ? "Refining cameras" : "Finding cameras", 0, remaining: 0)
         let engine = SplatEngine(viewport: viewport)
         self.engine = engine
-        engine.start(.photos(photos, options.settings(photos: photos.count))) { [weak self] event in
+        engine.start(.photos(photos, options.settings(photos: photos.count), nil)) { [weak self] event in
             Task { @MainActor in
                 guard let self, self.engine === engine else
                 {

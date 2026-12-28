@@ -11,24 +11,28 @@
         public let frameCount: Int, frameRate: Double
         private let gpu: GPU, processor: ImageProcessor, finder: CameraFinder, people: People, moving: MovingGPU
         private var rooms: [MovieSet.Room] = [], estimate: Estimate
+        private let known: Reconstruction?
         /// Seconds per part so far, and what was found along the way.
         public private(set) var timings: [(part: String, seconds: Double)] = [], log: [String] = []
 
-        public init(device: MTLDevice, movies: MovieSet, cameraModel: URL, settings: MovieSettings = MovieSettings()) throws
+        /// With `known` cameras, those are used instead of looking for them.
+        public init(device: MTLDevice, movies: MovieSet, cameraModel: URL, settings: MovieSettings = MovieSettings(), known: Reconstruction? = nil)
+            throws
         {
             gpu = try GPU(device: device)
             processor = try ImageProcessor(gpu: gpu)
-            finder = try CameraFinder(device: device, model: cameraModel)
+            finder = try CameraFinder(device: device, model: cameraModel, isNeeded: known == nil)
             people = try People(gpu: gpu)
             moving = try MovingGPU(gpu: gpu)
             self.movies = movies
             self.settings = settings
+            self.known = known
             (frameCount, frameRate) = Self.frames(movies, settings)
             guard frameCount >= 2 else
             {
                 throw GossamerError.scene("the movies end before the part that was chosen")
             }
-            estimate = Self.estimate(movies, settings)
+            estimate = Self.estimate(movies, settings, isPlaced: known != nil)
         }
 
         private static func frames(_ movies: MovieSet, _ settings: MovieSettings) -> (count: Int, rate: Double)
@@ -38,12 +42,12 @@
             return (Int(max(min(settings.length, movies.length - settings.start), 0) * rate + 0.01), rate)
         }
 
-        private static func estimate(_ movies: MovieSet, _ settings: MovieSettings) -> Estimate
+        private static func estimate(_ movies: MovieSet, _ settings: MovieSettings, isPlaced: Bool) -> Estimate
         {
             let photos = Double(frames(movies, settings).count * movies.movies.count)
             let count = Double(movies.movies.count)
             return Estimate(planned: [
-                1.5 * count + 1.9 * count * (count - 1), 8 + 0.06 * photos,
+                1.5 * count + (isPlaced ? 0 : 1.9 * count * (count - 1)), 8 + 0.06 * photos,
                 24 * Double(settings.training.steps) / 1000 * Estimate.splatTime(settings.training)
             ]) // Each camera is compared with each other one
         }
@@ -55,9 +59,9 @@
         }
 
         /// Seconds the whole job will take, before it starts.
-        public static func estimate(movies: MovieSet, settings: MovieSettings) -> Double
+        public static func estimate(movies: MovieSet, settings: MovieSettings, isPlaced: Bool = false) -> Double
         {
-            estimate(movies, settings).total
+            estimate(movies, settings, isPlaced: isPlaced).total
         }
 
         /// Bytes that the frames take while training, if they are as large as `still`.
@@ -84,9 +88,29 @@
                 rooms = try movies.emptyRooms(people: people, moving)
             }
             timings = [("empty rooms", Date().timeIntervalSince(start))]
+            if let known
+            {
+                return try use(known)
+            }
             let found = try finder.find(movies, rooms: rooms) { try self.report(.findingCameras, 0.15 + 0.85 * $0, to: report) }
             timings += finder.timings
             log = finder.log
+            return found
+        }
+
+        /// Cameras from a file are compared with the empty rooms first. Those that were found here fit already.
+        private func use(_ known: Reconstruction) throws -> Reconstruction
+        {
+            let photos = PhotoSet(rooms.map(\.info), decoded: rooms.map(\.photo), processor: processor)
+            let start = Date()
+            let found =
+                try known.needsCheck
+                ? CameraCheck(gpu: gpu).run(known, slanted: true) { chosen in
+                    var images: [PixelImage] = []
+                    try photos.resized(chosen, longestSide: CameraCheck.size) { images += $0.map(\.image) }
+                    return images
+                } : known
+            timings.append(("check cameras", Date().timeIntervalSince(start)))
             return found
         }
 
@@ -108,7 +132,9 @@
                 timings += preparation.timings
                 log += preparation.log
             }
-            return try preparation.makeTrainer { try self.report(.preparing, $0, to: report) }
+            let ready = try preparation.makeTrainer { try self.report(.preparing, $0, to: report) }
+            ready.trainer.origin = all.origin
+            return ready
         }
 
         /// Step 3. `report` runs between iterations, where it may also draw.

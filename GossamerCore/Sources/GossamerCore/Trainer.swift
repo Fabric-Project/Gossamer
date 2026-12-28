@@ -10,14 +10,18 @@ public final class Trainer
     let gpu: GPU
     let rasterizer: Rasterizer
     private let processor: ImageProcessor
-    let state: TrainingState
+    private(set) var state: TrainingState
     private let loss: Loss
     private let optimizer: Optimizer
     private let detail: Detail
     /// One per iteration so far, except the one the GPU works on
     private var losses: [Double] = []
     private var lastBatch = 0
-    private let schedule: Schedule
+    private var schedule: Schedule
+    /// Steps of earlier rounds
+    private var stepsDone = 0
+    /// See `Reconstruction.origin`.
+    var origin: Placement?
     private let radius: Float
     /// Every photo at 1/1, 1/2 and 1/4 size.
     private let targets: [[Target]]
@@ -32,7 +36,7 @@ public final class Trainer
     private var stack: [Int] = []
     private var averages: MTLBuffer?
     /// If `learnsCameras`
-    let cameras: PPISP?
+    private(set) var cameras: PPISP?
     private let fisheyeLenses: Set<Int>
     private var controllers: [Int: PPISPController] = [:]
     private var lensNumbers: [PhotoInfo.Lens: Int] = [:]
@@ -73,7 +77,7 @@ public final class Trainer
         loss = try Loss(gpu: gpu)
         optimizer = try Optimizer(gpu: gpu)
         detail = try Detail(gpu: gpu)
-        radius = ColmapScene.radius(of: photos.map(\.camera))
+        radius = photos.isEmpty ? 1 : ColmapScene.radius(of: photos.map(\.camera))
         random = SeededRandom(state: options.seed)
         let images = photos.map(\.image)
         let levels = [images, try processor.shrink(images, by: 2), try processor.shrink(images, by: 4)]
@@ -114,6 +118,17 @@ public final class Trainer
     }
 
     public var splatCount: Int { state.model.count }
+    var photoCount: Int { targets.count }
+
+    /// Goes on from other splats, as if there had been no steps yet.
+    func replace(_ state: TrainingState, cameras: PPISP?)
+    {
+        self.state = state
+        self.cameras = cameras
+        averages = nil
+        controllers = [:]
+        stepsDone = 0
+    }
 
     /// Milliseconds of GPU time per stage so far. Only recorded while training with `profile`.
     public var stageMilliseconds: [String: Double]
@@ -128,6 +143,7 @@ public final class Trainer
         gpu.isDeferred = !profile
         defer { gpu.isDeferred = false }
         let start = Date()
+        defer { stepsDone += schedule.iterations - 1 }
         for i in 1..<schedule.iterations
         {
             try autoreleasepool { try step(i) } // Or replaced buffers stay until training ends
@@ -139,6 +155,15 @@ public final class Trainer
         try gpu.commit(wait: true)
         noteLoss()
         applyAverages()
+    }
+
+    /// Goes on with a trained splat for some steps, at full size and in small moves. The number of splats stays as it is. If `progress` throws,
+    /// the splat is as good as it was by then.
+    public func refine(steps: Int, progress: (TrainingProgress) throws -> Void = { _ in }) throws
+    {
+        schedule = Schedule(iterations: max(steps, 100) + 1, maxDegree: schedule.maxDegree, refines: true)
+        averages = nil
+        try train(progress: progress)
     }
 
     /// Mean loss of the last `count` iterations.
@@ -200,7 +225,7 @@ public final class Trainer
             penalties.fade = options.fade
         }
         try optimizer.encodeStep(
-            state, passes: passes, rasterizer: rasterizer, step: i, rates: schedule.rates(i, radius: radius),
+            state, passes: passes, rasterizer: rasterizer, step: stepsDone + i, rates: schedule.rates(i, radius: radius),
             penalties: penalties, collectsStatistics: schedule.collectsDensityStatistics(i))
         if let averages
         {

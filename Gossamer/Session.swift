@@ -15,32 +15,13 @@ import UniformTypeIdentifiers
     var size = TrainingSize.balanced
     /// How long to train. The number of photos then tells how many steps that is.
     var stepsPerPhoto = TrainingOptions.usualStepsPerPhoto
-    var lens = LensKind.automatic
-    {
-        didSet
-        {
-            if lens != oldValue
-            {
-                arrange()
-            }
-        }
-    }
-    /// The lens that `photos` are cut for. Differs from `lens` until they are cut again.
-    private var arrangedLens = LensKind.automatic
+    /// What was dropped but not confirmed yet. Covers everything else while it is there.
+    private(set) var draft: ImportDraft?
+    /// What `photos` and `movies` came from, and how
+    private(set) var imported: ImportDraft?
     var matches = MatchCount.fast
     /// How often photos that could not be tied to the rest are placed again.
     var retries = 1
-    /// How many frames to take of a movie, or nil to go by how far the camera moves.
-    var frames: Int?
-    {
-        didSet
-        {
-            if frames != oldValue
-            {
-                pickFrames()
-            }
-        }
-    }
     /// The highest degree of spherical harmonics.
     var degree = 3
     /// See `TrainingOptions.density`.
@@ -65,8 +46,18 @@ import UniformTypeIdentifiers
         didSet
         {
             movieFrames =
-                movies.map { set in set.movies.indices.map { MovieFrames(set.movies[$0], start: set.starts[$0], length: set.lengths[$0]) } }
-                ?? []
+                movies.map { set in
+                    // Nudging keeps the movies, and only moves some.
+                    let known = set.movies == oldValue?.movies ? movieFrames : []
+                    return set.movies.indices.map { i in
+                        guard known.indices.contains(i) else
+                        {
+                            return MovieFrames(set.movies[i], start: set.starts[i], length: set.lengths[i])
+                        }
+                        known[i].move(to: set.starts[i])
+                        return known[i]
+                    }
+                } ?? []
         }
     }
     /// Small pictures of each movie
@@ -83,9 +74,6 @@ import UniformTypeIdentifiers
         }
     }
     var clipLength = 2.0
-    /// Why the movies that were dropped can't make a splat that moves.
-    private(set) var movieProblem: String?
-    private(set) var problemMovies: [URL] = []
     /// Whether there is a moving splat to play, and whether it plays.
     private(set) var hasClip = false
     var isPlaying = true { didSet { viewport.play(isPlaying) } }
@@ -118,6 +106,21 @@ import UniformTypeIdentifiers
     private(set) var heldMatch: Double?
     var heldCount: Int { statuses.count { $0 == .heldOut } }
     private(set) var isSaved = false
+    private(set) var isExported = false
+    /// Cameras that came along with the photos or movies
+    private(set) var given: CameraFit?
+    /// The last cameras that Gossamer worked out, and for what
+    private(set) var solved: (key: CameraKey, found: Reconstruction)?
+    /// Whether the splat that is being made, or was, didn't need its cameras found
+    private(set) var usedKnown = false
+    /// Whether it goes on with a finished splat
+    private(set) var isRefining = false
+    /// Where all of this was saved, or opened from, and whether there is a splat in it
+    private(set) var project: URL?
+    private(set) var projectHasSplat = false
+    private(set) var isOpening = false
+    /// A splat that moves needs all its frames prepared to go on, which a project doesn't have.
+    private var wasOpened = false
     private(set) var isExporting = false
     var exportError: String?
 
@@ -190,7 +193,9 @@ import UniformTypeIdentifiers
 
     var estimate: Double
     {
-        movies.map { MovieJob.estimate(movies: $0, settings: movieSettings) } ?? SplatJob.estimate(photos: photos, settings: settings)
+        let isPlaced = knownCameras != nil
+        return movies.map { MovieJob.estimate(movies: $0, settings: movieSettings, isPlaced: isPlaced) }
+            ?? SplatJob.estimate(photos: photos, settings: settings, isPlaced: isPlaced)
     }
     /// Seconds that the moving splat lasts. The movies may end before the chosen length.
     var playLength: Double { movies.map { min(clipLength, $0.length - clipStart) } ?? 0 }
@@ -230,6 +235,178 @@ import UniformTypeIdentifiers
     func status(_ photo: Int) -> PhotoStatus
     {
         statuses.indices.contains(photo) ? statuses[photo] : .waiting
+    }
+
+    // MARK: Cameras
+
+    /// Cameras that need not be found any more
+    var knownCameras: Reconstruction?
+    {
+        if let given
+        {
+            return given.reconstruction
+        }
+        guard let solved, solved.key == CameraKey(self) else
+        {
+            return nil
+        }
+        return solved.found
+    }
+
+    /// Where they came from
+    var cameraSource: (name: String, explanation: String)?
+    {
+        if let given, let known = imported?.check?.known
+        {
+            return ("From \(known.tool)", "The cameras of \(given.matched) of \(count(given.total)) are known already.")
+        }
+        return knownCameras == nil ? nil : ("From Last Time", "Nothing changed that the cameras depend on, so they are used again.")
+    }
+
+    func forgetCameras()
+    {
+        given = nil
+        solved = nil
+        imported?.usesCameras = false
+    }
+
+    private var cameras: Reconstruction? { found ?? knownCameras }
+    var canSaveCameras: Bool { !isWorking && !isExporting && !isReading && draft == nil && cameras != nil }
+
+    /// Asks for a folder, and saves where the pictures were taken for other tools, and for going on later.
+    func saveCameras()
+    {
+        guard canSaveCameras, let cameras else
+        {
+            return
+        }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "\(suggestedName) Cameras"
+        panel.message = "Saves a folder that COLMAP can read. Drop it into Gossamer to go on from here."
+        panel.prompt = "Save Cameras"
+        guard panel.runModal() == .OK, let url = panel.url else
+        {
+            return
+        }
+        do
+        {
+            try save(cameras, to: url)
+        }
+        catch
+        {
+            exportError = error.localizedDescription
+        }
+    }
+
+    func save(_ cameras: Reconstruction, to folder: URL) throws
+    {
+        try cameras.save(to: folder, photos: photos, isMoving: movies != nil, use: use)
+    }
+
+    private var use: SavedCameras.Use
+    {
+        var use = SavedCameras.Use()
+        use.lens = imported?.lens.rawValue
+        use.frames = imported?.frames
+        use.clock = movies?.clock.rawValue
+        use.nudges = movies?.nudges
+        use.settings = savedSettings
+        return use
+    }
+
+    /// Saves a project, with the splat if there is one.
+    func save(to url: URL, copiesMedia: Bool)
+    {
+        guard canSaveCameras, let cameras else
+        {
+            return
+        }
+        isExporting = true
+        let hasSplat = isFinished
+        let done: @Sendable (String?) -> Void = { [weak self] problem in
+            Task { @MainActor in self?.saved(url, hasSplat: hasSplat, problem) }
+        }
+        let (photos, use, isMoving) = (photos, use, movies != nil)
+        if hasSplat, let engine
+        {
+            let results = SavedSplat.Results(match: photoMatch ?? 0, heldMatch: heldMatch, loss: finalLoss ?? 0, seconds: duration)
+            engine.save(cameras, to: url, photos: photos, use: use, results: results, copiesMedia: copiesMedia, done: done)
+            return
+        }
+        Task.detached {
+            let result = Result { try cameras.save(to: url, photos: photos, isMoving: isMoving, use: use, copiesMedia: copiesMedia) }
+            if case .failure(let error) = result { done(error.localizedDescription) } else { done(nil) }
+        }
+    }
+
+    private func saved(_ url: URL, hasSplat: Bool, _ problem: String?)
+    {
+        isExporting = false
+        exportError = problem
+        if problem == nil
+        {
+            project = url
+            projectHasSplat = hasSplat
+            isSaved = isSaved || hasSplat
+            NSDocumentController.shared.noteNewRecentDocumentURL(url)
+        }
+    }
+
+    /// Nudges and settings from when the cameras were saved, if they brought the photos or movies along
+    private func reopen()
+    {
+        guard let check = imported?.check, check.isReopened, let use = check.known?.saved?.use else
+        {
+            return
+        }
+        for (movie, frames) in (use.nudges ?? []).enumerated() where frames != 0 && movie < movies?.movies.count ?? 0
+        {
+            movies = movies?.nudging(movie, by: frames) ?? movies
+        }
+        useSettings(use.settings)
+        guard let known = check.known, known.folder.pathExtension == SavedCameras.projectExtension else
+        {
+            return
+        }
+        project = known.folder
+        projectHasSplat = known.saved?.splat != nil
+        if let splat = known.saved?.splat, let given, !given.isGuess
+        {
+            show(splat, in: known.folder, given.reconstruction)
+        }
+    }
+
+    /// Goes right to the finished splat of a project.
+    private func show(_ splat: SavedSplat, in folder: URL, _ cameras: Reconstruction)
+    {
+        engine?.stop()
+        forgetResult()
+        var found = cameras
+        found.needsCheck = false // The splat already fits them.
+        phase = .working
+        isOpening = true
+        wasOpened = true
+        usedKnown = true
+        duration = splat.results.seconds
+        began = Date()
+        let engine = SplatEngine(viewport: viewport)
+        self.engine = engine
+        engine.open(splat, in: folder, photos, found, settings) { [weak self] event in
+            Task { @MainActor in
+                if let self, self.engine === engine
+                {
+                    self.handle(event)
+                }
+            }
+        }
+    }
+
+    /// Starts anew with other files.
+    func begin(_ draft: ImportDraft) -> ImportDraft
+    {
+        reset()
+        self.draft = draft
+        return draft
     }
 
     // MARK: Looking around
@@ -277,6 +454,7 @@ import UniformTypeIdentifiers
         viewport.showCameras(showsCameras)
         hasRecorded = hasRecorded && keepsRecorded
         losses = []
+        isExported = false
         finalLoss = nil
         heldMatch = nil
         hasClip = false
@@ -298,7 +476,7 @@ import UniformTypeIdentifiers
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = true
-        panel.allowedContentTypes = [.image, .movie, .folder]
+        panel.allowedContentTypes = [.image, .movie, .folder, .gossamerProject]
         panel.message = "Choose photos, a folder of photos, or a movie. Or at least 3 movies of the same moment, for a splat that moves."
         if panel.runModal() == .OK
         {
@@ -306,10 +484,81 @@ import UniformTypeIdentifiers
         }
     }
 
-    /// Adds to the photos chosen so far, or starts over if a splat was already made.
+    /// Adds to the photos chosen so far, or asks what to make of the files.
     func add(_ urls: [URL])
     {
         guard !isWorking, !isReading, !urls.isEmpty else
+        {
+            return
+        }
+        if urls.count == 1, urls[0].pathExtension == SavedCameras.projectExtension
+        {
+            return open(urls[0])
+        }
+        if let draft
+        {
+            draft.stop()
+            self.draft = ImportDraft(draft.items + urls, like: draft)
+            return
+        }
+        // Cameras alone belong to what is there already.
+        if let imported, KnownCameras.arePresent(in: urls), PhotoInfo.files(in: urls).photos.isEmpty, PhotoInfo.files(in: urls).movies.isEmpty
+        {
+            draft = ImportDraft(imported.items + urls, like: imported)
+            draft?.usesCameras = true
+            return
+        }
+        guard case .choosing = phase, let imported, !photos.isEmpty else
+        {
+            draft = ImportDraft(urls)
+            return
+        }
+        let all = ImportDraft(imported.items + urls, like: imported)
+        // More of the same needs no questions. But movies have to be lined up again, and photos rule out a moving splat.
+        if movies != nil
+        {
+            draft = all
+            return
+        }
+        self.imported = all
+        read(urls, adding: photos)
+    }
+
+    /// Shows again how the photos or movies are used.
+    func changeImport()
+    {
+        guard case .choosing = phase, !isReading, let imported else
+        {
+            return
+        }
+        draft = ImportDraft(imported.items, like: imported)
+    }
+
+    /// Reads the same files in another way. What was there before stays if that is stopped.
+    func readAgain(lens: LensKind, frames: Int?)
+    {
+        guard case .choosing = phase, !isReading, movies == nil, let imported else
+        {
+            return
+        }
+        let changed = ImportDraft(imported.items, like: imported)
+        changed.lens = lens
+        changed.frames = frames
+        read(changed.items, adding: [], as: changed)
+    }
+
+    /// What was there before stays.
+    func cancelImport()
+    {
+        stopReading()
+        draft?.stop()
+        draft = nil
+    }
+
+    /// Uses the files as the draft says.
+    func continueImport()
+    {
+        guard let draft, draft.canContinue, !isReading else
         {
             return
         }
@@ -323,67 +572,41 @@ import UniformTypeIdentifiers
                 return
             }
             reset()
+            self.draft = draft
         }
-        movieProblem = nil
-        problemMovies = []
-        // A few movies and nothing else are cameras that filmed the same moment.
-        let files = PhotoInfo.files(in: urls)
-        let all = (movies?.movies ?? []) + files.movies
-        if files.photos.isEmpty, photos.isEmpty || movies != nil, all.count >= 3
+        guard draft.kind == .moving, case .done(let set, let stills) = draft.lineUp else
         {
-            return lineUp(all)
+            return read(draft.check?.files ?? draft.items, adding: [])
         }
-        if movies != nil
+        movies = set
+        photos = stills
+        unreadable = []
+        clipStart = 0
+        clipLength = min(2, max(set.length, 0.1))
+        accept()
+        reopen()
+    }
+
+    /// The draft is what is worked with from now on.
+    private func accept()
+    {
+        selection = nil
+        imported = draft ?? imported
+        draft = nil
+        given = imported?.usesCameras == true ? imported?.fit(photos, isMoving: movies != nil).fit : nil
+    }
+
+    /// Says that a movie started some frames later than thought.
+    func nudge(_ movie: Int, by frames: Int)
+    {
+        guard case .choosing = phase, !isReading, let nudged = movies?.nudging(movie, by: frames) else
         {
             return
         }
-        read(urls, adding: photos)
-    }
-
-    /// Makes a still splat of the movies after all.
-    func useAsPhotos()
-    {
-        let urls = movies?.movies ?? problemMovies
-        guard !isWorking, !isReading, !urls.isEmpty else
-        {
-            return
-        }
-        reset()
-        read(urls, adding: [])
-    }
-
-    private func lineUp(_ urls: [URL])
-    {
-        var seen = Set<String>()
-        isReading = true
-        readProgress = 0
-        let urls = urls.filter { seen.insert($0.standardizedFileURL.path).inserted }
-        reading = Task {
-            let work = Task.detached { () -> (MovieSet, [PhotoInfo]) in
-                let set = try MovieSet(urls)
-                return (set, try set.stills(at: 0))
-            }
-            let result = await work.result
-            isReading = false
-            guard !Task.isCancelled else
-            {
-                return
-            }
-            switch result
-            {
-            case .success(let (set, stills)):
-                movies = set
-                photos = stills
-                selection = nil
-                clipStart = 0
-                clipLength = min(2, max(set.length, 0.1))
-            case .failure(let error):
-                movies = nil
-                photos = []
-                movieProblem = error.localizedDescription
-                problemMovies = urls
-            }
-        }
+        movies = nudged
+        clipLength = min(clipLength, nudged.length)
+        clipStart = min(clipStart, nudged.length - clipLength)
+        showStills()
     }
 
     /// Shows each movie where the chosen part starts, once nobody has moved that for a moment.
@@ -400,25 +623,13 @@ import UniformTypeIdentifiers
         }
     }
 
-    /// Whether some photos are frames that were picked from movies.
-    var hasMovies: Bool { movies == nil && photos.contains { $0.time != nil } }
-
-    /// Picks the frames of all movies again.
-    private func pickFrames()
-    {
-        guard case .choosing = phase, !isReading, hasMovies else
-        {
-            return
-        }
-        read(Array(Set(photos.filter { $0.time != nil }.map(\.url))), adding: photos.filter { $0.time == nil })
-    }
-
-    private func read(_ urls: [URL], adding known: [PhotoInfo])
+    private func read(_ urls: [URL], adding known: [PhotoInfo], as changed: ImportDraft? = nil)
     {
         isReading = true
         readProgress = 0
-        let lens = lens
-        let frames = frames
+        let how = changed ?? draft ?? imported
+        let lens = how?.lens ?? .automatic
+        let frames = how?.frames
         reading = Task {
             let work = Task.detached {
                 try PhotoInfo.collect(urls, adding: known, lens: lens, frames: frames) { share in
@@ -436,10 +647,17 @@ import UniformTypeIdentifiers
             {
                 return
             }
+            movies = nil
             photos = found.photos
-            arrangedLens = lens
-            selection = nil
-            unreadable = Array(Set(unreadable + found.unreadable)).sorted()
+            unreadable = Array(Set((known.isEmpty ? [] : unreadable) + found.unreadable)).sorted()
+            let isNew = draft != nil
+            await changed?.settled()
+            imported = changed ?? imported
+            accept()
+            if isNew
+            {
+                reopen()
+            }
             showRecorded()
         }
     }
@@ -469,31 +687,6 @@ import UniformTypeIdentifiers
         }
     }
 
-    /// Cuts the photos chosen so far as `lens` needs it.
-    private func arrange()
-    {
-        guard case .choosing = phase, !isReading, !photos.isEmpty, lens != arrangedLens else
-        {
-            return
-        }
-        isReading = true
-        readProgress = 0
-        let known = photos
-        let lens = lens
-        reading = Task {
-            let changed = await Task.detached { PhotoInfo.changed(known, to: lens) }.value
-            isReading = false
-            guard !Task.isCancelled else
-            {
-                self.lens = arrangedLens
-                return
-            }
-            photos = changed
-            arrangedLens = lens
-            selection = nil
-        }
-    }
-
     func stopReading()
     {
         reading?.cancel()
@@ -520,10 +713,14 @@ import UniformTypeIdentifiers
         unreadable = []
         isSaved = false
         movies = nil
-        movieProblem = nil
-        problemMovies = []
-        arrangedLens = .automatic
-        lens = .automatic
+        draft?.stop()
+        draft = nil
+        imported = nil
+        given = nil
+        isRefining = false
+        isOpening = false
+        project = nil
+        projectHasSplat = false
     }
 
     // MARK: Making the splat
@@ -538,37 +735,90 @@ import UniformTypeIdentifiers
         forgetResult(keepsRecorded: true)
         phase = .working
         isSaved = false
+        isRefining = false
+        wasOpened = false
+        duration = 0
         began = Date()
+        let known = knownCameras
+        usedKnown = known != nil
+        let key = CameraKey(self)
         let engine = SplatEngine(viewport: viewport)
         self.engine = engine
-        engine.start(movies.map { .movies($0, movieSettings) } ?? .photos(photos, settings)) { [weak self] event in
+        engine.start(movies.map { .movies($0, movieSettings, known) } ?? .photos(photos, settings, known)) { [weak self] event in
             Task { @MainActor in
                 guard let self, self.engine === engine else
                 {
                     return
                 }
-                switch event
+                if case .placed(let found, _) = event, self.given == nil
                 {
-                case .progress(let progress): self.progress = progress
-                case .locating(let known):
-                    self.statuses = self.photos.indices.map { known.contains($0) ? .used : .waiting }
-                    self.hasCameras = true
-                case .placed(let found, let held):
-                    self.placed(found, held)
-                    self.hasCameras = true
-                case .playing: self.hasClip = true
-                case .training(let count, let loss, let share):
-                    self.splatCount = count
-                    self.losses.append((share, loss))
-                case .finished(let count, let match, let heldMatch, let loss):
-                    self.splatCount = count
-                    self.photoMatch = match
-                    self.heldMatch = heldMatch
-                    self.finalLoss = loss
-                    self.phase = .finished
-                    self.duration = Date().timeIntervalSince(self.began)
-                case .failed(let message): self.phase = .failed(message)
-                case .stopped: break
+                    self.solved = (key, found)
+                }
+                self.handle(event)
+            }
+        }
+    }
+
+    private func handle(_ event: SplatEngine.Event)
+    {
+        switch event
+        {
+        case .progress(let progress): self.progress = progress
+        case .locating(let known):
+            statuses = photos.indices.map { known.contains($0) ? .used : .waiting }
+            hasCameras = true
+        case .placed(let found, let held):
+            placed(found, held)
+            hasCameras = true
+        case .playing: hasClip = true
+        case .training(let count, let loss, let share):
+            splatCount = count
+            losses.append((share, loss))
+        case .finished(let count, let match, let heldMatch, let loss):
+            splatCount = count
+            photoMatch = match
+            self.heldMatch = heldMatch
+            finalLoss = loss
+            phase = .finished
+            isRefining = false
+            isOpening = false
+            duration += Date().timeIntervalSince(began)
+        case .failed(let message):
+            phase = .failed(message)
+            isRefining = false
+            isOpening = false
+        case .opened(let splat):
+            splatCount = splat.count
+            photoMatch = splat.results.match
+            heldMatch = splat.results.heldMatch
+            finalLoss = splat.results.loss
+            phase = .finished
+            isOpening = false
+            isSaved = true
+        case .stopped: break
+        }
+    }
+
+    var canTrainMore: Bool { isFinished && !isExporting && draft == nil && engine != nil && !(wasOpened && movies != nil) }
+
+    /// Goes on with the finished splat for as many steps as it took.
+    func trainMore()
+    {
+        guard canTrainMore, let engine else
+        {
+            return
+        }
+        phase = .working
+        isRefining = true
+        isSaved = false
+        isExported = false
+        losses = []
+        began = Date()
+        engine.refine(steps: steps) { [weak self] event in
+            Task { @MainActor in
+                if let self, self.engine === engine
+                {
+                    self.handle(event)
                 }
             }
         }
@@ -584,6 +834,12 @@ import UniformTypeIdentifiers
     /// Keeps the photos, so that other settings can be tried.
     func cancel()
     {
+        // The finished splat stays, with what it learned since.
+        if isRefining, isWorking
+        {
+            engine?.stop()
+            return
+        }
         engine?.stop()
         engine = nil
         forgetResult(keepsRecorded: true)
@@ -604,6 +860,23 @@ import UniformTypeIdentifiers
         cancel()
     }
 
+    /// After the movie, or the folder that the photos or movies are in
+    var suggestedName: String
+    {
+        if let project
+        {
+            return project.deletingPathExtension().lastPathComponent
+        }
+        let first = photos.first
+        var name = first?.time != nil && movies == nil ? first?.url.deletingPathExtension() : first?.url.deletingLastPathComponent()
+        // Each camera's movies may have a folder of their own.
+        if movies != nil, Set(photos.map { $0.url.deletingLastPathComponent() }).count > 1
+        {
+            name?.deleteLastPathComponent()
+        }
+        return name?.lastPathComponent ?? "Splat"
+    }
+
     func export()
     {
         guard isFinished, !isExporting, let engine else
@@ -612,15 +885,8 @@ import UniformTypeIdentifiers
         }
         let panel = NSSavePanel()
         let type = movies == nil ? "ply" : "trigsbin"
-        let first = photos.first
         panel.allowedContentTypes = [UTType(filenameExtension: type) ?? .data]
-        var name = first?.time != nil && movies == nil ? first?.url.deletingPathExtension() : first?.url.deletingLastPathComponent()
-        // Each camera's movies may have a folder of their own.
-        if movies != nil, Set(photos.map { $0.url.deletingLastPathComponent() }).count > 1
-        {
-            name?.deleteLastPathComponent()
-        }
-        panel.nameFieldStringValue = "\(name?.lastPathComponent ?? "Splat").\(type)"
+        panel.nameFieldStringValue = "\(suggestedName).\(type)"
         guard panel.runModal() == .OK, let url = panel.url else
         {
             return
@@ -640,6 +906,7 @@ import UniformTypeIdentifiers
                 else if self.engine === engine
                 {
                     self.isSaved = true
+                    self.isExported = true
                 }
             }
         }
@@ -649,7 +916,7 @@ import UniformTypeIdentifiers
     {
         let alert = NSAlert()
         alert.messageText = isWorking ? "Stop making this splat?" : "Discard this splat?"
-        alert.informativeText = isWorking ? "What is done so far will be lost." : "It has not been exported yet."
+        alert.informativeText = isWorking ? "What is done so far will be lost." : "It has not been saved or exported yet."
         alert.addButton(withTitle: action)
         alert.addButton(withTitle: "Cancel")
         return alert.runModal() == .alertFirstButtonReturn

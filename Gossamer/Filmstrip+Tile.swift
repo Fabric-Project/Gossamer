@@ -15,7 +15,7 @@ extension Filmstrip
             Color.clear
                 .overlay { if let image { Image(decorative: image, scale: 1).resizable().scaledToFill() } }
                 .overlay(alignment: .trailing) { Color.black.opacity(0.35).frame(width: 0.5) }
-                .task(id: moment) { // Keeps the old picture until the new one is there
+                .task(id: [moment, frames.start]) { // Keeps the old picture until the new one is there
                     if let known = frames.known(moment)
                     {
                         image = known

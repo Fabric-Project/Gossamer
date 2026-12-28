@@ -7,6 +7,8 @@ struct Schedule: Sendable
     var iterations = 1000
     /// The highest degree of the harmonics, which let colors depend on the direction.
     var maxDegree = 3
+    /// Whether it goes on with a finished splat: as in the last steps, and never changes how many splats there are
+    var refines = false
     /// Photos seen per iteration, on average.
     static let photosPerIteration = 3.6
     /// The iteration of InstantGS that `i` stands for.
@@ -20,15 +22,15 @@ struct Schedule: Sendable
 
     func batch(_ i: Int) -> Int
     {
-        usual(i) < 800 ? 4 : 2
+        !refines && usual(i) < 800 ? 4 : 2
     }
     func downscale(_ i: Int) -> Int
     {
-        usual(i) < 400 ? 4 : usual(i) < 600 ? 2 : 1
+        refines ? 1 : usual(i) < 400 ? 4 : usual(i) < 600 ? 2 : 1
     }
     func degree(_ i: Int) -> Int
     {
-        min(usual(i) < 150 ? 0 : usual(i) < 350 ? 1 : usual(i) < 550 ? 2 : 3, maxDegree)
+        refines ? maxDegree : min(usual(i) < 150 ? 0 : usual(i) < 350 ? 1 : usual(i) < 550 ? 2 : 3, maxDegree)
     }
     /// How often splats will still split along their longest axis, from iteration `i` on.
     func splitsLeft(_ i: Int) -> Int
@@ -38,7 +40,7 @@ struct Schedule: Sendable
 
     func event(_ i: Int) -> Event?
     {
-        guard usual(i) != usual(i - 1) else
+        guard !refines, usual(i) != usual(i - 1) else
         {
             return nil
         }
@@ -55,16 +57,16 @@ struct Schedule: Sendable
 
     func collectsDensityStatistics(_ i: Int) -> Bool
     {
-        i * 1000 <= 680 * iterations
+        !refines && i * 1000 <= 680 * iterations
     }
     func collectsDetailStatistics(_ i: Int) -> Bool
     {
-        i * 1000 <= 600 * iterations && i % 20 == 0
+        !refines && i * 1000 <= 600 * iterations && i % 20 == 0
     }
 
     func rates(_ i: Int, radius: Float) -> LearningRates
     {
-        let t = Float(i) / Float(iterations)
+        let t = refines ? 1 : Float(i) / Float(iterations)
         func decay(_ from: Float, _ to: Float) -> Float
         {
             from * pow(to / from, t)
@@ -78,7 +80,7 @@ struct Schedule: Sendable
     /// For PPISP. The first photos are too rough to tell what a camera did, and near the end everything should settle.
     func cameraRate(_ i: Int) -> Double
     {
-        let t = Double(i) / Double(iterations)
+        let t = refines ? 1 : Double(i) / Double(iterations)
         return 0.01 * min(1, 0.01 + t * 60) * pow(0.01, t)
     }
 
@@ -90,6 +92,10 @@ struct Schedule: Sendable
 
     func penalties(_ i: Int) -> Penalties
     {
+        guard !refines else
+        {
+            return Penalties(scale: 0, entropy: 0)
+        }
         let step = usual(i - 1) + 1
         let afterStructure = step > 200 && step <= 700 ? (step - 1) % 200 + 1 : 0
         return Penalties(scale: step <= 700 ? 1e-7 : 0, entropy: afterStructure > 0 && afterStructure <= 100 && i % 2 == 1 ? 0.03 : 0)

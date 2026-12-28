@@ -15,6 +15,13 @@ import Synchronization
         /// Seconds until the splat is done, as far as can be told.
         var remaining: Double
 
+        init(step: Int, fraction: Double, remaining: Double)
+        {
+            self.step = step
+            self.fraction = fraction
+            self.remaining = remaining
+        }
+
         init(_ p: SplatProgress)
         {
             step = p.step.rawValue

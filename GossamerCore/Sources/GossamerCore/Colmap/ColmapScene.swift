@@ -36,10 +36,4 @@ public struct ColmapScene: Sendable
         let mean = centers.reduce(.zero, +) / Double(centers.count)
         return Float(1.1 * centers.map { simd_distance($0, mean) }.max()!)
     }
-
-    /// Writes the three .bin files, with one camera per photo and without 2D observations.
-    public static func write(views: [View], points: [Point], to folder: URL) throws
-    {
-        try ColmapSceneWriter(views: views, points: points).write(to: folder)
-    }
 }

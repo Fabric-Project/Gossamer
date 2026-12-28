@@ -16,44 +16,33 @@
         public let frameRates: [Double]
         public let clock: Clock
 
-        public init(_ movies: [URL]) throws
+        /// How many frames later than thought each one started, as someone said who looked
+        public let nudges: [Int]
+
+        /// Without a `clock`, timecode and sound tell when each one started.
+        public init(_ movies: [URL], by clock: Clock? = nil) throws
         {
-            self.movies = movies
-            let tracks = try concurrentMap(movies.count) { try MovieTracks(movies[$0]) }
-            frameRates = tracks.map(\.frameRate)
-            let heard = SoundAligner.align(tracks.map(\.sound))
-            let codes = tracks.compactMap(\.timecode)
-            let stated = codes.count == movies.count ? Self.fromLast(codes) : nil
-            // Timecode is exact if the cameras' clocks were set together, and far off if not. Sound takes a few ms per meter.
-            if let stated, heard.map({ zip($0, stated).allSatisfy { abs($0 - $1) < 0.05 } }) ?? true
-            {
-                starts = stated
-                clock = .timecode
-            }
-            else if let heard
-            {
-                starts = heard
-                clock = .sound
-            }
-            else
-            {
-                throw GossamerError.scene(
-                    "Gossamer couldn't line up these movies in time. They need sound from the same moment, or matching timecode")
-            }
-            let length = zip(tracks, starts).map { $0.length - $1 }.min()!
+            let tracks = try concurrentMap(movies.count) { try MovieTracks(movies[$0], hears: clock == nil || clock == .sound) }
+            let (starts, found) = try Self.lineUp(tracks, by: clock)
+            try self.init(
+                movies, starts: starts, lengths: tracks.map(\.length), frameRates: tracks.map(\.frameRate), clock: found,
+                nudges: movies.map { _ in 0 })
+        }
+
+        init(_ movies: [URL], starts: [Double], lengths: [Double], frameRates: [Double], clock: Clock, nudges: [Int]) throws
+        {
+            let length = zip(lengths, starts).map { $0 - $1 }.min()!
             guard length > 0 else
             {
                 throw GossamerError.scene("these movies don't show the same moment")
             }
+            self.movies = movies
+            self.starts = starts
+            self.lengths = lengths
             self.length = length
-            lengths = tracks.map(\.length)
-        }
-
-        /// Turns the time of day at which each started into seconds until the last one did.
-        private static func fromLast(_ times: [Double]) -> [Double]
-        {
-            let last = times.max()!
-            return times.map { last - $0 }
+            self.frameRates = frameRates
+            self.clock = clock
+            self.nudges = nudges
         }
 
         // MARK: Frames

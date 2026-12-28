@@ -9,7 +9,8 @@
         let timecode: Double?
         let sound: [Float]
 
-        init(_ url: URL) throws
+        /// Reading the sound takes longest, so it can be left out.
+        init(_ url: URL, hears: Bool = true) throws
         {
             let failure = GossamerError.scene("\(url.lastPathComponent) can't be read")
             let asset = AVURLAsset(url: url)
@@ -33,7 +34,7 @@
             length = video.length.seconds
             frameRate = Double(video.rate)
             timecode = code
-            sound = try sounds.map { try Self.sound(asset, $0) } ?? []
+            sound = try (hears ? sounds : nil).map { try Self.sound(asset, $0) } ?? []
         }
 
         /// The time of day at which the movie starts, from its timecode track. Sony's own kind isn't one that macOS reads.

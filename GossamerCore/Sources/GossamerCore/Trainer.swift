@@ -279,7 +279,7 @@ public final class Trainer {
         try learnControllers()
         return try held.reduce(0) { sum, photo in
             try check()
-            return try sum + autoreleasepool { ImageQuality(try render(photo), photo.image.photo).psnr }
+            return try sum + autoreleasepool { try psnr(photo.image.pixels, photo.camera, lensSettings(photo.camera, lens: photo.lens, exposure: photo.exposure), photo.part) }
         } / Double(held.count)
     }
 
@@ -345,14 +345,16 @@ public final class Trainer {
     /// What `camera` sees. With `lens`, as a photo taken with that lens would show it, and `exposure` in stops if it is known.
     public func render(_ camera: Camera, lens: Int? = nil, exposure: Float = 0) throws -> Photo { try render(camera, lens: lens, exposure: exposure, part: .init()) }
 
+    /// What `lens` would make of the light from what `camera` sees, or what the splats are shown with if there is no such lens.
+    private func lensSettings(_ camera: Camera, lens: Int?, exposure: Float) throws -> PPISP.Settings? {
+        guard let cameras, let lens, lens < cameras.lenses else { return cameras?.look }
+        let small = camera.resized(width: max(camera.width / 4, 1), height: max(camera.height / 4, 1))
+        let photo = try controllers[lens]?.predict(squeezed(small), exposure: exposure) ?? PPISP.plainPhoto
+        return .init(photo: photo[...], lens: cameras.lens(lens))
+    }
+
     private func render(_ camera: Camera, lens: Int?, exposure: Float, part: PPISP.Part) throws -> Photo {
-        var settings = cameras?.look
-        if let cameras, let lens, lens < cameras.lenses {
-            let small = camera.resized(width: max(camera.width / 4, 1), height: max(camera.height / 4, 1))
-            let own = try controllers[lens]?.predict(squeezed(small), exposure: exposure) ?? PPISP.plainPhoto
-            settings = .init(photo: own[...], lens: cameras.lens(lens))
-        }
-        let image = try render(camera, settings, part)
+        let image = try render(camera, lensSettings(camera, lens: lens, exposure: exposure), part)
         let pixels = image.contents().assumingMemoryBound(to: SIMD4<Float>.self)
         var bytes = [UInt8](repeating: 255, count: camera.width * camera.height * 4)
         for i in 0..<camera.width * camera.height {

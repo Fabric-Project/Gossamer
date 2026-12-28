@@ -18,8 +18,8 @@ extension SplatKind
     {
         switch self
         {
-        case .still: "One place or thing that stands still. Look at it from anywhere."
-        case .moving: "A moment that plays, filmed by several cameras at once."
+        case .still: "Capture a snapshot of an object or an environment, and view it in 3D."
+        case .moving: "Capture a dynamic scene in 3D filmed using several cameras at once."
         }
     }
 }

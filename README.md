@@ -93,7 +93,8 @@ it learned from is always higher, and says little about new views.
 
 ### Gossamer Capture
 
-An app for iPhones with LiDAR. Run the scheme **Gossamer Capture** on a phone.
+An app for iPhones, best with LiDAR. Run the scheme **Gossamer Capture** on a phone. Making splats on it needs iOS 18. From iOS 16.4 on, it records,
+alone or together with others, for Gossamer on a Mac.
 
 - **3D:** walk around the scene, then make the splat on the phone, or drop the movie into Gossamer on a Mac.
 - **4D:** put 3 or more iPhones on tripods. Under Phones, one **Leads** and the others **Follow** it: recording on the first records on all.

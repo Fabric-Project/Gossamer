@@ -131,9 +131,8 @@ public class CameraNetwork
             let split = { (name: String, count: Int) in
                 b.graph.transpose(b.input(name, [1, count, heads, headSize], type), permutation: [0, 2, 1, 3], name: nil)
             }
-            let mixed = b.graph.scaledDotProductAttention(
-                query: split("q", queries), key: split("k", tokens), value: split("v", tokens), mask: nil,
-                scale: 1 / Float(headSize).squareRoot(), name: nil)
+            let mixed = b.attention(
+                split("q", queries), split("k", tokens), split("v", tokens), scale: 1 / Float(headSize).squareRoot())
             let flat = b.graph.transpose(mixed, permutation: [0, 2, 1, 3], name: nil)
             return ["y": b.graph.reshape(flat, shape: [queries, dim].ns, name: nil)]
         }

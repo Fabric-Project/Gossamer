@@ -1,7 +1,7 @@
 import GossamerCore
 import SwiftUI
 
-extension SplatCanvas
+@available(iOS 18, *) extension SplatCanvas
 {
     final class Canvas: UIView, UIGestureRecognizerDelegate
     {

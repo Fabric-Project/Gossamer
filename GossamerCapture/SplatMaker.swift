@@ -5,7 +5,7 @@ import UIKit
 import os
 
 /// Makes a splat of a take, on this phone.
-@MainActor @Observable final class SplatMaker
+@available(iOS 18, *) @MainActor @Observable final class SplatMaker
 {
     private(set) var step = Step.picking(0)
     {

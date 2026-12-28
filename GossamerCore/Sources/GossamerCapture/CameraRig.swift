@@ -26,7 +26,8 @@
         var watch = FrameWatch()
         /// How the wide lens bends the picture, and whether depth is absolute, as LiDAR's first depth told. Only used on `queue`
         var bend: (center: SIMD2<Float>, shares: [Float])?, depthIsAbsolute: Bool?
-        var coordinator: AVCaptureDevice.RotationCoordinator?
+        /// Tells `quarterTurns` for the camera in use
+        var readTurns: (() -> Int)?
         private var observers: [any NSObjectProtocol] = [], pressure: NSKeyValueObservation?
 
         static let types: [(CameraPlan.Kind, AVCaptureDevice.DeviceType)] = [
@@ -57,7 +58,7 @@
         /// How often a frame must be turned a quarter clockwise to be upright, as the phone is held now
         public var quarterTurns: Int
         {
-            setup.sync { Int(((coordinator?.videoRotationAngleForHorizonLevelCapture ?? 90) / 90).rounded()) % 4 }
+            setup.sync { readTurns?() ?? 1 }
         }
 
         // MARK: Setting up

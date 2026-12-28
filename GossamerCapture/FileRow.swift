@@ -24,7 +24,7 @@ struct FileRow: View
                 }
             }
             Spacer()
-            if !file.isSplat
+            if !file.isSplat, CaptureModel.makesSplats
             {
                 Button("Splat", action: open).buttonStyle(.bordered).fixedSize().accessibilityLabel("Make Splat")
             }

@@ -4,7 +4,7 @@ import Metal
 import QuartzCore
 import Synchronization
 
-extension SplatEngine
+@available(iOS 18, *) extension SplatEngine
 {
     /// Passes on progress, but not more often than the window needs. Throws once the job was stopped.
     final class Teller

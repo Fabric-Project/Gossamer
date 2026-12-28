@@ -1,7 +1,6 @@
 import AVFoundation
 import CoreGraphics
 import GossamerTracking
-import Synchronization
 import simd
 
 /// A movie made by Gossamer Capture, see docs/CAPTURE.md. Reading blocks.
@@ -36,7 +35,7 @@ public struct CaptureFile: Sendable
         quarterTurns = turn.b > 0.5 ? 1 : turn.a < -0.5 ? 2 : turn.b < -0.5 ? 3 : 0
     }
 
-    private static let known = Mutex<[String: CaptureFile?]>([:])
+    private static let known = Locked<[String: CaptureFile?]>([:])
 
     /// The same, but reads a movie only once, unless it changes.
     public static func known(_ url: URL) -> CaptureFile?
@@ -133,7 +132,7 @@ public struct CaptureFile: Sendable
         try items(CaptureKeys.motion).flatMap { MotionSample.decode($0) }.sorted { $0.time < $1.time }
     }
 
-    private static let followed = Mutex<[String: [PoseSample]]>([:])
+    private static let followed = Locked<[String: [PoseSample]]>([:])
 
     /// Whether these tell where the phone was nearly all the time, and how large things are if LiDAR ran
     static func areWhole(_ poses: [PoseSample], hasDepth: Bool) -> Bool

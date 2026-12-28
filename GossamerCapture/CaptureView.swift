@@ -7,7 +7,7 @@ import simd
 /// What the cameras see, and the button.
 struct CaptureView: View
 {
-    @Bindable var model: CaptureModel
+    @ObservedObject var model: CaptureModel
     @State private var showsTakes = false
     @State private var showsPhones = false
 
@@ -16,19 +16,13 @@ struct CaptureView: View
         ZStack {
             Color.black.ignoresSafeArea()
             CameraPreview(layer: model.camera.previews[0]).ignoresSafeArea().accessibilityLabel("Wide camera")
-            if model.showsDepth, let depth = model.depth
+            if model.showsDepth
             {
-                // As large as the camera's picture behind it, which has the same shape
-                GeometryReader { place in
-                    Image(decorative: depth, scale: 1).resizable().interpolation(.low).scaledToFill().frame(
-                        width: place.size.width, height: place.size.height
-                    ).clipped()
-                }
-                .opacity(0.65).ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
+                DepthOverlay(live: model.live)
             }
             if case .unavailable(let reason) = model.activity
             {
-                ContentUnavailableView("No Camera", systemImage: "video.slash", description: Text(reason))
+                EmptyNote(title: "No Camera", symbol: "video.slash", reason: reason)
             }
             VStack(spacing: 12) {
                 top
@@ -44,7 +38,12 @@ struct CaptureView: View
         .task { await model.start() }
         .sheet(isPresented: $showsTakes) { TakesView(model: model) }
         .sheet(isPresented: $showsPhones) { PhonesView(model: model).presentationDetents([.medium, .large]) }
-        .fullScreenCover(item: $model.fresh) { SplatView(model: model, take: $0) }
+        .fullScreenCover(item: $model.fresh) { take in
+            if #available(iOS 18, *)
+            {
+                SplatView(model: model, take: take)
+            }
+        }
     }
 
     private var top: some View
@@ -71,9 +70,9 @@ struct CaptureView: View
                     CameraPreview(layer: model.camera.previews[1]).frame(width: 96, height: 128).clipShape(.rect(cornerRadius: 10))
                         .accessibilityLabel("Second camera")
                 }
-                if model.isBusy, let pose = model.pose
+                if model.isBusy
                 {
-                    WayView(way: model.way, now: pose)
+                    LiveWay(live: model.live)
                 }
                 if model.cameras?.depth != nil
                 {
@@ -100,8 +99,11 @@ struct CaptureView: View
             {
                 Text(model.joined.map { "\($0.name) starts the recording" } ?? "Choose a phone to follow").font(.callout)
             }
-            Picker("Mode", selection: $model.mode) { ForEach(CaptureModel.Mode.allCases) { Text($0.rawValue).tag($0) } }
-                .pickerStyle(.segmented).frame(width: 160).disabled(model.isBusy)
+            if CaptureModel.makesSplats
+            {
+                Picker("Mode", selection: $model.mode) { ForEach(CaptureModel.Mode.allCases) { Text($0.rawValue).tag($0) } }
+                    .pickerStyle(.segmented).frame(width: 160).disabled(model.isBusy)
+            }
             HStack {
                 Button {
                     showsTakes = true

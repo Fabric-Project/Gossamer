@@ -52,6 +52,10 @@ final class Program
 
     private static func data(_ buffer: MTLBuffer, _ offset: Int, _ shape: [NSNumber], _ type: MPSDataType) -> MPSGraphTensorData
     {
+        guard #available(iOS 18, *) else
+        {
+            preconditionFailure("SplatJob doesn't start on older systems")
+        }
         let descriptor = MPSNDArrayDescriptor(dataType: type, shape: shape)
         descriptor.preferPackedRows = true
         return MPSGraphTensorData(MPSNDArray(buffer: buffer, offset: offset, descriptor: descriptor))

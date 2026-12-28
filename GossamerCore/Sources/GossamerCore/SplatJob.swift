@@ -19,6 +19,10 @@ public final class SplatJob
 
     public init(device: MTLDevice, photos: [PhotoInfo], model: URL, settings: SplatSettings = SplatSettings()) throws
     {
+        guard #available(iOS 18, *) else
+        {
+            throw GossamerError.unsupportedDevice("Making splats needs iOS 18.")
+        }
         gpu = try GPU(device: device)
         self.settings = settings
         self.photos = PhotoSet(photos, processor: try ImageProcessor(gpu: gpu))

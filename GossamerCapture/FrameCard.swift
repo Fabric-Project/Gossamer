@@ -2,7 +2,7 @@ import GossamerCore
 import SwiftUI
 
 /// One frame, and why it was left out if it was
-struct FrameCard: View
+@available(iOS 18, *) struct FrameCard: View
 {
     let maker: SplatMaker
     let index: Int

@@ -8,7 +8,7 @@ import Synchronization
 ///
 /// While cameras are being found it draws them on a queue of its own. Once there is a splat, the engine draws that, and the
 /// cameras go on top.
-final class Viewport: @unchecked Sendable
+@available(iOS 18, *) final class Viewport: @unchecked Sendable
 {
     private let state = Mutex(State())
     /// Held while drawing, which happens on two queues.

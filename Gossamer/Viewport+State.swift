@@ -4,7 +4,7 @@ import Metal
 import QuartzCore
 import Synchronization
 
-extension Viewport
+@available(iOS 18, *) extension Viewport
 {
     struct State: @unchecked Sendable
     {

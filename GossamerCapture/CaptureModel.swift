@@ -1,13 +1,16 @@
 import AVFoundation
+import Combine
 import GossamerCapture
 import GossamerCore
-import Observation
 import UIKit
 
 /// What the window shows and what its buttons do.
-@MainActor @Observable final class CaptureModel
+@MainActor final class CaptureModel: ObservableObject
 {
-    var mode = Mode.splat
+    /// Whether this iPhone can. Older ones record for a Mac.
+    static let makesSplats = if #available(iOS 18, *) { true } else { false }
+
+    @Published var mode = makesSplats ? Mode.splat : .moving
     {
         didSet
         {
@@ -17,30 +20,30 @@ import UIKit
             }
         }
     }
-    private(set) var part = Part.alone
-    private(set) var activity = Activity.starting
-    private(set) var cameras: CameraRig.Description?
-    private(set) var settings = RigSettings()
+    @Published private(set) var part = Part.alone
+    @Published private(set) var activity = Activity.starting
+    @Published private(set) var cameras: CameraRig.Description?
+    @Published private(set) var settings = RigSettings()
     /// Something to know, such as that the phone is hot
-    private(set) var note: String?
+    @Published private(set) var note: String?
     /// The last thing that went wrong
-    var problem: String?
-    private(set) var leaders: [MultipeerLink.Leader] = []
-    private(set) var joined: MultipeerLink.Leader?
-    private(set) var phones: [(id: String, status: RigStatus)] = []
-    private(set) var clockError: Int64?
+    @Published var problem: String?
+    @Published private(set) var leaders: [MultipeerLink.Leader] = []
+    @Published private(set) var joined: MultipeerLink.Leader?
+    @Published private(set) var phones: [(id: String, status: RigStatus)] = []
+    @Published private(set) var clockError: Int64?
     /// See `Rig.State.hasTake`.
-    private(set) var hasTake = false
-    private(set) var takes: [Saved] = []
+    @Published private(set) var hasTake = false
+    @Published private(set) var takes: [Saved] = []
     /// Made on this phone. They stay when their movie is deleted.
-    private(set) var splats: [Saved] = []
+    @Published private(set) var splats: [Saved] = []
     /// What splats are made with. Stays the same from one to the next.
-    var splatOptions = SplatOptions()
+    @Published var splatOptions = SplatOptions()
     /// A movie that was just recorded in 3D mode, to make a splat of
-    var fresh: Saved?
+    @Published var fresh: Saved?
 
     /// Whether LiDAR's distances are drawn over the picture
-    var showsDepth = UserDefaults.standard.bool(forKey: "showsDepth")
+    @Published var showsDepth = UserDefaults.standard.bool(forKey: "showsDepth")
     {
         didSet
         {
@@ -48,18 +51,13 @@ import UIKit
             recorder.showDepth(showsDepth)
             if !showsDepth
             {
-                depth = nil
+                live.depth = nil
             }
         }
     }
-    private(set) var depth: CGImage?
-    /// Where the phone was during this take, every tenth of a second or so
-    private(set) var way: [PoseSample] = []
-    /// Where it is
-    private(set) var pose: PoseSample?
 
     /// How this phone is called for the others. iOS only tells apps "iPhone".
-    var name: String
+    @Published var name: String
     {
         didSet
         {
@@ -71,14 +69,15 @@ import UIKit
         }
     }
 
+    let live = LiveSight()
     let camera = CameraRig()
     private let id: UUID
-    @ObservationIgnored private lazy var recorder = TakeRecorder(camera)
-    @ObservationIgnored private var rig: Rig?
-    @ObservationIgnored private var link: MultipeerLink?
-    @ObservationIgnored private var pulse: Timer?
-    @ObservationIgnored private var dropped = 0
-    @ObservationIgnored private var lastTake: UUID?
+    private lazy var recorder = TakeRecorder(camera)
+    private var rig: Rig?
+    private var link: MultipeerLink?
+    private var pulse: Timer?
+    private var dropped = 0
+    private var lastTake: UUID?
 
     static let folder = URL.documentsDirectory.appending(path: "Takes")
 
@@ -116,9 +115,9 @@ import UIKit
         recorder.report = { [weak self] event in Task { @MainActor in self?.heard(event) } }
         recorder.sawDepth = { [weak self] image in
             nonisolated(unsafe) let image = image
-            Task { @MainActor in if self?.showsDepth == true { self?.depth = image } }
+            Task { @MainActor in if self?.showsDepth == true { self?.live.depth = image } }
         }
-        recorder.moved = { [weak self] pose in Task { @MainActor in self?.moved(pose) } }
+        recorder.moved = { [weak self] pose in Task { @MainActor in self?.live.moved(pose) } }
         recorder.showDepth(showsDepth)
         camera.trouble = { [weak self] text, isOver in
             Task { @MainActor in
@@ -330,27 +329,13 @@ import UIKit
         ) { rig.shared(at: $0) }
     }
 
-    private func moved(_ pose: PoseSample)
-    {
-        if pose.stretch != self.pose?.stretch
-        {
-            way = []
-        }
-        if way.last.map({ pose.time - $0.time > 0.1 }) ?? true
-        {
-            way.append(pose)
-        }
-        self.pose = pose
-    }
-
     private func heard(_ event: TakeRecorder.Event)
     {
         switch event
         {
         case .armed:
             activity = .armed
-            way = []
-            pose = nil
+            live.forgetWay()
             UIApplication.shared.isIdleTimerDisabled = true
         case .recording: activity = .recording(since: Date())
         case .saved(let url, let dropped):

@@ -2,7 +2,6 @@
     import AVFoundation
     import CoreMotion
     import GossamerCore
-    import Synchronization
 
     /// Records what the cameras see during a take, along with sound, motion and the shared clock.
     public final class TakeRecorder: @unchecked Sendable
@@ -22,7 +21,7 @@
         private var turns: [MotionSample] = []
         /// When the last wide frame was taken, how long before that the latest depth was at most, and the tracker's last word on scale, for the log
         private var framed = 0.0, lateness = 0.0, scale: Float = 0
-        private let showsDepth = Mutex(false), painter = DispatchQueue(label: "graphics.fabric.gossamer.painter", qos: .userInitiated)
+        private let showsDepth = Locked(false), painter = DispatchQueue(label: "graphics.fabric.gossamer.painter", qos: .userInitiated)
         private var isPainting = false, painted = 0.0
         /// What LiDAR sees, upright and clear where that is unknown, ten times a second while it is asked for. Called on another thread
         public var sawDepth: (@Sendable (CGImage) -> Void)?

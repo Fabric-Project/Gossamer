@@ -1,7 +1,7 @@
 import GossamerCore
 import SwiftUI
 
-struct SplatCanvas: UIViewRepresentable
+@available(iOS 18, *) struct SplatCanvas: UIViewRepresentable
 {
     let viewport: Viewport
     /// Someone tapped the camera of a frame, or nothing.

@@ -4,7 +4,7 @@ import Metal
 import QuartzCore
 import Synchronization
 
-extension SplatEngine
+@available(iOS 18, *) extension SplatEngine
 {
     /// How far a job is. Still and moving splats take different steps.
     struct Progress: Sendable

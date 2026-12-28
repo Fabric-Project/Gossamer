@@ -4,7 +4,7 @@ import Metal
 import QuartzCore
 import Synchronization
 
-extension Viewport
+@available(iOS 18, *) extension Viewport
 {
     /// A moving splat that plays in a loop, or stands still at a moment.
     struct Playback

@@ -1,6 +1,5 @@
 import AVFoundation
 import Metal
-import Synchronization
 
 /// Picks the frames of a movie that make good photos: sharp ones, about evenly spaced along the camera's way.
 enum Movie
@@ -13,7 +12,7 @@ enum Movie
     private static let smallestSpacing: Float = 0.015
 
     /// What was seen of the movies so far, so that other frames can be picked without reading them again.
-    private static let seen = Mutex<[String: [Frame]]>([:])
+    private static let seen = Locked<[String: [Frame]]>([:])
 
     /// Reads a movie only once, unless it changes.
     private static func seen(
@@ -478,7 +477,10 @@ enum Movie
             generator.appliesPreferredTrackTransform = true
             generator.requestedTimeToleranceBefore = tolerance
             generator.requestedTimeToleranceAfter = tolerance
-            generator.dynamicRangePolicy = .forceSDR
+            if #available(iOS 18, *)
+            {
+                generator.dynamicRangePolicy = .forceSDR
+            }
             if let longestSide
             {
                 generator.maximumSize = CGSize(width: longestSide, height: longestSide)

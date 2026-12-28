@@ -5,7 +5,7 @@ import QuartzCore
 import Synchronization
 
 /// Runs one job on its own queue. The trainer never leaves that queue, which is also where the preview is drawn.
-final class SplatEngine: @unchecked Sendable
+@available(iOS 18, *) final class SplatEngine: @unchecked Sendable
 {
     /// Shared by all jobs, so that a new one only starts once the one that was stopped has let go of the GPU and its memory.
     private static let queue = DispatchQueue(label: "local.gossamer.engine", qos: .userInitiated)

@@ -4,7 +4,7 @@ import SwiftUI
 /// Who records together, and how.
 struct PhonesView: View
 {
-    @Bindable var model: CaptureModel
+    @ObservedObject var model: CaptureModel
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
 

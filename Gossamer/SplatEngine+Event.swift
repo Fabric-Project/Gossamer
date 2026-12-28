@@ -4,7 +4,7 @@ import Metal
 import QuartzCore
 import Synchronization
 
-extension SplatEngine
+@available(iOS 18, *) extension SplatEngine
 {
     enum Event: Sendable
     {

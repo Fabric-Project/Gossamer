@@ -58,7 +58,9 @@ final class SafeTensors
     func startLoading(device: MTLDevice) throws
     {
         #if !targetEnvironment(simulator)
-            guard loading == nil, entries.values.allSatisfy({ $0.type == "F16" && $0.range.lowerBound % Self.alignment == 0 }) else
+            guard #available(iOS 17, *), loading == nil,
+                entries.values.allSatisfy({ $0.type == "F16" && $0.range.lowerBound % Self.alignment == 0 })
+            else
             {
                 return
             }

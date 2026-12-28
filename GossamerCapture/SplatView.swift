@@ -3,9 +3,9 @@ import SwiftUI
 
 /// Chooses what a splat is made of and with, then shows it while it is made, and after. Drag to turn, drag with two fingers to
 /// move, pinch to zoom.
-struct SplatView: View, SettingControls
+@available(iOS 18, *) struct SplatView: View, SettingControls
 {
-    @Bindable var model: CaptureModel
+    @ObservedObject var model: CaptureModel
     let take: CaptureModel.Saved
     @State private var maker = SplatMaker()
     @Environment(\.dismiss) private var dismiss

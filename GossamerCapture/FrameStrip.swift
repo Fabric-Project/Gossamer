@@ -2,7 +2,7 @@ import GossamerCore
 import SwiftUI
 
 /// All frames in the order they were filmed, marked by what became of them.
-struct FrameStrip: View
+@available(iOS 18, *) struct FrameStrip: View
 {
     let maker: SplatMaker
     @State private var showsProblems = false

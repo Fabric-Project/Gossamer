@@ -16,9 +16,20 @@
                 try connect(plan, chosen, settings)
             }
             deliver()
-            coordinator = chosen.first.map { AVCaptureDevice.RotationCoordinator(device: $0, previewLayer: nil) }
+            readTurns = chosen.first.map(Self.turnReader)
             observe()
             return describe(plan, settings)
+        }
+
+        private static func turnReader(_ device: AVCaptureDevice) -> () -> Int
+        {
+            guard #available(iOS 17, *) else
+            {
+                let watch = GravityWatch()
+                return { watch.quarterTurns }
+            }
+            let coordinator = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: nil)
+            return { Int((coordinator.videoRotationAngleForHorizonLevelCapture / 90).rounded()) % 4 }
         }
 
         private func choose(_ settings: RigSettings) throws -> (plan: CameraPlan, devices: [AVCaptureDevice])
@@ -131,9 +142,22 @@
                 return
             }
             session.addConnection(connection)
-            if connection.isVideoRotationAngleSupported(90)
+            turnUpright(connection)
+        }
+
+        /// The app itself stays upright.
+        private func turnUpright(_ connection: AVCaptureConnection)
+        {
+            if #available(iOS 17, *)
             {
-                connection.videoRotationAngle = 90 // The app itself stays upright.
+                if connection.isVideoRotationAngleSupported(90)
+                {
+                    connection.videoRotationAngle = 90
+                }
+            }
+            else if connection.isVideoOrientationSupported
+            {
+                connection.videoOrientation = .portrait
             }
         }
 

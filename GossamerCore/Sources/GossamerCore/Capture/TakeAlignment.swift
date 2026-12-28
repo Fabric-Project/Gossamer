@@ -2,7 +2,6 @@ import CoreMedia
 import Foundation
 import GossamerTracking
 import Metal
-import Synchronization
 import simd
 
 /// Lines up the ways of several phones, or the stretches of one that lost its way. Each counts from where it began, but all know what is up, and LiDAR tells how
@@ -186,7 +185,7 @@ struct TakeAlignment
     }
 
     /// The last ones, as the preview needs them, and then the solver
-    private static let known = Mutex<(photos: [String], result: (main: Int, moves: [Int: Similarity]))?>(nil)
+    private static let known = Locked<(photos: [String], result: (main: Int, moves: [Int: Similarity]))?>(nil)
 
     /// The same with all poses in one place, as far as that can be found out.
     static func joined(_ sensed: [Sensed?], _ photos: [PhotoInfo]) -> [Sensed?]

@@ -5,7 +5,7 @@ import SwiftUI
 /// What was recorded. The files are in the Files app too.
 struct TakesView: View
 {
-    let model: CaptureModel
+    @ObservedObject var model: CaptureModel
     @Environment(\.dismiss) private var dismiss
     @State private var opened: CaptureModel.Saved?
     @State private var doomed: CaptureModel.Saved?
@@ -26,7 +26,7 @@ struct TakesView: View
             .overlay {
                 if model.takes.isEmpty, model.splats.isEmpty
                 {
-                    ContentUnavailableView("No Takes", systemImage: "film.stack", description: Text("What you record appears here."))
+                    EmptyNote(title: "No Takes", symbol: "film.stack", reason: "What you record appears here.")
                 }
             }
             .navigationTitle("Takes")
@@ -39,7 +39,12 @@ struct TakesView: View
             ) { take in
                 Button("Delete", role: .destructive) { model.delete(take) }
             }
-            .fullScreenCover(item: $opened) { SplatView(model: model, take: $0) }
+            .fullScreenCover(item: $opened) { take in
+                if #available(iOS 18, *)
+                {
+                    SplatView(model: model, take: take)
+                }
+            }
         }
     }
 

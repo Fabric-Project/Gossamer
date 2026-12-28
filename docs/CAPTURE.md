@@ -252,6 +252,15 @@ Only sharp frames, spread along the way, are used rather than all. At 30 frames 
 - Depth that comes before the writer is ready waits, instead of being dropped. A take from before that lacked 14% of its depth, one from after 2%.
 - If the encoder falls behind, frames are dropped and counted. The camera is never blocked.
 
+## Older iPhones
+
+The app runs from iOS 16.4 on, for phones such as the iPhone X. Before iOS 18 it only records: `CaptureModel.makesSplats` is false, and `SplatJob` refuses to start.
+Leading, following and the shared clock are the same everywhere.
+
+- Phones that can't run several cameras at once film with the wide one alone.
+- iOS 16 doesn't tell how to turn pictures upright, so `GravityWatch` finds out from gravity.
+- `Locked` stands in for Swift's `Mutex`, which needs iOS 18, in code that all phones run.
+
 ## Sessions
 
 One phone leads, others join it. Messages say how things are, not what to do: "the take is this one, from then until then". The main phone

@@ -58,6 +58,10 @@ enum Projection: Equatable
     /// What macOS makes of the movie. It knows Apple's own labels.
     private static func system(_ url: URL) -> Projection?
     {
+        guard #available(iOS 18, *) else
+        {
+            return nil
+        }
         nonisolated(unsafe) var found: (kind: String?, packing: String?) = (nil, nil)
         try? Movie.wait {
             guard let track = try await AVURLAsset(url: url).loadTracks(withMediaType: .video).first,

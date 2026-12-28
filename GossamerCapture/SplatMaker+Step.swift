@@ -4,7 +4,7 @@ import Observation
 import UIKit
 import os
 
-extension SplatMaker
+@available(iOS 18, *) extension SplatMaker
 {
     enum Step: Equatable
     {

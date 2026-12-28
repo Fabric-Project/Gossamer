@@ -42,11 +42,14 @@ import Testing
             }
             for i in passes.indices
             {
-                let image = try rasterizer.encodeRender(&passes[i])
-                let pixels = try loss.encodeGradient(
-                    image: image, target: gpu.upload(targets[i].rgba, as: "target"), width: 43, height: 35, weights: weights)
-                _ = try rasterizer.encodeBackward(passes[i], image: image, imageGradient: pixels, slots: 2, statistics: true)
+                passes[i].collectsStatistics = true
             }
+            let images = try rasterizer.encodeRender(&passes)
+            let gradients = try images.enumerated().map { i, image in
+                try loss.encodeGradient(
+                    image: image, target: gpu.upload(targets[i].rgba, as: "target"), width: 43, height: 35, weights: weights, slot: i)
+            }
+            _ = try rasterizer.encodeBackward(passes, imageGradients: gradients)
             try optimizer.encodeStep(
                 state, passes: passes, rasterizer: rasterizer, step: step, rates: rates,
                 penalties: Penalties(scale: 1e-3, entropy: 0.03, fade: 0.99),

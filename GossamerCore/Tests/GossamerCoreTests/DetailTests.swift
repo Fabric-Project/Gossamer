@@ -75,9 +75,10 @@ import simd
             splat(-0.5, [0.05, 0.05, 0.05], opacity: -3)
         ]
         let state = try TrainingState(device: gpu.device, geometry: splats.flatMap(\.floats), rest: nil, step: 0)
-        let (pass, image) = try rasterizer.render(state.model, camera: camera, degree: 0, settings: RenderSettings())
+        var (pass, _) = try rasterizer.render(state.model, camera: camera, degree: 0, settings: RenderSettings())
+        pass.collectsStatistics = true
         let gradient = try gpu.upload([SIMD4<Float>](repeating: [1, -2, 3, 0], count: 160 * 120), as: "gradient")
-        _ = try rasterizer.encodeBackward(pass, image: image, imageGradient: gradient, slots: 1, statistics: true)
+        _ = try rasterizer.encodeBackward([pass], imageGradients: [gradient])
         let map = try gpu.upload([Float](repeating: 0.5, count: 160 * 120), as: "map")
         try detail.encodeStatistics(state, pass: pass, rasterizer: rasterizer, map: map, imageGradient: gradient, seed: 1)
         let stats = state.detail.array(of: DetailStatistics.self, count: 3)

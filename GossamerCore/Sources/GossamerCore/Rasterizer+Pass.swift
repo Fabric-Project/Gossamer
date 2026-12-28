@@ -8,7 +8,9 @@ extension Rasterizer
         var uniforms: ViewUniforms
         var slot: Int
         var order, offsets, visible: MTLBuffer
-        var pairSplats, ranges, slices, sliceOffsets, sliceStates: MTLBuffer?
+        /// Whether the backward pass also collects what `DensityStatistics` needs
+        var collectsStatistics = false
+        var pairSplats, ranges, slices, sliceOffsets, sliceStates, image: MTLBuffer?
 
         func projectedOffset() -> Int
         {

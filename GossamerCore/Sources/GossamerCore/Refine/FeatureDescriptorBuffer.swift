@@ -1,10 +1,15 @@
+import Foundation
 import Metal
-import MetalPerformanceShaders
 
 /// The descriptors of all photos in GPU memory: 128 16-bit floats per feature, of unit length. They hold the descriptors' bytes exactly.
+///
+/// Every 32 features are a tile, which holds their first 8 values, feature by feature, then their next 8, and so on. That is the order
+/// in which Matching.metal reads them, as matrices of 8 x 8. Each photo's last tile is filled up with zeros.
 struct FeatureDescriptorBuffer
 {
-    private static let bytesPerFeature = Features.descriptorSize * 2
+    static let featuresPerTile = 32
+    private static let valuesPerTile = featuresPerTile * Features.descriptorSize
+    private static let valuesPerRow = 8
 
     /// Each byte divided by 512, as the bits of a 16-bit float. Swift has no `Float16` on Intel Macs, which Xcode compiles
     /// packages for as well when it builds for any Mac.
@@ -13,22 +18,23 @@ struct FeatureDescriptorBuffer
     let buffer: MTLBuffer
     /// How many features each photo has
     let counts: [Int]
-    /// Index of each photo's first feature among all
-    private let firstFeatures: [Int]
+    /// Index of each photo's first tile among all
+    private let firstTiles: [Int]
 
     init(_ features: [Features], device: MTLDevice) throws
     {
         counts = features.map(\.count)
         var totalCount = 0
-        firstFeatures = counts.map { count in
-            defer { totalCount += count }
+        firstTiles = counts.map { count in
+            defer { totalCount += Self.tileCount(count) }
             return totalCount
         }
-        guard let buffer = device.makeBuffer(length: max(totalCount, 1) * Self.bytesPerFeature, options: .storageModeShared) else
+        guard let buffer = device.makeBuffer(length: max(totalCount, 1) * Self.valuesPerTile * 2, options: .storageModeShared) else
         {
             throw GossamerError.gpu("not enough memory for the features")
         }
         self.buffer = buffer
+        memset(buffer.contents(), 0, buffer.length)
 
         for photo in features.indices
         {
@@ -36,25 +42,29 @@ struct FeatureDescriptorBuffer
         }
     }
 
-    func byteOffset(ofPhoto photo: Int) -> Int
+    static func tileCount(_ features: Int) -> Int
     {
-        firstFeatures[photo] * Self.bytesPerFeature
+        (features + featuresPerTile - 1) / featuresPerTile
     }
 
-    func matrix(ofPhoto photo: Int) -> MPSMatrix
+    func byteOffset(ofPhoto photo: Int) -> Int
     {
-        let layout = MPSMatrixDescriptor(
-            rows: counts[photo], columns: Features.descriptorSize,
-            rowBytes: Self.bytesPerFeature, dataType: .float16)
-        return MPSMatrix(buffer: buffer, offset: byteOffset(ofPhoto: photo), descriptor: layout)
+        firstTiles[photo] * Self.valuesPerTile * 2
     }
 
     private func write(_ descriptors: [UInt8], ofPhoto photo: Int)
     {
         let target = (buffer.contents() + byteOffset(ofPhoto: photo)).assumingMemoryBound(to: UInt16.self)
-        for (index, byte) in descriptors.enumerated()
+        for feature in 0..<counts[photo]
         {
-            target[index] = Self.halfFloatBits[Int(byte)]
+            let (tile, row) = feature.quotientAndRemainder(dividingBy: Self.featuresPerTile)
+            let start = tile * Self.valuesPerTile + row * Self.valuesPerRow
+            for value in 0..<Features.descriptorSize
+            {
+                let (block, column) = value.quotientAndRemainder(dividingBy: Self.valuesPerRow)
+                let place = start + block * Self.featuresPerTile * Self.valuesPerRow + column
+                target[place] = Self.halfFloatBits[Int(descriptors[feature * Features.descriptorSize + value])]
+            }
         }
     }
 

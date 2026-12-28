@@ -2,10 +2,10 @@ import Metal
 
 extension MTLCommandBuffer
 {
-    /// Dispatches in the closure run one after another.
-    func compute(_ encode: (MTLComputeCommandEncoder) throws -> Void) throws
+    /// Dispatches in the closure run one after another, or all at once if they are `concurrent`, except across memory barriers.
+    func compute(_ dispatchType: MTLDispatchType = .serial, _ encode: (MTLComputeCommandEncoder) throws -> Void) throws
     {
-        guard let encoder = makeComputeCommandEncoder() else
+        guard let encoder = makeComputeCommandEncoder(dispatchType: dispatchType) else
         {
             throw GossamerError.gpu("no compute encoder")
         }

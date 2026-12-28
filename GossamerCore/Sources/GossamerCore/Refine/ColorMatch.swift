@@ -35,7 +35,8 @@ enum ColorMatch
     /// Photos that no track shows stay as they are.
     static func gains(_ count: Int, _ tracks: [Track]) -> [SIMD3<Float>]
     {
-        let logs = (0..<3).map { logGains(count, brightness(of: tracks, channel: $0)) }
+        // Nothing in here throws.
+        let logs = try! concurrentMap(3) { logGains(count, brightness(of: tracks, channel: $0)) }
         guard logs.contains(where: { $0.contains { abs($0) > smallest } }) else
         {
             return [SIMD3<Float>](repeating: .one, count: count)

@@ -262,6 +262,22 @@ extension PhotoInfo {
         return (photos, unreadable)
     }
 
+    /// Groups `indices` by the photo or movie frame that they were cut from, in the order in which each first appears. Sides of one panorama or
+    /// fisheye photo overlap, so keeping one of them out of training only means something without the others.
+    public static func wholePhotos(_ photos: [PhotoInfo], among indices: [Int]) -> [[Int]] {
+        var groups: [[Int]] = [], groupOfSource: [String: Int] = [:]
+        for index in indices {
+            let source = photos[index].source
+            if let group = groupOfSource[source] {
+                groups[group].append(index)
+                continue
+            }
+            groupOfSource[source] = groups.count
+            groups.append([index])
+        }
+        return groups
+    }
+
     private static func sort(_ photos: inout [PhotoInfo]) {
         photos.sort {
             let order = $0.url.path.localizedStandardCompare($1.url.path)

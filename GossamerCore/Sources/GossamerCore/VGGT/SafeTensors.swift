@@ -70,7 +70,7 @@ final class SafeTensors {
 
     /// Where an array is in GPU memory, as 16 or 32-bit numbers. `waitUntilLoaded` must have returned.
     func place(_ name: String, shape: [Int], half: Bool, device: MTLDevice) throws -> (buffer: MTLBuffer, offset: Int) {
-        if half, let loaded, let entry = entries[name], entry.shape == shape { return (loaded, entry.range.lowerBound) }
+        if half, let loaded, let entry = entries[name], entry.shape == shape, entry.range.count == shape.reduce(2, *) { return (loaded, entry.range.lowerBound) }
         return try withFloats(name, shape: shape) { values in
             guard let buffer = device.makeBuffer(length: values.count * (half ? 2 : 4), options: .storageModeShared) else {
                 throw GossamerError.gpu("not enough memory for \(name)")

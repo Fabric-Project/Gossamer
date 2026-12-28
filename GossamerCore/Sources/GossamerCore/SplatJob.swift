@@ -97,8 +97,9 @@ public final class SplatJob {
     /// The photos to keep out of training: every 8th placed one of each camera, or none if the settings don't ask for it.
     public func heldOut(_ found: Reconstruction) -> Set<Int> {
         guard settings.holdsOut else { return [] }
-        let lenses = PhotoInfo.lenses(photos.infos)
-        return Set(Dictionary(grouping: found.shots.map(\.photo).sorted(), by: { lenses[$0] }).values.flatMap { all in all.indices.filter { $0 % 8 == 4 }.map { all[$0] } })
+        let lenses = PhotoInfo.lenses(photos.infos), placed = found.shots.map(\.photo).sorted()
+        let photosOfLens = Dictionary(grouping: PhotoInfo.wholePhotos(photos.infos, among: placed), by: { lenses[$0[0]] })
+        return Set(photosOfLens.values.flatMap { wholePhotos in wholePhotos.indices.filter { $0 % 8 == 4 }.flatMap { wholePhotos[$0] } })
     }
 
     /// A trainer for the photos whose cameras are known, with their lenses corrected. `holdOut` photos are prepared too, but

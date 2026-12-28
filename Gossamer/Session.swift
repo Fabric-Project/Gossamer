@@ -57,6 +57,8 @@ extension LensKind {
     /// How long to train. The number of photos then tells how many steps that is.
     var stepsPerPhoto = TrainingOptions.usualStepsPerPhoto
     var lens = LensKind.automatic { didSet { if lens != oldValue { arrange() } } }
+    /// The lens that `photos` are cut for. Differs from `lens` until they are cut again.
+    private var arrangedLens = LensKind.automatic
     var matches = MatchCount.fast
     /// How often photos that could not be tied to the rest are placed again.
     var retries = 1
@@ -311,7 +313,7 @@ extension LensKind {
             let found = await withTaskCancellationHandler { try? await work.value } onCancel: { work.cancel() }
             isReading = false
             guard let found, !Task.isCancelled else { return }
-            photos = found.photos
+            (photos, arrangedLens) = (found.photos, lens)
             selection = nil
             unreadable = Array(Set(unreadable + found.unreadable)).sorted()
             showRecorded()
@@ -336,13 +338,17 @@ extension LensKind {
 
     /// Cuts the photos chosen so far as `lens` needs it.
     private func arrange() {
-        guard case .choosing = phase, !isReading, !photos.isEmpty else { return }
+        guard case .choosing = phase, !isReading, !photos.isEmpty, lens != arrangedLens else { return }
         (isReading, readProgress) = (true, 0)
         let known = photos, lens = lens
         reading = Task {
             let changed = await Task.detached { PhotoInfo.changed(known, to: lens) }.value
             isReading = false
-            photos = changed
+            guard !Task.isCancelled else {
+                self.lens = arrangedLens
+                return
+            }
+            (photos, arrangedLens) = (changed, lens)
             selection = nil
         }
     }
@@ -358,9 +364,10 @@ extension LensKind {
         engine?.stop()
         engine = nil
         forgetResult()
+        stopReading()
         stills?.cancel()
         (phase, photos, unreadable, isSaved, movies, movieProblem, problemMovies) = (.choosing, [], [], false, nil, nil, [])
-        lens = .automatic
+        (arrangedLens, lens) = (.automatic, .automatic)
     }
 
     // MARK: Making the splat

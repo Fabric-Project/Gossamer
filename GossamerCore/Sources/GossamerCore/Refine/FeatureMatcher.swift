@@ -14,6 +14,9 @@ final class FeatureMatcher {
     private struct Record { var index: UInt32; var best, second: Float }
     private static let pairsAtOnce = 32, largestAngle: Float = 0.8, ratio: Float = 0.85
 
+    /// Tables of similarities hold at most so many rows. Larger ones take more memory, and more time from about 16,000 rows.
+    private static let rowsAtOnce = 4096
+
     private let gpu: GPU
     private let bestInRow, sizeList, bestInColumn: MTLComputePipelineState
     /// 128 16-bit floats per feature, of unit length. They hold the descriptors' bytes exactly.
@@ -56,30 +59,34 @@ final class FeatureMatcher {
             var total = 0
             let places = batch.map { pair in defer { total += 2 * counts[pair.0] }; return total }
             let output = try gpu.buffer("matches", length: total * MemoryLayout<Record>.stride)
-            let table = try gpu.buffer("similarities", length: batch.map { counts[$0.0] * counts[$0.1] }.max()! * 2)
+            let table = try gpu.buffer("similarities", length: batch.map { min(counts[$0.0], Self.rowsAtOnce) * counts[$0.1] }.max()! * 2)
             let list = try gpu.buffer("rowList", length: batch.map { counts[$0.0] }.max()! * 4), listed = try gpu.buffer("rowCount", length: 4)
             let groups = try gpu.buffer("rowGroups", length: 12)
             try gpu.run("match") { commands in
                 for (pair, place) in zip(batch, places) {
                     let (n, m) = (counts[pair.0], counts[pair.1])
                     guard n > 0, m > 0 else { continue }
-                    // Rows are the features of the first photo, columns those of the second.
-                    let product = MPSMatrixMultiplication(device: gpu.device, transposeLeft: false, transposeRight: true, resultRows: n, resultColumns: m,
-                                                          interiorColumns: Features.descriptorSize, alpha: 1, beta: 0)
-                    product.encode(commandBuffer: commands, leftMatrix: matrix(pair.0), rightMatrix: matrix(pair.1),
-                                   resultMatrix: MPSMatrix(buffer: table, descriptor: MPSMatrixDescriptor(rows: n, columns: m, rowBytes: m * 2, dataType: .float16)))
                     try commands.clear(listed, length: 4)
+                    var size = SIMD2(UInt32(n), UInt32(m))
+                    // A little generous, because `angle` decides.
+                    var limits = SIMD2(Self.largestAngle, Self.ratio) * 1.001
+                    let rows = place * MemoryLayout<Record>.stride, columns = rows + n * MemoryLayout<Record>.stride
+                    for firstRow in stride(from: 0, to: n, by: Self.rowsAtOnce) {
+                        let rowCount = min(Self.rowsAtOnce, n - firstRow)
+                        compare(pair, rows: firstRow..<firstRow + rowCount, into: table, commands)
+                        try commands.compute { encoder in
+                            var first = UInt32(firstRow)
+                            encoder.set(bestInRow, [0: table, 2: output, 5: list, 6: listed], offsets: [2: rows])
+                            encoder.setBytes(&size, length: MemoryLayout.stride(ofValue: size), index: 1)
+                            encoder.setBytes(&limits, length: MemoryLayout.stride(ofValue: limits), index: 4)
+                            encoder.setBytes(&first, length: MemoryLayout.stride(ofValue: first), index: 8)
+                            encoder.dispatch(threads: rowCount)
+                        }
+                    }
                     try commands.compute { encoder in
-                        var size = SIMD2(UInt32(n), UInt32(m))
-                        // A little generous, because `angle` decides.
-                        var limits = SIMD2(Self.largestAngle, Self.ratio) * 1.001
-                        let rows = place * MemoryLayout<Record>.stride, columns = rows + n * MemoryLayout<Record>.stride
-                        encoder.set(bestInRow, [0: table, 2: output, 5: list, 6: listed], offsets: [2: rows])
-                        encoder.setBytes(&size, length: MemoryLayout.stride(ofValue: size), index: 1)
-                        encoder.setBytes(&limits, length: MemoryLayout.stride(ofValue: limits), index: 4)
-                        encoder.dispatch(threads: n)
                         encoder.set(sizeList, [6: listed, 7: groups])
                         encoder.dispatch(threads: 1)
+                        encoder.setBytes(&size, length: MemoryLayout.stride(ofValue: size), index: 1)
                         encoder.set(bestInColumn, [0: descriptors, 2: output, 3: output, 4: descriptors, 5: list],
                                     offsets: [0: offsets[pair.0] * Self.rowBytes, 2: rows, 3: columns, 4: offsets[pair.1] * Self.rowBytes])
                         encoder.dispatchThreadgroups(indirectBuffer: groups, indirectBufferOffset: 0, threadsPerThreadgroup: MTLSize(width: 32, height: 1, depth: 1))
@@ -98,6 +105,16 @@ final class FeatureMatcher {
             }
         }
         return results
+    }
+
+    /// Fills `table` with the similarities of some features of the first photo, its rows, to all of the second, its columns.
+    private func compare(_ pair: (Int, Int), rows: Range<Int>, into table: MTLBuffer, _ commands: MTLCommandBuffer) {
+        let columnCount = counts[pair.1]
+        let product = MPSMatrixMultiplication(device: gpu.device, transposeLeft: false, transposeRight: true, resultRows: rows.count, resultColumns: columnCount,
+                                              interiorColumns: Features.descriptorSize, alpha: 1, beta: 0)
+        product.leftMatrixOrigin = MTLOrigin(x: rows.lowerBound, y: 0, z: 0)
+        let layout = MPSMatrixDescriptor(rows: rows.count, columns: columnCount, rowBytes: columnCount * 2, dataType: .float16)
+        product.encode(commandBuffer: commands, leftMatrix: matrix(pair.0), rightMatrix: matrix(pair.1), resultMatrix: MPSMatrix(buffer: table, descriptor: layout))
     }
 
     private func matrix(_ photo: Int) -> MPSMatrix {

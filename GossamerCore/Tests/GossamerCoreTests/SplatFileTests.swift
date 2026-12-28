@@ -33,6 +33,25 @@ import Testing
         }
     }
 
+    /// More splats than are written at once, over a file that is already there
+    @Test func writesManySplatsOverAnOldFile() throws {
+        let count = 70_000, floats = Splat.floatCount
+        let geometry = (0..<count * floats).map { Float($0) }, rest = (0..<count * 45).map { Float($0) }
+        let model = try SplatModel(device: MTLCreateSystemDefaultDevice()!, geometry: geometry, rest: rest)
+        let url = FileManager.default.temporaryDirectory.appending(path: "gossamer-\(UUID().uuidString).ply")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data("old".utf8).write(to: url)
+        try model.writePLY(to: url)
+
+        let data = try Data(contentsOf: url), start = try #require(data.range(of: Data("end_header\n".utf8))).upperBound
+        #expect(data.count == start + count * 62 * 4)
+        for splat in [0, 65_535, 65_536, count - 1] {
+            let record = (0..<62).map { column in data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: start + (splat * 62 + column) * 4, as: Float.self) } }
+            #expect(record[0] == geometry[splat * floats] && record[3...5].allSatisfy { $0 == 0 })
+            #expect(record[9] == rest[splat * 45] && record[53] == rest[splat * 45 + 44] && record[61] == geometry[splat * floats + 9])
+        }
+    }
+
     /// Without the higher harmonics, the rest is where its names say.
     @Test(arguments: [0, 1, 2]) func leavesOutHigherHarmonics(degree: Int) throws {
         let splats = RasterizerTests.scene(count: 3), rest = RasterizerTests.rest(count: 3), rests = degree * (degree + 2)

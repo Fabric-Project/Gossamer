@@ -63,6 +63,7 @@ do {
     var settings = values["--phone"] == nil ? SplatSettings() : .phone
     if let degree = count("--degree", 0...3) { settings.training.degree = degree }
     if let splats = count("--splats", 1...) { settings.training.splats = splats }
+    let holdOutInterval = count("--hold-out", 2...)
     if let size = values["--size"] { settings.longestSide = size == "full" ? nil : Int(size) }
     if let share = values["--dssim"].flatMap(Float.init) { (settings.training.loss.dssim, settings.training.loss.l1) = (share, 1 - share) }
     if let coverage = values["--coverage"].flatMap(Float.init) { settings.training.coverage = coverage }
@@ -126,8 +127,9 @@ do {
         try ColmapScene.write(views: found.shots.map { .init(url: photos[$0.photo].url, camera: $0.camera) }, points: found.points, to: URL(fileURLWithPath: path))
     }
     if values["--train"] == "off" { exit(0) }
-    let nth = values["--hold-out"].flatMap(Int.init)
-    let (trainer, held) = try job.makeTrainer(found, holdOut: Set(nth.map { n in photos.indices.filter { $0 % n == 0 } } ?? []))
+    let wholePhotos = PhotoInfo.wholePhotos(photos, among: Array(photos.indices))
+    let heldOut = holdOutInterval.map { interval in stride(from: 0, to: wholePhotos.count, by: interval).flatMap { wholePhotos[$0] } } ?? []
+    let (trainer, held) = try job.makeTrainer(found, holdOut: Set(heldOut))
     job.log.filter { $0.hasPrefix("LiDAR") }.forEach { print("  " + $0) }
     try job.train(trainer)
     print(job.timings.suffix(2).map { String(format: "\($0.part) %.1f s", $0.seconds) }.joined(separator: ", ") + String(format: ", %d splats, GPU memory %.1f GB", trainer.splatCount, Double(device.currentAllocatedSize) / 1e9))

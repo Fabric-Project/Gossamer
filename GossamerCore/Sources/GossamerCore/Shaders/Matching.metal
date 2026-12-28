@@ -1,4 +1,7 @@
-// Finds each feature's most similar feature in another photo, from tables of all similarities.
+// Finds the most similar feature in the other photo, for all features of two photos at once.
+//
+// The way to compare each pair only once, in tiles that keep the best of both directions, is that of plinth-splat's descriptor matcher
+// (https://github.com/lanxinger/plinth-splat, Apache License 2.0), changed to compare exactly in both.
 
 struct Match {
     uint index;
@@ -6,117 +9,70 @@ struct Match {
     float second; // and that of the runner-up
 };
 
-static void consider(thread Match &match, float similarity, uint index) {
-    if (similarity > match.best) {
-        match.second = match.best;
-        match.best = similarity;
-        match.index = index;
-    } else if (similarity > match.second) {
-        match.second = similarity;
-    }
-}
+constant uint kTileFeatures = 32; // To a side
 
-/// Reads row `id` of a table that starts at row `firstRow` of all, and has `size.y` columns, with rows `rowLength` apart. Four columns at a time, each with its own best. Lists the rows
-/// that may match.
-kernel void bestInRow(device const half *similarities [[buffer(0)]],
-                      constant uint2 &size [[buffer(1)]],
-                      device Match *matches [[buffer(2)]],
-                      constant uint &rowLength [[buffer(3)]], // A multiple of 4: reading four at a time is slow where they aren't aligned.
-                      constant float2 &limits [[buffer(4)]], // Largest angle, and largest share of the runner-up's
-                      device uint *list [[buffer(5)]],
-                      device atomic_uint &listed [[buffer(6)]],
-                      constant uint &firstRow [[buffer(8)]],
-                      uint id [[thread_position_in_grid]]) {
-    device const half *row = similarities + id * rowLength;
-    device const half4 *fours = (device const half4 *)row;
-    uint count = size.y / 4;
-    half4 best = -1, second = -1;
-    ushort4 at = 0;
-    for (uint j = 0; j < count; j++) {
-        half4 similarity = fours[j];
-        bool4 isBetter = similarity > best;
-        second = select(max(second, similarity), best, isBetter);
-        at = select(at, ushort4(j), isBetter);
-        best = select(best, similarity, isBetter);
-    }
-    Match match = {0, -1, -1};
-    for (uint k = 0; k < 4; k++) {
-        uint index = at[k] * 4 + k;
-        // Of equals, the first counts, as if they had been read in order.
-        if (best[k] == match.best && index < match.index) { match.index = index; }
-        consider(match, best[k], index);
-        match.second = max(match.second, float(second[k]));
-    }
-    for (uint j = count * 4; j < size.y; j++) { consider(match, row[j], j); }
-    matches[firstRow + id] = match;
-    float angle = precise::acos(clamp(match.best, -1.0f, 1.0f)), runnerUp = precise::acos(clamp(match.second, -1.0f, 1.0f));
-    if (match.best > 0 && angle < limits.x && angle < limits.y * runnerUp) {
-        list[atomic_fetch_add_explicit(&listed, 1, memory_order_relaxed)] = firstRow + id;
-    }
-}
+static uint tilesFor(uint count) { return (count + kTileFeatures - 1) / kTileFeatures; }
 
-/// Sizes the next step to the list, of which each group takes 32.
-kernel void sizeList(device const uint &listed [[buffer(6)]], device packed_uint3 &groups [[buffer(7)]]) {
-    groups = uint3((listed + 31) / 32, 1, 1);
-}
-
-/// Adds what another share of the features came to. Of equals, the first counts.
-static void combine(thread Match &match, Match other) {
-    float second = max(max(match.second, other.second), min(match.best, other.best));
-    if (other.best > match.best || (other.best == match.best && other.index < match.index)) { match = other; }
-    match.second = second;
-}
-
-/// For 32 listed rows, whether the best column of each also likes it best. A column's values are spread all over the table, so computing them again is faster
-/// than reading them. Each group has 8 times 32 threads, one of 32 per listed row. Together, 32 threads multiply 32 features of the second photo with 16 of
-/// the first at a time, and each 32 take their turn, for one alone would leave the GPU idle.
-kernel void bestInColumn(device const half *first [[buffer(0)]], // 128 per feature
-                         constant uint2 &size [[buffer(1)]],
-                         device const Match *rows [[buffer(2)]],
-                         device Match *columns [[buffer(3)]],
-                         device const half *second [[buffer(4)]],
-                         device const uint *list [[buffer(5)]],
-                         device const uint &listed [[buffer(6)]],
-                         threadgroup half *own [[threadgroup(0)]],       // 32 x 128
-                         threadgroup float *products [[threadgroup(1)]], // 8 times 32 x 16
-                         threadgroup Match *shares [[threadgroup(2)]],   // 8 x 32
-                         uint group [[threadgroup_position_in_grid]],
-                         uint share [[simdgroup_index_in_threadgroup]],
-                         uint lane [[thread_index_in_simdgroup]]) {
-    uint place = group * 32 + lane;
-    bool isListed = place < listed;
-    uint row = isListed ? list[place] : 0;
-    device const half *mine = second + (isListed ? rows[row].index : 0) * 128;
-    for (uint k = share * 16; k < share * 16 + 16; k++) { own[lane * 128 + k] = mine[k]; }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-
-    Match match = {0, -1, -1};
-    uint whole = size.x / 16 * 16;
-    threadgroup float *tile = products + share * 512;
-    for (uint start = share * 16; start < whole; start += 128) {
-        simdgroup_float8x8 sums[4][2]; // Exact, as descriptors are multiples of 1/512
-        for (uint i = 0; i < 4; i++) { for (uint j = 0; j < 2; j++) { sums[i][j] = make_filled_simdgroup_matrix<float, 8, 8>(0); } }
-        for (ulong k = 0; k < 128; k += 8) {
-            simdgroup_half8x8 left[4], right[2];
-            for (uint i = 0; i < 4; i++) { simdgroup_load(left[i], own + i * 1024, 128, ulong2(k, 0)); }
-            for (uint j = 0; j < 2; j++) { simdgroup_load(right[j], first + (start + j * 8) * 128, 128, ulong2(k, 0), true); }
-            for (uint i = 0; i < 4; i++) {
-                for (uint j = 0; j < 2; j++) { simdgroup_multiply_accumulate(sums[i][j], left[i], right[j], sums[i][j]); }
-            }
+/// Compares 32 features of the first photo with 32 of the second. For each row and column of this tile, writes the best and the runner-up:
+/// their similarity, then in the lowest 5 bits which of the 32 it is, counted from the end so that of equals the first is largest.
+///
+/// Each thread group is one SIMD group, whose threads each take one row and one column.
+kernel void matchTiles(device const half *first [[buffer(0)]], // See `FeatureDescriptorBuffer` for the order
+                       device const half *second [[buffer(1)]],
+                       constant uint2 &size [[buffer(2)]],
+                       device uint2 *partials [[buffer(3)]], // For the rows of all tiles, column of tiles by column, then for the columns, row of tiles by row
+                       threadgroup float *products [[threadgroup(0)]], // 32 x 33
+                       uint2 tile [[threadgroup_position_in_grid]],
+                       uint lane [[thread_index_in_simdgroup]]) {
+    first += tile.y * kTileFeatures * 128;
+    second += tile.x * kTileFeatures * 128;
+    simdgroup_float8x8 sums[4][4]; // Exact, as descriptors are multiples of 1/512
+    for (uint i = 0; i < 4; i++) { for (uint j = 0; j < 4; j++) { sums[i][j] = make_filled_simdgroup_matrix<float, 8, 8>(0); } }
+    #pragma clang loop unroll_count(4)
+    for (uint k = 0; k < 128; k += 8) {
+        simdgroup_half8x8 left[4], right[4];
+        for (uint i = 0; i < 4; i++) {
+            simdgroup_load(left[i], first + k * kTileFeatures + i * 64, 8);
+            simdgroup_load(right[i], second + k * kTileFeatures + i * 64, 8, ulong2(0), true);
         }
-        for (uint i = 0; i < 4; i++) { for (uint j = 0; j < 2; j++) { simdgroup_store(sums[i][j], tile + i * 128 + j * 8, 16); } }
-        simdgroup_barrier(mem_flags::mem_threadgroup);
-        for (uint j = 0; j < 16; j++) { consider(match, tile[lane * 16 + j], start + j); }
+        for (uint i = 0; i < 4; i++) {
+            for (uint j = 0; j < 4; j++) { simdgroup_multiply_accumulate(sums[i][j], left[i], right[j], sums[i][j]); }
+        }
     }
-    for (uint i = whole + share; i < size.x; i += 8) {
-        float similarity = 0;
-        for (uint k = 0; k < 128; k++) { similarity += float(first[i * 128 + k]) * float(mine[k]); }
-        consider(match, similarity, i);
+    // Rows are 33 apart, so that threads which read a row or a column each don't all meet in the same bank of memory.
+    for (uint i = 0; i < 4; i++) { for (uint j = 0; j < 4; j++) { simdgroup_store(sums[i][j], products + i * 8 * 33 + j * 8, 33); } }
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+
+    uint2 best = 0, runnerUp = 0; // Of the row, and of the column
+    #pragma clang loop unroll_count(32)
+    for (uint i = 0; i < kTileFeatures; i++) {
+        float2 similarity = float2(products[lane * 33 + i], products[i * 33 + lane]);
+        uint2 entry = (uint2(similarity * 262144) << 5) | (kTileFeatures - 1 - i);
+        runnerUp = max(runnerUp, min(best, entry));
+        best = max(best, entry);
     }
-    shares[share * 32 + lane] = match;
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (share == 0 && isListed) {
-        for (uint other = 1; other < 8; other++) { combine(match, shares[other * 32 + lane]); }
-        columns[row] = match;
+    uint2 tiles = uint2(tilesFor(size.x), tilesFor(size.y)); // Down and across
+    partials[(tile.x * tiles.x + tile.y) * kTileFeatures + lane] = uint2(best.x, runnerUp.x);
+    partials[(tiles.x * tiles.y + tile.y * tiles.y + tile.x) * kTileFeatures + lane] = uint2(best.y, runnerUp.y);
+}
+
+/// Joins what the tiles found for one feature: of the first photo, or past its last one, of the second.
+kernel void joinTiles(constant uint2 &size [[buffer(2)]],
+                      device const uint2 *partials [[buffer(3)]],
+                      device Match *matches [[buffer(4)]],
+                      uint id [[thread_position_in_grid]]) {
+    bool isColumn = id >= size.x;
+    uint2 tiles = uint2(tilesFor(size.x), tilesFor(size.y));
+    uint feature = isColumn ? tiles.x * tiles.y * kTileFeatures + id - size.x : id;
+    uint apart = (isColumn ? tiles.y : tiles.x) * kTileFeatures;
+    uint count = isColumn ? tiles.x : tiles.y;
+    uint best = 0, second = 0, index = 0;
+    for (uint tile = 0; tile < count; tile++) {
+        uint2 found = partials[feature + tile * apart];
+        uint similarity = found.x >> 5;
+        if (similarity > best) { index = tile * kTileFeatures + kTileFeatures - 1 - (found.x & 31); }
+        second = max(second, max(found.y >> 5, min(similarity, best)));
+        best = max(best, similarity);
     }
+    matches[id] = {index, best / 262144.0f, second / 262144.0f};
 }

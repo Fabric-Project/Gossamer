@@ -220,6 +220,9 @@ On Truck, rendering and its backward pass take most of the time, and most of tha
 1/4 size: so few tiles cover the image that the ones with the longest splat lists held up the rest. Lists of more than 512
 splats are therefore cut into slices, which blend in parallel and are then joined. That took Truck's training from 30 to 19 s.
 
+All views of a step are drawn side by side, and so are their backward passes, or the GPU would wait for the last tiles of each view.
+That took Truck from 20.8 to 18.5 s and Stump from 24.9 to 22.6 s, for up to 0.3 GB more memory. Slices of 128 splats are no faster.
+
 ## Tests
 
 The camera tests take far more than 10 minutes unoptimized, so run them all optimized, which takes a few minutes:

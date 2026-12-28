@@ -1,6 +1,6 @@
 # Saved cameras: bring your own, keep what is done
 
-A design for issue 24, with a working mock-up on the branch `saved-cameras`. It came out of a look at other tools, then three reviews that each
+A design for issue 24, with a working mock-up. It came out of a look at other tools, then three reviews that each
 tried to break the draft: one for simplicity, one for professional work, one for correctness.
 
 ## The rule
@@ -24,11 +24,21 @@ an earlier result asks for it.
 Splats are saved in the space that the imported cameras came from, turned harmonics included, so they line up with everything else from
 that tool.
 
-## Why no document format
+## Projects
 
-The saved folder already is one: it refers to the media, and holds the only result that takes long and is not saved yet. A real document
-would add Save next to Export, "unsaved changes" and recovery, for people who only want a splat. If reopening finished splats proves to matter,
-an optional splat file fits in the same folder.
+The first version of this design had no document format, as only the cameras were worth keeping. Editing and training on change that: a project,
+`Truck.gossamer`, is the same folder with the finished splat in it, and Finder shows it as one file.
+
+- `gossamer.json`, `cameras.bin`, `images.bin`, `points3D.bin`: as in a folder with saved cameras. Other tools can read them.
+- `splats.bin`: the splats as they were in memory, 256 bytes each. A .ply won't do, as it has the cameras' look mixed into its colors.
+  That look is in `gossamer.json` instead.
+- `Media/`: only with *Copy photos and movies into the project*. Otherwise there are references, both relative and absolute.
+
+It stays out of the way: there is no project to begin with, and nothing asks to save a splat that was exported. Opening one shows the finished
+splat at once, without reading its photos in full. If they are gone, the import screen names them, and takes the folder that has them.
+
+Training goes on with fresh optimizer state. On 24 photos of Truck, 300 more steps gave 38.9 dB after reopening, and 38.8 dB without
+closing. So that state is only needed to pause in the middle of training, which comes next.
 
 ## Measured
 
@@ -52,12 +62,13 @@ Four made-up movies of a rig: 12.7 s to find the cameras, 2.9 s to use saved one
 - **The check** looks along lines between two cameras. A camera that turned exactly along them goes unnoticed. The check of a rig has only
   been tried with made-up movies.
 - **Frames of movies** are saved by name and time only, so other tools can't open the pictures.
-- **Train More** works in memory, and only until the next splat. Starting from a saved splat needs one with all that training knows; a .ply has
-  the camera's look mixed into its colors.
+- **Train More** needs the same photos as before. After reopening, it can't go on with moving splats, whose frames take long to prepare.
+- **360° and fisheye pictures** can't be saved in projects yet, for their cameras can't be.
 
 ## Order from here
 
 1. p1, p2 and k3.
 2. Refine from imported cameras, and find a single bumped camera again from the others.
 3. `transforms.json`, then Metashape.
-4. A splat in the saved folder, to reopen and to go on from.
+4. Pause in the middle of training, close, and resume.
+5. Editing: crop, delete, straighten. Training must then leave alone what was deleted.

@@ -6,6 +6,8 @@ import simd
 public struct SavedCameras: Codable, Sendable
 {
     static let fileName = "gossamer.json"
+    /// Of folders that look like one file
+    public static let projectExtension = "gossamer"
     private static let newestVersion = 1
 
     var version = newestVersion
@@ -19,6 +21,8 @@ public struct SavedCameras: Codable, Sendable
     /// Moves the files' space into ours. Nil if they are the same.
     var placement: Placement?
     public var use: Use
+    /// Only in a project whose splat was finished
+    public var splat: SavedSplat?
 
     /// Nil if another tool wrote the folder
     static func read(from folder: URL) throws -> SavedCameras?

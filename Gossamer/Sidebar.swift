@@ -188,7 +188,7 @@ struct Sidebar: View, SettingControls
 
     @ViewBuilder private var working: some View
     {
-        Text(session.isRefining ? "Training more" : "Making your splat").font(.title3.weight(.semibold))
+        Text(session.isOpening ? "Opening your splat" : session.isRefining ? "Training more" : "Making your splat").font(.title3.weight(.semibold))
         steps
         TimelineView(.periodic(from: session.began, by: 1)) { now in
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 5) {
@@ -234,7 +234,7 @@ struct Sidebar: View, SettingControls
         Spacer()
         hint
         VStack(spacing: 8) {
-            wide(session.isExporting ? "Exporting…" : session.isSaved ? "Export Again…" : "Export…") { session.export() }
+            wide(session.isExporting ? "Exporting…" : session.isExported ? "Export Again…" : "Export…") { session.export() }
                 .buttonStyle(.borderedProminent).tint(.blue).foregroundStyle(.white).keyboardShortcut(.defaultAction).disabled(
                     session.isExporting)
             wide("Change Settings and Redo") { session.changeSettings() }.disabled(session.isExporting)

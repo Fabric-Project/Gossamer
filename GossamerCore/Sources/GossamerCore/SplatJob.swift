@@ -106,7 +106,8 @@ public final class SplatJob
         let ideal = shots.mapValues(\.straightCamera)
         let lidar = settings.usesLidar ? try Lidar(photos.infos, found, ideal: ideal) : nil
         var pictures: [Int: PixelImage] = [:] // Of those with depth
-        try photos.process(found.shots.map(\.photo), lens: { shots[$0]!.fisheye }, { self.view(shots[$0]!) }) { batch in
+        // In order, so that a saved splat finds each photo where it was.
+        try photos.process(found.shots.map(\.photo).sorted(), lens: { shots[$0]!.fisheye }, { self.view(shots[$0]!) }) { batch in
             for (i, image) in batch
             {
                 let shot = shots[i]!

@@ -106,6 +106,7 @@ import UniformTypeIdentifiers
     private(set) var heldMatch: Double?
     var heldCount: Int { statuses.count { $0 == .heldOut } }
     private(set) var isSaved = false
+    private(set) var isExported = false
     /// Cameras that came along with the photos or movies
     private(set) var given: CameraFit?
     /// The last cameras that Gossamer worked out, and for what
@@ -114,6 +115,12 @@ import UniformTypeIdentifiers
     private(set) var usedKnown = false
     /// Whether it goes on with a finished splat
     private(set) var isRefining = false
+    /// Where all of this was saved, or opened from, and whether there is a splat in it
+    private(set) var project: URL?
+    private(set) var projectHasSplat = false
+    private(set) var isOpening = false
+    /// A splat that moves needs all its frames prepared to go on, which a project doesn't have.
+    private var wasOpened = false
     private(set) var isExporting = false
     var exportError: String?
 
@@ -247,13 +254,13 @@ import UniformTypeIdentifiers
     }
 
     /// Where they came from
-    var cameraSource: String?
+    var cameraSource: (name: String, explanation: String)?
     {
         if let given, let known = imported?.check?.known
         {
-            return "From \(known.tool), for \(given.matched) of \(count(given.total))."
+            return ("From \(known.tool)", "The cameras of \(given.matched) of \(count(given.total)) are known already.")
         }
-        return knownCameras == nil ? nil : "From the last time, as nothing changed that they depend on."
+        return knownCameras == nil ? nil : ("From Last Time", "Nothing changed that the cameras depend on, so they are used again.")
     }
 
     func forgetCameras()
@@ -264,7 +271,7 @@ import UniformTypeIdentifiers
     }
 
     private var cameras: Reconstruction? { found ?? knownCameras }
-    var canSaveCameras: Bool { !isWorking && draft == nil && cameras != nil }
+    var canSaveCameras: Bool { !isWorking && !isExporting && !isReading && draft == nil && cameras != nil }
 
     /// Asks for a folder, and saves where the pictures were taken for other tools, and for going on later.
     func saveCameras()
@@ -293,13 +300,56 @@ import UniformTypeIdentifiers
 
     func save(_ cameras: Reconstruction, to folder: URL) throws
     {
+        try cameras.save(to: folder, photos: photos, isMoving: movies != nil, use: use)
+    }
+
+    private var use: SavedCameras.Use
+    {
         var use = SavedCameras.Use()
         use.lens = imported?.lens.rawValue
         use.frames = imported?.frames
         use.clock = movies?.clock.rawValue
         use.nudges = movies?.nudges
         use.settings = savedSettings
-        try cameras.save(to: folder, photos: photos, isMoving: movies != nil, use: use)
+        return use
+    }
+
+    /// Saves a project, with the splat if there is one.
+    func save(to url: URL, copiesMedia: Bool)
+    {
+        guard canSaveCameras, let cameras else
+        {
+            return
+        }
+        isExporting = true
+        let hasSplat = isFinished
+        let done: @Sendable (String?) -> Void = { [weak self] problem in
+            Task { @MainActor in self?.saved(url, hasSplat: hasSplat, problem) }
+        }
+        let (photos, use, isMoving) = (photos, use, movies != nil)
+        if hasSplat, let engine
+        {
+            let results = SavedSplat.Results(match: photoMatch ?? 0, heldMatch: heldMatch, loss: finalLoss ?? 0, seconds: duration)
+            engine.save(cameras, to: url, photos: photos, use: use, results: results, copiesMedia: copiesMedia, done: done)
+            return
+        }
+        Task.detached {
+            let result = Result { try cameras.save(to: url, photos: photos, isMoving: isMoving, use: use, copiesMedia: copiesMedia) }
+            if case .failure(let error) = result { done(error.localizedDescription) } else { done(nil) }
+        }
+    }
+
+    private func saved(_ url: URL, hasSplat: Bool, _ problem: String?)
+    {
+        isExporting = false
+        exportError = problem
+        if problem == nil
+        {
+            project = url
+            projectHasSplat = hasSplat
+            isSaved = isSaved || hasSplat
+            NSDocumentController.shared.noteNewRecentDocumentURL(url)
+        }
     }
 
     /// Nudges and settings from when the cameras were saved, if they brought the photos or movies along
@@ -314,6 +364,49 @@ import UniformTypeIdentifiers
             movies = movies?.nudging(movie, by: frames) ?? movies
         }
         useSettings(use.settings)
+        guard let known = check.known, known.folder.pathExtension == SavedCameras.projectExtension else
+        {
+            return
+        }
+        project = known.folder
+        projectHasSplat = known.saved?.splat != nil
+        if let splat = known.saved?.splat, let given, !given.isGuess
+        {
+            show(splat, in: known.folder, given.reconstruction)
+        }
+    }
+
+    /// Goes right to the finished splat of a project.
+    private func show(_ splat: SavedSplat, in folder: URL, _ cameras: Reconstruction)
+    {
+        engine?.stop()
+        forgetResult()
+        var found = cameras
+        found.needsCheck = false // The splat already fits them.
+        phase = .working
+        isOpening = true
+        wasOpened = true
+        usedKnown = true
+        duration = splat.results.seconds
+        began = Date()
+        let engine = SplatEngine(viewport: viewport)
+        self.engine = engine
+        engine.open(splat, in: folder, photos, found, settings) { [weak self] event in
+            Task { @MainActor in
+                if let self, self.engine === engine
+                {
+                    self.handle(event)
+                }
+            }
+        }
+    }
+
+    /// Starts anew with other files.
+    func begin(_ draft: ImportDraft) -> ImportDraft
+    {
+        reset()
+        self.draft = draft
+        return draft
     }
 
     // MARK: Looking around
@@ -361,6 +454,7 @@ import UniformTypeIdentifiers
         viewport.showCameras(showsCameras)
         hasRecorded = hasRecorded && keepsRecorded
         losses = []
+        isExported = false
         finalLoss = nil
         heldMatch = nil
         hasClip = false
@@ -382,7 +476,7 @@ import UniformTypeIdentifiers
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = true
-        panel.allowedContentTypes = [.image, .movie, .folder]
+        panel.allowedContentTypes = [.image, .movie, .folder, .gossamerProject]
         panel.message = "Choose photos, a folder of photos, or a movie. Or at least 3 movies of the same moment, for a splat that moves."
         if panel.runModal() == .OK
         {
@@ -396,6 +490,10 @@ import UniformTypeIdentifiers
         guard !isWorking, !isReading, !urls.isEmpty else
         {
             return
+        }
+        if urls.count == 1, urls[0].pathExtension == SavedCameras.projectExtension
+        {
+            return open(urls[0])
         }
         if let draft
         {
@@ -620,6 +718,9 @@ import UniformTypeIdentifiers
         imported = nil
         given = nil
         isRefining = false
+        isOpening = false
+        project = nil
+        projectHasSplat = false
     }
 
     // MARK: Making the splat
@@ -635,6 +736,7 @@ import UniformTypeIdentifiers
         phase = .working
         isSaved = false
         isRefining = false
+        wasOpened = false
         duration = 0
         began = Date()
         let known = knownCameras
@@ -679,15 +781,25 @@ import UniformTypeIdentifiers
             finalLoss = loss
             phase = .finished
             isRefining = false
+            isOpening = false
             duration += Date().timeIntervalSince(began)
         case .failed(let message):
             phase = .failed(message)
             isRefining = false
+            isOpening = false
+        case .opened(let splat):
+            splatCount = splat.count
+            photoMatch = splat.results.match
+            heldMatch = splat.results.heldMatch
+            finalLoss = splat.results.loss
+            phase = .finished
+            isOpening = false
+            isSaved = true
         case .stopped: break
         }
     }
 
-    var canTrainMore: Bool { isFinished && !isExporting && draft == nil && engine != nil }
+    var canTrainMore: Bool { isFinished && !isExporting && draft == nil && engine != nil && !(wasOpened && movies != nil) }
 
     /// Goes on with the finished splat for as many steps as it took.
     func trainMore()
@@ -699,6 +811,7 @@ import UniformTypeIdentifiers
         phase = .working
         isRefining = true
         isSaved = false
+        isExported = false
         losses = []
         began = Date()
         engine.refine(steps: steps) { [weak self] event in
@@ -748,8 +861,12 @@ import UniformTypeIdentifiers
     }
 
     /// After the movie, or the folder that the photos or movies are in
-    private var suggestedName: String
+    var suggestedName: String
     {
+        if let project
+        {
+            return project.deletingPathExtension().lastPathComponent
+        }
         let first = photos.first
         var name = first?.time != nil && movies == nil ? first?.url.deletingPathExtension() : first?.url.deletingLastPathComponent()
         // Each camera's movies may have a folder of their own.
@@ -789,6 +906,7 @@ import UniformTypeIdentifiers
                 else if self.engine === engine
                 {
                     self.isSaved = true
+                    self.isExported = true
                 }
             }
         }
@@ -798,7 +916,7 @@ import UniformTypeIdentifiers
     {
         let alert = NSAlert()
         alert.messageText = isWorking ? "Stop making this splat?" : "Discard this splat?"
-        alert.informativeText = isWorking ? "What is done so far will be lost." : "It has not been exported yet."
+        alert.informativeText = isWorking ? "What is done so far will be lost." : "It has not been saved or exported yet."
         alert.addButton(withTitle: action)
         alert.addButton(withTitle: "Cancel")
         return alert.runModal() == .alertFirstButtonReturn

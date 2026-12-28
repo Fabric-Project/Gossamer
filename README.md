@@ -85,11 +85,17 @@ out.
 
 It looks best from between the cameras. Views from beyond them, or from sides that no camera filmed, fall apart.
 
+### Projects
+
+Choose **File > Save Project…** to keep the splat, its cameras and all settings in one file. Open it later to export again, or to go on with
+**Edit > Train More**. It remembers where the photos and movies are, or holds copies of them if you ask for that. Projects of moving splats
+can be opened and exported, but not trained further yet.
+
 ### Cameras from before, or from COLMAP
 
 - **COLMAP:** drop its folder along with the photos. Gossamer then skips finding the cameras, and saves the splat where COLMAP had it.
-- **Next take, same cameras:** choose **File > Save Cameras…**, and drop that folder along with the next movies.
-- **Go on later:** drop the saved folder alone. It knows where the photos or movies are, and with which settings they were used.
+- **Next take, same cameras:** drop the project, or a folder from **File > Save Cameras…**, along with the next movies.
+- **Other tools:** the folder from **File > Save Cameras…** has COLMAP's format.
 
 Lenses with strong tangential distortion can't be used yet, nor can fisheye or 360° cameras. More in
 [docs/saved-cameras.md](docs/saved-cameras.md).

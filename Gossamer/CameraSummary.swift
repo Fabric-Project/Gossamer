@@ -1,7 +1,7 @@
 import GossamerCore
 import SwiftUI
 
-/// Says that the cameras are known already, with the way to look for them anyway. Shows nothing if they aren't.
+/// Says where the cameras are known from, with the way to look for them anyway. Shows nothing if they aren't known.
 struct CameraSummary: View
 {
     let session: Session
@@ -10,15 +10,14 @@ struct CameraSummary: View
     {
         if let source = session.cameraSource
         {
-            HStack(alignment: .firstTextBaseline) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Label("Cameras are known", systemImage: "camera.viewfinder").font(.callout.weight(.medium))
-                    Text(source).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
+            HStack {
+                Text("Cameras")
                 Spacer()
-                Button("Find Again") { session.forgetCameras() }.controlSize(.small).disabled(session.isReading)
-                    .help("Work out where the pictures were taken from the start")
+                Text(source.name).foregroundStyle(.secondary)
+                Button("Find Again", systemImage: "arrow.clockwise") { session.forgetCameras() }.labelStyle(.iconOnly).buttonStyle(.borderless)
+                    .help("Work out anew where the pictures were taken")
             }
+            .help(source.explanation)
         }
     }
 }

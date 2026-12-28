@@ -20,7 +20,9 @@ final class SplatEngine: @unchecked Sendable
     /// Where to look from for a picture of the splat
     private var front: Orbit?
     /// Of a moving splat
-    private var clip: (frames: Int, rate: Double)?
+    private var clip: SavedSplat.Clip?
+    /// Gets a trainer with photos for a splat from a project, once that is to go on training
+    private var prepare: (() throws -> (trainer: Trainer, held: [HeldPhoto]))?
 
     init(viewport: Viewport)
     {
@@ -160,7 +162,7 @@ final class SplatEngine: @unchecked Sendable
                 report(.placed(found, held: []))
                 trainer = try job.makeTrainer(found) { try teller.tell(Progress($0)) }.trainer
                 try checkStopped()
-                clip = (job.frameCount, job.frameRate)
+                clip = .init(frames: job.frameCount, rate: job.frameRate)
                 viewport.setLength(Double(job.frameCount) / job.frameRate)
                 viewport.showSplat(from: Orbit(found)) { [weak self] in self?.redraw() }
                 report(.playing)
@@ -209,15 +211,101 @@ final class SplatEngine: @unchecked Sendable
         report(.finished(splats: trainer.splatCount, match: match, heldMatch: heldMatch, loss: loss))
     }
 
+    /// Shows the splat of a project. Its photos are only read once it is to go on training.
+    func open(
+        _ saved: SavedSplat, in folder: URL, _ photos: [PhotoInfo], _ found: Reconstruction, _ settings: SplatSettings,
+        report: @escaping @Sendable (Event) -> Void
+    )
+    {
+        queue.async { [self] in
+            do
+            {
+                let device = try Self.device()
+                viewport.show(PreviewScene(found))
+                let trainer = try Trainer(device: device, saved: saved, in: folder, origin: found.origin)
+                self.trainer = trainer
+                clip = saved.clip
+                if let clip
+                {
+                    report(.placed(found, held: []))
+                    viewport.setLength(Double(clip.frames) / clip.rate)
+                    report(.playing)
+                }
+                else
+                {
+                    let job = try SplatJob(
+                        device: device, photos: photos, model: Self.model("vggt-mu-half"), settings: settings, known: found)
+                    let out = job.heldOut(found)
+                    report(.placed(found, held: out))
+                    prepare = {
+                        let made = try job.makeTrainer(found, holdOut: out)
+                        try made.trainer.restore(saved, from: folder)
+                        return made
+                    }
+                }
+                front = Orbit(found)
+                viewport.showSplat(from: Orbit(found)) { [weak self] in self?.redraw() }
+                _ = try viewport.draw(trainer)
+                if clip != nil
+                {
+                    viewport.playSmoothly()
+                }
+                report(.opened(saved))
+            }
+            catch
+            {
+                report(.failed(error.localizedDescription))
+            }
+        }
+    }
+
+    /// Saves a project with the splat as it is now.
+    func save(
+        _ found: Reconstruction, to folder: URL, photos: [PhotoInfo], use: SavedCameras.Use, results: SavedSplat.Results,
+        copiesMedia: Bool, done: @escaping @Sendable (String?) -> Void
+    )
+    {
+        queue.async { [self] in
+            do
+            {
+                guard let trainer else
+                {
+                    throw GossamerError.scene("There is no splat to save")
+                }
+                try found.save(
+                    to: folder, photos: photos, isMoving: clip != nil, use: use, splat: trainer.saved(results, clip: clip), of: trainer,
+                    copiesMedia: copiesMedia)
+                done(nil)
+            }
+            catch
+            {
+                done(error.localizedDescription)
+            }
+        }
+    }
+
     /// Goes on with the finished splat. If that is stopped, what it learned until then stays.
     func refine(steps: Int, report: @escaping @Sendable (Event) -> Void)
     {
         queue.async { [self] in
+            isStopped.store(false, ordering: .relaxed)
+            do
+            {
+                if let prepare
+                {
+                    report(.progress(Progress(step: SplatStep.training.rawValue, fraction: 0, remaining: 0)))
+                    (trainer, held) = try prepare()
+                    self.prepare = nil
+                }
+            }
+            catch
+            {
+                return report(.failed(error.localizedDescription))
+            }
             guard let trainer else
             {
                 return
             }
-            isStopped.store(false, ordering: .relaxed)
             let start = Date()
             var drawn = Date.distantPast
             do

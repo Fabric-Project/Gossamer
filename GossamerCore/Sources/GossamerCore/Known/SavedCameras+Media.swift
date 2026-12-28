@@ -9,6 +9,13 @@ extension SavedCameras
         let relative: String
         let path: String
 
+        /// A copy inside the folder
+        init(_ url: URL, copiedTo relative: String)
+        {
+            path = url.standardizedFileURL.path
+            self.relative = relative
+        }
+
         init(_ url: URL, from folder: URL)
         {
             path = url.standardizedFileURL.path

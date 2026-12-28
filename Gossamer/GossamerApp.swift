@@ -17,8 +17,10 @@ struct GossamerApp: App
             CommandGroup(replacing: .appInfo) { AboutButton() }
             CommandGroup(replacing: .help) { Link("Gossamer on GitHub", destination: About.repository) }
             CommandGroup(replacing: .newItem) {
-                Button("Open Photos, Movies or Cameras…") { session.choosePhotos() }.keyboardShortcut("o").disabled(session.isWorking)
-                Button("Save Cameras…") { session.saveCameras() }.keyboardShortcut("s").disabled(!session.canSaveCameras)
+                Button("Open…") { session.choosePhotos() }.keyboardShortcut("o").disabled(session.isWorking)
+                Button(session.project == nil ? "Save Project…" : "Save Project") { session.saveProject() }.keyboardShortcut("s").disabled(
+                    !session.canSaveCameras)
+                Button("Save Cameras…") { session.saveCameras() }.disabled(!session.canSaveCameras)
                 Button("Export Splat…") { session.export() }.keyboardShortcut("e").disabled(!session.isFinished || session.draft != nil)
             }
             CommandGroup(after: .pasteboard) {

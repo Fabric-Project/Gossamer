@@ -42,7 +42,11 @@ public struct ImportCheck: Sendable
             files = PhotoInfo.files(in: media.found)
         }
         missing = media?.missing ?? []
-        isReopened = media != nil
+        // The files that a project belongs to may also come along, or be found again.
+        let places = Set((known.flatMap { $0.saved?.findMedia(from: $0.folder) }?.found ?? []).map(\.standardizedFileURL.path))
+        let isProject = known?.saved?.splat != nil && known?.folder.pathExtension == SavedCameras.projectExtension
+        isReopened =
+            media != nil || isProject && (places.isEmpty || (files.photos + files.movies).allSatisfy { places.contains($0.standardizedFileURL.path) })
         photos = known?.choose(Self.unique(files.photos)) ?? Self.unique(files.photos)
         let urls = Self.unique(files.movies)
         let read = try! concurrentMap(urls.count) { MovieFacts(urls[$0]) }

@@ -10,7 +10,7 @@ public final class Trainer
     let gpu: GPU
     let rasterizer: Rasterizer
     private let processor: ImageProcessor
-    let state: TrainingState
+    private(set) var state: TrainingState
     private let loss: Loss
     private let optimizer: Optimizer
     private let detail: Detail
@@ -36,7 +36,7 @@ public final class Trainer
     private var stack: [Int] = []
     private var averages: MTLBuffer?
     /// If `learnsCameras`
-    let cameras: PPISP?
+    private(set) var cameras: PPISP?
     private let fisheyeLenses: Set<Int>
     private var controllers: [Int: PPISPController] = [:]
     private var lensNumbers: [PhotoInfo.Lens: Int] = [:]
@@ -77,7 +77,7 @@ public final class Trainer
         loss = try Loss(gpu: gpu)
         optimizer = try Optimizer(gpu: gpu)
         detail = try Detail(gpu: gpu)
-        radius = ColmapScene.radius(of: photos.map(\.camera))
+        radius = photos.isEmpty ? 1 : ColmapScene.radius(of: photos.map(\.camera))
         random = SeededRandom(state: options.seed)
         let images = photos.map(\.image)
         let levels = [images, try processor.shrink(images, by: 2), try processor.shrink(images, by: 4)]
@@ -118,6 +118,17 @@ public final class Trainer
     }
 
     public var splatCount: Int { state.model.count }
+    var photoCount: Int { targets.count }
+
+    /// Goes on from other splats, as if there had been no steps yet.
+    func replace(_ state: TrainingState, cameras: PPISP?)
+    {
+        self.state = state
+        self.cameras = cameras
+        averages = nil
+        controllers = [:]
+        stepsDone = 0
+    }
 
     /// Milliseconds of GPU time per stage so far. Only recorded while training with `profile`.
     public var stageMilliseconds: [String: Double]

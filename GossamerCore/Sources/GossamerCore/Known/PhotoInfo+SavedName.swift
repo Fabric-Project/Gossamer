@@ -13,7 +13,11 @@ extension PhotoInfo
     /// The shortest names that still tell all files apart: without the folders that they share
     static func savedNames(_ photos: [PhotoInfo], isMoving: Bool) -> [String]
     {
-        let paths = photos.map { isMoving ? $0.url.standardizedFileURL.path : $0.savedPath }
+        shortNames(photos.map { isMoving ? $0.url.standardizedFileURL.path : $0.savedPath })
+    }
+
+    static func shortNames(_ paths: [String]) -> [String]
+    {
         let folders = paths.map { Array($0.split(separator: "/").dropLast()) }
         let shared = folders.dropFirst().reduce(folders.first ?? []) { shared, folder in
             Array(zip(shared, folder).prefix { $0 == $1 }.map(\.0))

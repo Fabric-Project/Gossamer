@@ -38,7 +38,7 @@ With Pose Match Count at Fast. Rotation errors are against COLMAP's cameras:
 |---|---|---|---|---|---|---|
 | Truck | 251 of 251 | 0.57° | 34 s | 20 s | 27.18 | 0.906 |
 | Stump | 125 of 125 | 0.37° | 20 s | 35 s | 28.10 | 0.824 |
-| Bonsai | 292 of 292 | 0.58° | 89 s | 31 s | 32.89 | 0.953 |
+| Bonsai | 292 of 292 | 0.58° | 82 s | 36 s | 33.00 | 0.954 |
 
 Training used up to 6.2 GB of GPU memory (Stump).
 
@@ -144,11 +144,18 @@ works is in the [design](4DGS-DESIGN.md), and what it reaches in the [research](
 
 ## Settings
 
+- **Preset:** sets image size, matches, retries and steps together. Full takes 12 steps per photo instead of 4.
+- **Movie Frames:** how many frames to take from a movie. Auto decides by how much the camera moves.
 - **Image Size:** train on photos of up to 1000 pixels (Fast), 1600 (Balanced) or their full size.
 - **Lens:** what took the photos, if Gossamer doesn't see it itself.
 - **Pose Match Count:** compare up to 8,192 (Fast), 12,288 (Balanced) or 16,384 (High) details per photo to find the cameras. Fast
   placed as many photos as Balanced, or more, on all scenes tried.
 - **Pose Retry:** how often to try again with photos that could not be tied to the rest. It takes no time if there are none.
+- **Training Steps:** usually 4 per photo, and always 1,000 to 10,000 in all.
+- **Color Detail:** how much colors may change with the direction one looks from (spherical harmonics of degree 0 to 3). Files get
+  73%, 58% and 34% smaller at 0, 1 and 2.
+- **Splat Density:** from a quarter to four times the splats that the scene asks for.
+- **Hold Out:** keeps every 8th photo out of training and compares the splat with them, as in the benchmarks above.
 
 **Photo match** in the result is how close the splat comes to the photos it learned from, in dB. That is higher than for held-out
 photos, and only compares splats of the same photos.
@@ -171,7 +178,7 @@ pixels, and learns after the splats rather than during the last fifth of trainin
 Training sees each photo only a few times, too few to find a large difference in exposure. So exposure and white balance start from what the
 details that photos share say about them, measured while finding the cameras.
 
-PSNR of held-out photos in dB, one run each. In the last two columns, each render's colors are fitted to the photo first, which leaves
+PSNR of held-out photos in dB after 1,000 steps, one run each. In the last two columns, each render's colors are fitted to the photo first, which leaves
 vignetting and detail:
 
 | Scene | Off | PPISP | Off, fitted | PPISP, fitted |
@@ -185,7 +192,8 @@ The iPhone already corrects its lens, so little is left to learn. In the last ro
 Evening out the photos before training instead, as Gossamer did before, came out no better than Off, fitted: 26.00 on Truck, 32.56 on Bonsai and
 23.02 on the movie.
 
-It adds 0.3 s to Truck's 19.4 s of training, and 1.4 s to Bonsai's 28.4 s. The controller takes another 11 s, which the app doesn't need.
+It adds 0.3 s to Truck's 19.4 s of training, and 1.4 s to Bonsai's 28.4 s. The controller takes another 11 s, which the app only
+needs with Hold Out on.
 
 ## The model
 

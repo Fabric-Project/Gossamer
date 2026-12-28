@@ -15,7 +15,10 @@ import Testing
         }
         CVPixelBufferLockBaseAddress(made!, [])
         let p = CVPixelBufferGetBaseAddressOfPlane(made!, 0)!.assumingMemoryBound(to: UInt8.self), row = CVPixelBufferGetBytesPerRowOfPlane(made!, 0)
-        for y in 0..<360 { for x in 0..<640 { p[y * row + x] = UInt8(isBlurred ? (-4...4).reduce(0) { $0 + value(x + $1, y) } / 9 : value(x, y)) } }
+        for y in 0..<360 {
+            if y % 18 > 0 { memcpy(p + y * row, p + (y - 1) * row, 640); continue } // The pattern's patches are 18 pixels high.
+            for x in 0..<640 { p[y * row + x] = UInt8(isBlurred ? (-4...4).reduce(0) { $0 + value(x + $1, y) } / 9 : value(x, y)) }
+        }
         CVPixelBufferUnlockBaseAddress(made!, [])
         return made!
     }

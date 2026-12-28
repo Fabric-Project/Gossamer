@@ -38,8 +38,8 @@ final class SplatEngine: @unchecked Sendable {
             let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Making a splat")
             defer { ProcessInfo.processInfo.endActivity(activity) }
             do {
-                try make(photos, settings, report)
-            } catch is Stopped {
+                try Interruption.$check.withValue({ [self] in try checkStopped() }) { try make(photos, settings, report) }
+            } catch where isStopped.load(ordering: .relaxed) { // Whatever the error: some parts turn it into their own
                 trainer = nil
                 report(.stopped)
             } catch {
@@ -49,13 +49,15 @@ final class SplatEngine: @unchecked Sendable {
         }
     }
 
+    private func checkStopped() throws { if isStopped.load(ordering: .relaxed) { throw Stopped() } }
+
     private func make(_ photos: [PhotoInfo], _ settings: SplatSettings, _ report: @escaping @Sendable (Event) -> Void) throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw GossamerError.unsupportedDevice("no Metal device") }
         guard let model = Bundle.main.url(forResource: "vggt-mu-half", withExtension: "safetensors") else { throw GossamerError.model("no model in the app") }
         // A few reports per second are enough for the window.
         var last = Date.distantPast, lastStep: SplatStep?
         func tell(_ progress: SplatProgress) throws {
-            if isStopped.load(ordering: .relaxed) { throw Stopped() }
+            try checkStopped()
             guard progress.step != lastStep || Date().timeIntervalSince(last) > 0.2 else { return }
             (last, lastStep) = (Date(), progress.step)
             report(.progress(progress))
@@ -69,12 +71,12 @@ final class SplatEngine: @unchecked Sendable {
                 viewport.show(scene)
                 report(.locating(Set(scene.shots.map(\.photo))))
             }
-            if isStopped.load(ordering: .relaxed) { throw Stopped() }
+            try checkStopped()
             viewport.show(PreviewScene(found))
             let out = job.heldOut(found)
             report(.placed(found, held: out))
             (trainer, held) = try job.makeTrainer(found, holdOut: out)
-            if isStopped.load(ordering: .relaxed) { throw Stopped() }
+            try checkStopped()
             viewport.showSplat(from: Orbit(found)) { [weak self] in self?.redraw() }
             var drawn = Date.distantPast
             try job.train(trainer) { progress, training in
@@ -88,8 +90,8 @@ final class SplatEngine: @unchecked Sendable {
         self.trainer = trainer
         viewport.needsDrawing.store(true, ordering: .relaxed)
         _ = try viewport.draw(trainer)
-        let match = try trainer.photoMatch { if isStopped.load(ordering: .relaxed) { throw Stopped() } }
-        let loss = trainer.meanLoss(), heldMatch = try trainer.photoMatch(held) { if isStopped.load(ordering: .relaxed) { throw Stopped() } }
+        let match = try trainer.photoMatch { try checkStopped() }
+        let loss = trainer.meanLoss(), heldMatch = try trainer.photoMatch(held) { try checkStopped() }
         report(.finished(splats: trainer.splatCount, match: match, heldMatch: heldMatch, loss: loss))
     }
 

@@ -131,6 +131,7 @@ public final class CameraFinder {
             return rigs[info.source]
         }
         let core = min(settings.core ?? VGGTMu.typicalCount, able.count), chosen = (0..<core).map { able[$0 * able.count / core] }
+        try Interruption.check()
         let (predictions, embeddings) = try running!.predict(images, chosen: chosen) { try guessing(0.1 + 0.9 * $0) }
         timings += running!.timings
         running = nil

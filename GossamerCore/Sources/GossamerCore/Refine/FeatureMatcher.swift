@@ -3,111 +3,170 @@ import Metal
 import MetalPerformanceShaders
 
 /// Matches features that are each other's most similar one, and clearly more similar than the runner-up.
-final class FeatureMatcher {
-    struct Match: Sendable {
-        /// Feature indices in the two photos.
-        var a, b: Int
-        /// Angle between the descriptors in radians.
-        var angle: Float
-    }
-
-    private struct Record { var index: UInt32; var best, second: Float }
-    private static let pairsAtOnce = 32, largestAngle: Float = 0.8, ratio: Float = 0.85
+final class FeatureMatcher
+{
+    private static let pairsPerBatch = 32
 
     private let gpu: GPU
-    private let bestInRow, sizeList, bestInColumn: MTLComputePipelineState
-    /// 128 16-bit floats per feature, of unit length. They hold the descriptors' bytes exactly.
-    private let descriptors: MTLBuffer
-    private static let rowBytes = Features.descriptorSize * 2
-    private let counts, offsets: [Int]
+    private let findBestInRow: MTLComputePipelineState
+    private let sizeCandidateList: MTLComputePipelineState
+    private let findBestInColumn: MTLComputePipelineState
+    private let descriptors: FeatureDescriptorBuffer
 
-    init(gpu: GPU, features: [Features]) throws {
+    init(gpu: GPU, features: [Features]) throws
+    {
         self.gpu = gpu
-        bestInRow = try gpu.pipeline("bestInRow", in: "Matching")
-        sizeList = try gpu.pipeline("sizeList", in: "Matching")
-        bestInColumn = try gpu.pipeline("bestInColumn", in: "Matching")
-        counts = features.map(\.count)
-        var sum = 0, offsets: [Int] = []
-        for count in counts { offsets.append(sum); sum += count }
-        self.offsets = offsets
-        guard let buffer = gpu.device.makeBuffer(length: max(sum, 1) * Self.rowBytes, options: .storageModeShared) else {
-            throw GossamerError.gpu("not enough memory for the features")
-        }
-        for (feature, offset) in zip(features, offsets) where feature.count > 0 {
-            let target = (buffer.contents() + offset * Self.rowBytes).assumingMemoryBound(to: UInt16.self)
-            for (i, value) in feature.descriptors.enumerated() { target[i] = Self.halves[Int(value)] }
-        }
-        descriptors = buffer
+        findBestInRow = try gpu.pipeline("bestInRow", in: "Matching")
+        sizeCandidateList = try gpu.pipeline("sizeList", in: "Matching")
+        findBestInColumn = try gpu.pipeline("bestInColumn", in: "Matching")
+        descriptors = try FeatureDescriptorBuffer(features, device: gpu.device)
     }
 
-    /// Each byte divided by 512, as the bits of a 16-bit float. Swift has no `Float16` on Intel Macs, which Xcode compiles
-    /// packages for as well when it builds for any Mac.
-    static let halves: [UInt16] = (0..<256).map { byte in
-        guard byte > 0 else { return 0 }
-        let power = byte.bitWidth - 1 - byte.leadingZeroBitCount
-        return UInt16((power - 9 + 15) << 10 | (byte << (10 - power)) & 0x3ff)
+    /// The matches of each pair of photos. `progress` may throw to stop.
+    func match(_ photoPairs: [(Int, Int)], progress: (Double) throws -> Void = { _ in }) throws -> [[Match]]
+    {
+        var matches: [[Match]] = []
+        for batchStart in stride(from: 0, to: photoPairs.count, by: Self.pairsPerBatch)
+        {
+            try progress(Double(batchStart) / Double(photoPairs.count))
+            let batchEnd = min(batchStart + Self.pairsPerBatch, photoPairs.count)
+            matches += try matchBatch(photoPairs[batchStart..<batchEnd])
+        }
+        return matches
     }
 
-    func match(_ pairs: [(Int, Int)], progress: (Double) throws -> Void = { _ in }) throws -> [[Match]] {
-        var results: [[Match]] = []
-        for start in stride(from: 0, to: pairs.count, by: Self.pairsAtOnce) {
-            try progress(Double(start) / Double(pairs.count))
-            let batch = Array(pairs[start..<min(start + Self.pairsAtOnce, pairs.count)])
-            var total = 0
-            let places = batch.map { pair in defer { total += 2 * counts[pair.0] }; return total }
-            let output = try gpu.buffer("matches", length: total * MemoryLayout<Record>.stride)
-            let table = try gpu.buffer("similarities", length: batch.map { counts[$0.0] * counts[$0.1] }.max()! * 2)
-            let list = try gpu.buffer("rowList", length: batch.map { counts[$0.0] }.max()! * 4), listed = try gpu.buffer("rowCount", length: 4)
-            let groups = try gpu.buffer("rowGroups", length: 12)
-            try gpu.run("match") { commands in
-                for (pair, place) in zip(batch, places) {
-                    let (n, m) = (counts[pair.0], counts[pair.1])
-                    guard n > 0, m > 0 else { continue }
-                    // Rows are the features of the first photo, columns those of the second.
-                    let product = MPSMatrixMultiplication(device: gpu.device, transposeLeft: false, transposeRight: true, resultRows: n, resultColumns: m,
-                                                          interiorColumns: Features.descriptorSize, alpha: 1, beta: 0)
-                    product.encode(commandBuffer: commands, leftMatrix: matrix(pair.0), rightMatrix: matrix(pair.1),
-                                   resultMatrix: MPSMatrix(buffer: table, descriptor: MPSMatrixDescriptor(rows: n, columns: m, rowBytes: m * 2, dataType: .float16)))
-                    try commands.clear(listed, length: 4)
-                    try commands.compute { encoder in
-                        var size = SIMD2(UInt32(n), UInt32(m))
-                        // A little generous, because `angle` decides.
-                        var limits = SIMD2(Self.largestAngle, Self.ratio) * 1.001
-                        let rows = place * MemoryLayout<Record>.stride, columns = rows + n * MemoryLayout<Record>.stride
-                        encoder.set(bestInRow, [0: table, 2: output, 5: list, 6: listed], offsets: [2: rows])
-                        encoder.setBytes(&size, length: MemoryLayout.stride(ofValue: size), index: 1)
-                        encoder.setBytes(&limits, length: MemoryLayout.stride(ofValue: limits), index: 4)
-                        encoder.dispatch(threads: n)
-                        encoder.set(sizeList, [6: listed, 7: groups])
-                        encoder.dispatch(threads: 1)
-                        encoder.set(bestInColumn, [0: descriptors, 2: output, 3: output, 4: descriptors, 5: list],
-                                    offsets: [0: offsets[pair.0] * Self.rowBytes, 2: rows, 3: columns, 4: offsets[pair.1] * Self.rowBytes])
-                        encoder.dispatchThreadgroups(indirectBuffer: groups, indirectBufferOffset: 0, threadsPerThreadgroup: MTLSize(width: 32, height: 1, depth: 1))
-                    }
-                }
-            }
-            nonisolated(unsafe) let records = output.contents().assumingMemoryBound(to: Record.self)
-            results += try concurrentMap(batch.count) { [counts] i in
-                guard counts[batch[i].0] > 0, counts[batch[i].1] > 0 else { return [] } // Never written, so what is there is old
-                let there = records + places[i], back = there + counts[batch[i].0]
-                return (0..<counts[batch[i].0]).compactMap { a in
-                    guard let angle = Self.angle(there[a]) else { return nil } // If so, `back` was written
-                    let b = Int(there[a].index)
-                    return Int(back[a].index) == a && Self.angle(back[a]) != nil ? Match(a: a, b: b, angle: angle) : nil
-                }
+    private func matchBatch(_ photoPairs: ArraySlice<(Int, Int)>) throws -> [[Match]]
+    {
+        let pairs = locateRecords(of: photoPairs)
+        let buffers = try FeatureMatchingBuffers(gpu: gpu, pairs: pairs)
+        try gpu.run("match") { commands in
+            for pair in pairs where !pair.isEmpty
+            {
+                try encodeRows(of: pair, buffers, commands)
+                try encodeColumns(of: pair, buffers, commands)
             }
         }
-        return results
+        nonisolated(unsafe) let records = buffers.records.contents().assumingMemoryBound(to: SimilarityRecord.self)
+        return try concurrentMap(pairs.count) { Self.mutualMatches(of: pairs[$0], in: records) }
     }
 
-    private func matrix(_ photo: Int) -> MPSMatrix {
-        MPSMatrix(buffer: descriptors, offset: offsets[photo] * Self.rowBytes,
-                  descriptor: MPSMatrixDescriptor(rows: counts[photo], columns: Features.descriptorSize, rowBytes: Self.rowBytes, dataType: .float16))
+    /// Gives each pair its own place for records, one after another.
+    private func locateRecords(of photoPairs: ArraySlice<(Int, Int)>) -> [FeaturePair]
+    {
+        var recordCount = 0
+        return photoPairs.map { first, second in
+            let pair = FeaturePair(
+                firstPhoto: first, secondPhoto: second, firstCount: descriptors.counts[first],
+                secondCount: descriptors.counts[second], firstRecord: recordCount)
+            recordCount += pair.recordCount
+            return pair
+        }
     }
 
-    private static func angle(_ record: Record) -> Float? {
-        guard record.best > 0 else { return nil }
-        let best = acos(min(record.best, 1)), second = acos(min(max(record.second, -1), 1))
-        return best < largestAngle && best < ratio * second ? best : nil
+    // MARK: On the GPU
+
+    /// For each feature of the first photo, finds the best one of the second, and lists those that may match.
+    private func encodeRows(of pair: FeaturePair, _ buffers: FeatureMatchingBuffers, _ commands: MTLCommandBuffer) throws
+    {
+        try commands.clear(buffers.candidateCount, length: MemoryLayout<UInt32>.stride)
+        for firstRow in stride(from: 0, to: pair.firstCount, by: FeatureMatchingBuffers.rowsPerTable)
+        {
+            let lastRow = min(firstRow + FeatureMatchingBuffers.rowsPerTable, pair.firstCount)
+            encodeSimilarities(of: pair, rows: firstRow..<lastRow, into: buffers.similarities, commands)
+            try commands.compute { encodeBestInRow($0, of: pair, rows: firstRow..<lastRow, buffers) }
+        }
+    }
+
+    /// Fills `table` with the similarities of some features of the first photo, its rows, to all of the second, its columns.
+    private func encodeSimilarities(of pair: FeaturePair, rows: Range<Int>, into table: MTLBuffer, _ commands: MTLCommandBuffer)
+    {
+        let product = MPSMatrixMultiplication(
+            device: gpu.device, transposeLeft: false, transposeRight: true,
+            resultRows: rows.count, resultColumns: pair.secondCount,
+            interiorColumns: Features.descriptorSize, alpha: 1, beta: 0)
+        product.leftMatrixOrigin = MTLOrigin(x: rows.lowerBound, y: 0, z: 0)
+
+        let tableLayout = MPSMatrixDescriptor(
+            rows: rows.count, columns: pair.secondCount,
+            rowBytes: FeatureMatchingBuffers.rowLength(pair.secondCount) * FeatureMatchingBuffers.bytesPerSimilarity, dataType: .float16)
+        product.encode(
+            commandBuffer: commands, leftMatrix: descriptors.matrix(ofPhoto: pair.firstPhoto),
+            rightMatrix: descriptors.matrix(ofPhoto: pair.secondPhoto),
+            resultMatrix: MPSMatrix(buffer: table, descriptor: tableLayout))
+    }
+
+    private func encodeBestInRow(
+        _ encoder: MTLComputeCommandEncoder, of pair: FeaturePair, rows: Range<Int>, _ buffers: FeatureMatchingBuffers
+    )
+    {
+        // A little generous, because `SimilarityRecord.matchingAngle` decides.
+        let limits = SIMD2(SimilarityRecord.largestAngle, SimilarityRecord.largestAngleRatio) * 1.001
+
+        encoder.set(
+            findBestInRow, [0: buffers.similarities, 2: buffers.records, 5: buffers.candidates, 6: buffers.candidateCount],
+            offsets: [2: pair.forwardRecordOffset])
+        encoder.setConstant(pair.size, index: 1)
+        encoder.setValue(FeatureMatchingBuffers.rowLength(pair.secondCount), index: 3)
+        encoder.setConstant(limits, index: 4)
+        encoder.setValue(rows.lowerBound, index: 8)
+        encoder.dispatch(threads: rows.count)
+    }
+
+    /// For each match that is still possible, finds the best feature of the first photo for the one of the second.
+    private func encodeColumns(of pair: FeaturePair, _ buffers: FeatureMatchingBuffers, _ commands: MTLCommandBuffer) throws
+    {
+        try commands.compute { encoder in
+            encoder.set(sizeCandidateList, [6: buffers.candidateCount, 7: buffers.candidateGroups])
+            encoder.dispatch(threads: 1)
+            encodeBestInColumn(encoder, of: pair, buffers)
+        }
+    }
+
+    private func encodeBestInColumn(_ encoder: MTLComputeCommandEncoder, of pair: FeaturePair, _ buffers: FeatureMatchingBuffers)
+    {
+        encoder.set(
+            findBestInColumn,
+            [
+                0: descriptors.buffer, 2: buffers.records, 3: buffers.records, 4: descriptors.buffer, 5: buffers.candidates,
+                6: buffers.candidateCount
+            ],
+            offsets: [
+                0: descriptors.byteOffset(ofPhoto: pair.firstPhoto), 2: pair.forwardRecordOffset,
+                3: pair.backwardRecordOffset, 4: descriptors.byteOffset(ofPhoto: pair.secondPhoto)
+            ])
+        encoder.setConstant(pair.size, index: 1)
+        encoder.setThreadgroupMemoryLength(32 * 128 * 2, index: 0)
+        encoder.setThreadgroupMemoryLength(8 * 32 * 16 * 4, index: 1)
+        encoder.setThreadgroupMemoryLength(8 * 32 * MemoryLayout<SimilarityRecord>.stride, index: 2)
+        encoder.dispatchThreadgroups(
+            indirectBuffer: buffers.candidateGroups, indirectBufferOffset: 0,
+            threadsPerThreadgroup: MTLSize(width: 8 * 32, height: 1, depth: 1))
+    }
+
+    // MARK: On the CPU
+
+    private static func mutualMatches(of pair: FeaturePair, in records: UnsafePointer<SimilarityRecord>) -> [Match]
+    {
+        guard !pair.isEmpty
+        else // Never written, so what is there is old
+        {
+            return []
+        }
+        let forward = records + pair.firstRecord
+        let backward = forward + pair.firstCount
+        return (0..<pair.firstCount).compactMap { mutualMatch(ofFeature: $0, forward: forward[$0], backward: backward + $0) }
+    }
+
+    /// `backward` was only written if `forward` has a matching angle, so it is read last.
+    private static func mutualMatch(ofFeature feature: Int, forward: SimilarityRecord, backward: UnsafePointer<SimilarityRecord>) -> Match?
+    {
+        guard let angle = forward.matchingAngle,
+            Int(backward.pointee.index) == feature,
+            backward.pointee.matchingAngle != nil
+        else
+        {
+            return nil
+        }
+        return Match(a: feature, b: Int(forward.index), angle: angle)
     }
 }

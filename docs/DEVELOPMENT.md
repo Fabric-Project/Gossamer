@@ -11,6 +11,15 @@ repository's root. Those with benchmark scenes expect them in `../Data`.
 - `Model/`: VGGT-μ's weights, in Git LFS
 - `docs/`: this file, and [Research](RESEARCH.md): what we tried, and what to try next
 
+## Code style
+
+- Allman braces for types, functions and control flow. Closures keep Swift's usual style, with the brace on the same line.
+- camelCase, and names that say what a thing is: `candidateCount`, not `n`. Formulas may use the letters of the math.
+- Short functions that do one thing, without functions inside others and with little nesting
+- One class, struct, enum or protocol per file, named after it. Extensions go into `Type+Purpose.swift`.
+
+`swift-format` can't write Allman braces, so don't run it over these files.
+
 ## Build the app
 
 ```bash
@@ -34,9 +43,9 @@ With Pose Match Count at Fast. Rotation errors are against COLMAP's cameras:
 
 | Scene | Photos placed | Largest rotation error | Cameras | Training | PSNR | SSIM |
 |---|---|---|---|---|---|---|
-| Truck | 251 of 251 | 0.57° | 34 s | 20 s | 27.18 | 0.906 |
-| Stump | 125 of 125 | 0.37° | 20 s | 35 s | 28.10 | 0.824 |
-| Bonsai | 292 of 292 | 0.58° | 82 s | 36 s | 33.00 | 0.954 |
+| Truck | 251 of 251 | 0.57° | 28 s | 20 s | 27.18 | 0.906 |
+| Stump | 125 of 125 | 0.37° | 19 s | 38 s | 28.09 | 0.825 |
+| Bonsai | 292 of 292 | 0.58° | 58 s | 37 s | 32.98 | 0.954 |
 
 Training used up to 6.2 GB of GPU memory (Stump).
 
@@ -142,7 +151,7 @@ Raw files of 360° cameras (`.insv`, `.360`) are not supported yet.
 - **Color Detail:** how much colors may change with the direction one looks from (spherical harmonics of degree 0 to 3). Files get
   73%, 58% and 34% smaller at 0, 1 and 2.
 - **Splat Density:** from a quarter to four times the splats that the scene asks for.
-- **Hold Out:** keeps every 8th photo out of training and compares the splat with them, as in the benchmarks above.
+- **Hold Out:** keeps every 8th photo out of training, with all sides of a 360° one, and compares the splat with them, as in the benchmarks above.
 
 **Photo match** in the result is how close the splat comes to the photos it learned from, in dB. That is higher than for held-out
 photos, and only compares splats of the same photos.
@@ -213,18 +222,13 @@ splats are therefore cut into slices, which blend in parallel and are then joine
 
 ## Tests
 
-```bash
-cd GossamerCore && swift test
-```
-
-The camera tests take far more than 10 minutes in this unoptimized build, and about a minute optimized:
+The camera tests take far more than 10 minutes unoptimized, so run them all optimized, which takes a few minutes:
 
 ```bash
-cd GossamerCore && swift test -c release -Xswiftc -enable-testing --filter "Refine|Placement|Photo|Movie|SplatJob|VGGT|PoseAveraging"
+cd GossamerCore && swift test -c release -Xswiftc -enable-testing
 ```
 
-The loss, detail, optimizer and PPISP tests crash when optimized, for a reason not found yet; they pass unoptimized. This runs
-everything but the camera tests, in seconds:
+Unoptimized, this runs everything but the camera tests, in seconds:
 
 ```bash
 cd GossamerCore && swift test --skip "Refine|Placement|Photo|Movie|SplatJob|VGGT|PoseAveraging"

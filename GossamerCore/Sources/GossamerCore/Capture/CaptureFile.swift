@@ -150,18 +150,18 @@ public struct CaptureFile: Sendable {
         return missed < 0.05 * (last.time - first.time) && (!hasDepth || last.perMeter > 0)
     }
 
-    /// Where the phone was, frame by frame. Takes that don't tell, or where the phone couldn't keep up, are followed now, once, which takes about as long as
+    /// Where the phone was, frame by frame, in meters if LiDAR told. Takes that don't tell, or where the phone couldn't keep up, are followed now, once, which takes about as long as
     /// reading them.
     func poses() throws -> [PoseSample] {
-        let written = try items(CaptureKeys.pose).flatMap { PoseSample.decode($0) }.sorted { $0.time < $1.time }
-        if Self.areWhole(written, hasDepth: depth != nil) { return written }
+        let written = try writtenPoses()
+        if Self.areWhole(written, hasDepth: depth != nil) { return PoseSample.even(written) }
         let changed = (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
         let key = "\(url.standardizedFileURL.path) \(changed)"
         if let known = Self.followed.withLock({ $0[key] }) { return known }
         let motion = try motion(), lens = try lensSamples().filter { $0.lens == 0 && $0.focal != nil && $0.center != nil }
-        guard !motion.isEmpty, !lens.isEmpty else { return written }
+        guard !motion.isEmpty, !lens.isEmpty else { return PoseSample.even(written) }
         var tracker = PoseTracker(), found: [PoseSample] = [], isFirst = true
-        let length = motion.last!.time, times = stride(from: 0.25, to: length, by: max(length / 100, 0.25)).map { CMTime(seconds: $0, preferredTimescale: 90_000) }
+        let length = motion.last!.time, times = stride(from: 0.25, to: length, by: max(length / 400, 0.25)).map { CMTime(seconds: $0, preferredTimescale: 90_000) }
         var measured = try depths(at: times, tolerance: 0.02, isUpright: false).compactMap { $0 }[...]
         try read(videos[0], media: .video, as: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange) { sample in
             guard let pixels = CMSampleBufferGetImageBuffer(sample) else { return true }
@@ -169,13 +169,17 @@ public struct CaptureFile: Sendable {
             if isFirst { return true } // It was taken before the time it has
             let time = CMSampleBufferGetPresentationTimeStamp(sample).seconds, own = lens.last { $0.time <= time + 0.005 } ?? lens[0]
             if let pose = tracker.add(pixels, seconds: time, focal: own.focal!, center: own.center!, motion) { found.append(pose) }
-            while let next = measured.first, next.time.seconds < time + 0.002 { if next.time.seconds > time - 0.002 { tracker.compare(with: next) }; measured.removeFirst() }
+            while let next = measured.first, next.time.seconds < time + 0.002 { tracker.compare(with: next, at: next.time.seconds); measured.removeFirst() }
             return true
         }
         if found.count < written.count { found = written }
+        found = PoseSample.even(found)
         Self.followed.withLock { $0[key] = found }
         return found
     }
+
+    /// Where the phone found itself to be while it filmed, as it is stored
+    func writtenPoses() throws -> [PoseSample] { try items(CaptureKeys.pose).flatMap { PoseSample.decode($0) }.sorted { $0.time < $1.time } }
 
     /// What the cameras were set to, whenever that changed.
     public func lensSamples() throws -> [LensSample] { try items(CaptureKeys.lens).flatMap { try JSONDecoder().decode([LensSample].self, from: $0) }.sorted { $0.time < $1.time } }

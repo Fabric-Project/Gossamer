@@ -94,7 +94,7 @@ public struct PoseSample: Sendable, Equatable {
     public var time: Double
     /// From the world, in which z is up, to the first camera (x to the right of the stored picture, y down, z forward), as a quaternion x, y, z, w
     public var turn: SIMD4<Float>
-    /// Where the camera is, from where it was at the start. The unit is the take's own: most of what was seen first counts as 1.5 away.
+    /// Where the camera is, from where it was at the start. In the file, the unit is the take's own: most of what was seen first counts as 1.5 away.
     public var place: SIMD3<Float>
     /// How far away most of what it sees is, in the same unit
     public var distance: Float
@@ -102,7 +102,7 @@ public struct PoseSample: Sendable, Equatable {
     public var support: Int32
     /// Goes up when the phone lost its way. Places are only comparable where this is equal.
     public var stretch: Int32
-    /// How many of its units make a meter, as LiDAR tells so far, or 0. The last one of a stretch knows best.
+    /// How many of its units make a meter, as LiDAR told in the last seconds, or 0.
     public var perMeter: Float
 
     public init(time: Double, turn: SIMD4<Float>, place: SIMD3<Float>, distance: Float, support: Int32, stretch: Int32, perMeter: Float = 0) {

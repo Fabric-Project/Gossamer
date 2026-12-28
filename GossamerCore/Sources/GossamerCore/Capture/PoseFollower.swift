@@ -10,6 +10,8 @@ public final class PoseFollower: @unchecked Sendable { // The tracker belongs to
     private let gpu: GPU, shrink: MTLComputePipelineState, textures: CVMetalTextureCache
     private let queue = DispatchQueue(label: "graphics.fabric.gossamer.poses", qos: .userInitiated), free = DispatchSemaphore(value: 3)
     private var tracker = PoseTracker()
+    /// Depth of frames that the tracker hasn't seen yet
+    private var waiting: [(depth: DepthPicture, seconds: Double)] = []
 
     public init(device: MTLDevice) throws {
         gpu = try GPU(device: device)
@@ -21,11 +23,25 @@ public final class PoseFollower: @unchecked Sendable { // The tracker belongs to
     }
 
     /// Forgets where the phone was.
-    public func reset() { queue.async { self.tracker = PoseTracker() } }
+    public func reset() { queue.async { (self.tracker, self.waiting) = (PoseTracker(), []) } }
+
+    /// What LiDAR measured at `seconds`, as half floats. May come before its frame, or a few frames later, as iOS sees fit.
+    public func measured(_ pixels: CVPixelBuffer, seconds: Double) {
+        let depth = CaptureFile.picture(pixels, .zero)
+        queue.async { [self] in
+            waiting.append((depth, seconds))
+            settle()
+        }
+    }
+
+    private func settle() {
+        waiting.removeAll { tracker.compare(with: $0.depth, at: $0.seconds) }
+        if waiting.count > 8 { waiting.removeFirst(waiting.count - 8) } // Their frames were left out
+    }
 
     /// `focal` and `center` are in the frame's pixels, and `seconds` count like those of `motion`, which needs to reach the time of the frame. Leaves the frame
-    /// out if it can't keep up. `depth` are half floats that belong to the frame. `done` runs on another thread.
-    public func follow(_ pixels: CVPixelBuffer, seconds: Double, focal: SIMD2<Float>, center: SIMD2<Float>, _ motion: [MotionSample], depth: CVPixelBuffer? = nil, _ done: @escaping @Sendable (PoseSample) -> Void) {
+    /// out if it can't keep up. `done` runs on another thread.
+    public func follow(_ pixels: CVPixelBuffer, seconds: Double, focal: SIMD2<Float>, center: SIMD2<Float>, _ motion: [MotionSample], _ done: @escaping @Sendable (PoseSample) -> Void) {
         let w = CVPixelBufferGetWidthOfPlane(pixels, 0), h = CVPixelBufferGetHeightOfPlane(pixels, 0), cell = PoseTracker.cell(w), small = SIMD2(w / cell, h / cell)
         guard let turn = PoseTracker.turn(motion, at: seconds), free.wait(timeout: .now()) == .success else { return }
         var made: CVMetalTexture?
@@ -38,7 +54,6 @@ public final class PoseFollower: @unchecked Sendable { // The tracker belongs to
         encoder.setValue(cell, index: 2)
         encoder.dispatchThreads(MTLSize(width: small.x, height: small.y, depth: 1), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
         encoder.endEncoding()
-        let measured = depth.map { CaptureFile.picture($0, .zero) }
         nonisolated(unsafe) let kept = (made, buffer) // Until the GPU is done with them
         commands.addCompletedHandler { [self] commands in
             let isDone = commands.status == .completed
@@ -47,7 +62,7 @@ public final class PoseFollower: @unchecked Sendable { // The tracker belongs to
                 guard isDone else { return }
                 let bytes = [UInt8](UnsafeRawBufferPointer(start: kept.1.contents(), count: small.x * small.y))
                 let pose = tracker.add(GrayPicture(width: small.x, height: small.y, pixels: bytes), cell: cell, seconds: seconds, focal: focal, center: center, turn: turn)
-                if let measured { tracker.compare(with: measured) }
+                settle()
                 done(pose)
             }
         }

@@ -32,6 +32,26 @@ extension PoseTracker {
                    cell: cell, seconds: seconds, focal: focal, center: center, turn: turn)
     }
 
-    /// What LiDAR measured, as it is stored, for the last frame
-    mutating func compare(with depth: DepthPicture) { compare(with: depth.meters, width: depth.width, height: depth.height) }
+    /// What LiDAR measured at `seconds`, as it is stored. False if that frame isn't known.
+    @discardableResult mutating func compare(with depth: DepthPicture, at seconds: Double) -> Bool { compare(with: depth.meters, width: depth.width, height: depth.height, at: seconds) }
+}
+
+extension PoseSample {
+    /// The same way in meters, where LiDAR tells how large a unit is. Along the way, the tracker's unit slowly changes, for it only knows it from the corners it
+    /// follows, and those change. So each step gets the size that LiDAR saw at that time.
+    static func even(_ samples: [PoseSample]) -> [PoseSample] {
+        var result = samples
+        for (_, own) in Dictionary(grouping: samples.indices, by: { samples[$0].stretch }) where samples[own.last!].perMeter > 0 {
+            let first = samples[own.first { samples[$0].perMeter > 0 }!].perMeter
+            var ahead = own.startIndex, unit = first, place = SIMD3<Float>.zero
+            for (k, i) in own.enumerated() {
+                // LiDAR's word is about the last seconds, so the one from a bit later is the best.
+                while ahead + 1 < own.count, samples[own[ahead]].time < samples[i].time + 1.5 { ahead += 1 }
+                if samples[own[ahead]].perMeter > 0 { unit = samples[own[ahead]].perMeter }
+                if k > 0 { place += (samples[i].place - samples[own[k - 1]].place) / unit }
+                (result[i].place, result[i].distance, result[i].perMeter) = (place, samples[i].distance / unit, 1)
+            }
+        }
+        return result
+    }
 }

@@ -16,11 +16,13 @@ struct Sensed: Sendable {
         var camera: Camera
         /// How far away most of what it sees is
         var distance: Float
-        /// Only cameras of the same movie and stretch are in the same place.
-        var stretch: Int
+        /// How many of its units make a meter, or 0 if LiDAR didn't tell
+        var perMeter: Float
+        /// Only cameras for which this is equal count from the same place: those of one stretch of one movie, or what `TakeAlignment` put together.
+        var way: Int
     }
 
-    /// Per photo, or nil if it isn't from such a movie.
+    /// Per photo, or nil if it isn't from such a movie. `poses` of several movies are put in one place, if they show the same.
     static func read(_ photos: [PhotoInfo], poses: Bool = false) -> [Sensed?] {
         var result = [Sensed?](repeating: nil, count: photos.count)
         let movies = Dictionary(grouping: photos.indices.filter { photos[$0].time != nil && photos[$0].cut == nil }) { photos[$0].url }
@@ -31,14 +33,14 @@ struct Sensed: Sendable {
             for i in frames {
                 let seconds = photos[i].time!.seconds
                 result[i] = Sensed(movie: number, seconds: seconds, turn: attitude(samples, at: seconds).map { fromPhone(file.quarterTurns) * simd_float3x3($0.inverse) })
-                result[i]!.pose = pose(photos[i], file, known)
+                result[i]!.pose = pose(photos[i], file, known, number)
             }
         }
-        return result
+        return poses ? TakeAlignment.joined(result, photos) : result
     }
 
     /// Where the camera of a frame was, between the two closest samples
-    private static func pose(_ photo: PhotoInfo, _ file: CaptureFile, _ samples: [PoseSample]) -> Pose? {
+    private static func pose(_ photo: PhotoInfo, _ file: CaptureFile, _ samples: [PoseSample], _ movie: Int) -> Pose? {
         let seconds = photo.time!.seconds, number = photo.track.flatMap { file.videos.firstIndex(of: $0) } ?? 0, lens = file.info.lenses[number]
         guard let after = samples.firstIndex(where: { $0.time >= seconds - 1e-4 }) ?? samples.indices.last, abs(samples[after].time - seconds) < 0.05, let focal = lens.focal else { return nil }
         let b = samples[after], a = after > 0 && samples[after - 1].stretch == b.stretch ? samples[after - 1] : b
@@ -52,7 +54,8 @@ struct Sensed: Sendable {
         let quarter = simd_float3x3(rows: [[0, -1, 0], [1, 0, 0], [0, 0, 1]]), upright = (0..<file.quarterTurns).reduce(turn) { turned, _ in quarter * turned }, rows = upright.transpose
         let size = SIMD2(Float(photo.width), Float(photo.height)), zoom = max(size.x, size.y) / Float(max(lens.width, lens.height))
         return Pose(camera: Camera(rotation: (rows[0], rows[1], rows[2]), translation: -(upright * place), focal: (file.quarterTurns % 2 == 0 ? focal : [focal.y, focal.x]) * zoom,
-                                   center: size / 2, width: photo.width, height: photo.height), distance: a.distance + share * (b.distance - a.distance), stretch: Int(b.stretch))
+                                   center: size / 2, width: photo.width, height: photo.height), distance: a.distance + share * (b.distance - a.distance),
+                    perMeter: samples.last { $0.stretch == b.stretch }!.perMeter, way: movie * 1000 + Int(b.stretch))
     }
 
     /// From the phone's axes (x to the right, y up, z out of the screen) to those of a picture that its rear camera took and that was turned

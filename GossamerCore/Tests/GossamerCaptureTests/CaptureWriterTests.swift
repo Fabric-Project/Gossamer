@@ -131,7 +131,7 @@ import Testing
         let lenses = try file.lensSamples()
         #expect(lenses.count == 2 && lenses[1].focal?.x == 510, "\(lenses)")
         // One pose for each frame, exactly as it was
-        let poses = try file.poses()
+        let poses = try file.writtenPoses()
         #expect(poses.count == 60, "\(poses.count)")
         for (k, found) in poses.enumerated() { #expect(found == Self.pose(k, found.time) && abs(found.time - Double(k) / 30 - 0.01) < 1e-4, "\(found)") }
         let shared = try file.sharedTime()

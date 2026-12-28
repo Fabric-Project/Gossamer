@@ -55,13 +55,30 @@ Takes in 3D mode record where the phone was at every wide frame. Gossamer starts
 refining. The network isn't run, unless fewer than 3/4 of the frames can be placed that way. Then the better result of the two is used.
 
 1. `PoseTracker` follows corners of a small gray picture from frame to frame. The gyroscope tells how the phone turned, so the corners mostly
-   have to tell how it moved.
-2. LiDAR tells how large a unit is.
+   have to tell how it moved. In half a minute, the gyroscope drifts by 1 degree. Corners alone drifted by up to 28.
+2. LiDAR tells how large a unit is. Its depth is matched to the frame of the same moment, even if it comes some frames later.
+   The unit changes along the way, up to 5 times in one take, so on reading, each step gets the size LiDAR saw then (`PoseSample.even`).
 3. A take whose track misses 5% of the time, or has no scale though there is depth, is followed again when it is opened. So are older takes.
 4. Until its own cameras are refined, Gossamer shows the recorded ones, with what LiDAR saw as colored points. The points then move along to
    the refined cameras.
 5. Few frames can fall into parts that see too little of each other. They used to be dropped, all but the largest. Now each stays where the solver
    has it, and one that shares fewer than 10 points with the largest goes to where the phone says.
+6. Several phones, or a phone that lost its way, count from different places. `TakeAlignment` matches details between up to 16 frames of each,
+   and LiDAR tells where those are. All know what is up, so only a turn to the side, a shift and a bit of scale are left to find. Without LiDAR, or if too
+   little matches, the network is asked as before.
+
+How far the recorded cameras are from the refined ones, after moving all onto them at once (median, 60 frames per phone, or 80 of one):
+
+| Take | Before | Held by the gyroscope | And steps sized by LiDAR |
+|---|---|---|---|
+| 19:23, two phones | 33.6 cm, 9.1 degrees | 28.5 cm, 1.1 degrees | 2.8 cm, 0.5 degrees |
+| 17:52, at night | 8.5 cm, 2.7 degrees | 3.6 cm, 0.6 degrees | 1.8 cm, 0.6 degrees |
+| 15:11, ultra wide | 2.1 cm, 1.8 degrees | 0.9 cm, 0.4 degrees | 0.6 cm, 0.4 degrees |
+
+The two time spans in this, 1.5 s each, were chosen on these takes. An earlier two-phone take, not used for that, is at 1.2 cm and 1.2 degrees.
+
+Solving each phone's cameras alone, and then moving them onto the others, comes out 2 mm from solving all together, so all are solved together. All 124
+frames of both two-phone takes are placed.
 
 `--poses off` turns this off in the command-line tool. 80 frames, the phone's settings, held-out wide frames:
 
@@ -164,8 +181,12 @@ Compared with points matched in the pictures alone, in the three takes:
 | 0.5 to 0.6 m | 1.3 to 2.1 times as much |
 | 0.3 to 0.5 m | 2.1 to 2.5 times as much, sometimes 4.5 |
 
-It never says less than 0.700 m, and doesn't mark what is wrong. We found no source that mentions this, and don't know whether the sensor, iOS or the depth format is
-why. **To check with a tape measure:** something at 30, 50 and 100 cm, with each depth format.
+It never says less than 0.700 m, and doesn't mark what is wrong. We found no source that mentions this.
+
+An iPhone 17 Pro does better, with the same app and file format. In one take of a laptop from 0.15 to 0.46 m away, its distances were in proportion to those the
+camera's own movement tells: within 2% up to 0.37 m, and 5% off beyond. An iPhone 14 Pro that filmed the same said 0.7 m and more. So the 14 Pro's LiDAR, or what iOS makes of
+it, is at fault. Gossamer trusts near depth in pictures that have some below 0.6 m, and otherwise only from 0.72 m on. That no reading is off by the same factor
+everywhere **is still to check with a tape measure**.
 
 LiDAR and network depth line up to about 1 of LiDAR's 320 pixels, but fit best with LiDAR's picture 2% smaller. So takes now save what iOS says
 about the lens (`bend`), and whether it calls the depth absolute. Neither is used yet: Gossamer finds the distortion itself.
@@ -236,3 +257,7 @@ Only sharp frames, spread along the way, are used rather than all. At 30 frames 
 One phone leads, others join it. Messages say how things are, not what to do: "the take is this one, from then until then". The main phone
 repeats that every second, so a lost message or a phone that was away for a moment does no harm. A phone that loses the main one goes on
 recording until someone stops it.
+
+The first take of two phones, an iPhone 14 Pro and an iPhone 17 Pro, 11 s: both have all 345 frames of both cameras, without gaps. By their sound, compared at
+48 kHz, their clocks agreed to 0.2 ms, though the second phone only vouched for 2 to 3 ms. Frames were 0.2 ms apart at the start and 0.9 ms at the end, which was luck:
+shutters aren't matched.

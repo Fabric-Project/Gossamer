@@ -4,7 +4,7 @@ import simd
 
 /// What LiDAR measured along with the frames of a capture, in the units of a reconstruction, which don't know meters.
 ///
-/// An iPhone's LiDAR is right to 1% or so from 0.7 m on. What is closer it reports as anything from 0.7 m to several times too far, and it doesn't
+/// An iPhone 14 Pro's LiDAR is right to 1% or so from 0.7 m on. What is closer it reports as anything from 0.7 m to several times too far, and it doesn't
 /// tell. But nothing can be in front of what it saw, so where matched points are, it was wrong.
 struct Lidar {
     /// In meters. Phones guess beyond.

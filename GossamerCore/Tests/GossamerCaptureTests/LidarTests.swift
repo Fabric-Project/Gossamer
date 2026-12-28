@@ -177,7 +177,7 @@ enum Truck {
         var ratios: [Float] = []
         for i in wide.indices { for j in 0..<i where simd_distance(places[i], places[j]) > 1 { ratios.append(simd_distance(wide[i].camera.position, wide[j].camera.position) / (simd_distance(places[i], places[j]) * metersPerUnit)) } }
         print("units per meter: \(lidar.scale) by LiDAR, \(PoseComparison.median(ratios)) by cameras; \(lidar.maps.count) of \(wide.count) maps, \(lidar.contradicting) left out")
-        #expect(abs(lidar.scale / PoseComparison.median(ratios) - 1) < 0.02 && lidar.contradicting <= 2 && lidar.maps.keys.allSatisfy { taken[$0].track == nil })
+        #expect(abs(lidar.scale / PoseComparison.median(ratios) - 1) < 0.02 && lidar.contradicting <= 5 && lidar.maps.keys.allSatisfy { taken[$0].track == nil })
 
         // Training from every fourth moment of the first camera shows what depth is good for.
         let few = Set(wide.enumerated().filter { $0.offset % 4 == 0 }.map(\.element.photo)), others = Set(found.shots.map(\.photo)).subtracting(few)

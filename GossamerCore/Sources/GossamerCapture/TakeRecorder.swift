@@ -25,8 +25,8 @@ public final class TakeRecorder: @unchecked Sendable { // Everything happens on 
     private let follower = MTLCreateSystemDefaultDevice().flatMap { try? PoseFollower(device: $0) }
     /// How the phone was turned lately, in seconds of the movie
     private var turns: [MotionSample] = []
-    /// The last depth, until the frame it came with is looked at
-    private var depth: (pixels: CVPixelBuffer, time: CMTime)?
+    /// When the last wide frame was taken, how long before that the latest depth was at most, and the tracker's last word on scale, for the log
+    private var framed = 0.0, lateness = 0.0, scale: Float = 0
     private let showsDepth = Mutex(false), painter = DispatchQueue(label: "graphics.fabric.gossamer.painter", qos: .userInitiated)
     private var isPainting = false, painted = 0.0
     /// What LiDAR sees, upright and clear where that is unknown, ten times a second while it is asked for. Called on another thread
@@ -123,7 +123,10 @@ public final class TakeRecorder: @unchecked Sendable { // Everything happens on 
 
     private func measured(_ pixels: CVPixelBuffer, _ time: CMTime) {
         writer?.addDepth(pixels, at: time)
-        if writer != nil { depth = (pixels, time) }
+        if let writer, writer.seconds(at: time) >= 0 {
+            lateness = max(lateness, framed - time.seconds)
+            follower?.measured(pixels, seconds: writer.seconds(at: time))
+        }
         guard let sawDepth, !isPainting, time.seconds - painted > 0.09, showsDepth.withLock({ $0 }) else { return }
         (isPainting, painted) = (true, time.seconds)
         let picture = DepthPicture(pixels) // A copy, for LiDAR needs its own back
@@ -138,14 +141,15 @@ public final class TakeRecorder: @unchecked Sendable { // Everything happens on 
         guard let follower, let pixels = CMSampleBufferGetImageBuffer(sample), let focal = settings.focal, let center = settings.center else { return }
         let time = CMSampleBufferGetPresentationTimeStamp(sample), seconds = writer.seconds(at: time)
         guard seconds >= 0, let id = take?.take.id else { return }
-        follower.follow(pixels, seconds: seconds, focal: focal, center: center, turns, depth: depth.flatMap { abs(($0.time - time).seconds) < 0.005 ? $0.pixels : nil }) { [weak self] pose in
+        follower.follow(pixels, seconds: seconds, focal: focal, center: center, turns) { [weak self] pose in
             self?.cameras.queue.async {
                 guard let self, self.take?.take.id == id else { return } // The take is over
                 self.writer?.addPose(pose)
+                self.scale = pose.perMeter
                 self.moved?(pose)
             }
         }
-        depth = nil
+        framed = time.seconds
     }
 
     private func video(_ sample: CMSampleBuffer, _ lens: Int) {
@@ -163,7 +167,8 @@ public final class TakeRecorder: @unchecked Sendable { // Everything happens on 
         guard let writer else { return }
         CaptureLog.note("ending the take: \(writer.summary)")
         let (url, dropped, isEmpty) = (writer.setup.url, writer.dropped, writer.frames == 0)
-        (self.writer, take, shared, depth, turns) = (nil, nil, nil, nil, [])
+        CaptureLog.note(String(format: "poses know %.2f units per meter, depth came up to %.0f ms after its frame", scale, lateness * 1000))
+        (self.writer, take, shared, turns, framed, lateness, scale) = (nil, nil, nil, [], 0, 0, 0)
         motion.stopDeviceMotionUpdates()
         ticker?.cancel()
         ticker = nil

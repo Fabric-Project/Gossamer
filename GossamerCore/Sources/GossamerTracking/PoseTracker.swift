@@ -60,7 +60,7 @@ public struct GrayPicture: Sendable {
 /// Tells where a phone is while it films, from corners that it follows from frame to frame, and from how the phone turned. Like AR apps do, but next to a
 /// second camera, which ARKit doesn't allow.
 ///
-/// Small errors add up along the way, and it never recognizes a place. Finding the cameras later corrects that, which starts from here. LiDAR only
+/// Small errors add up along the way, most of all in how large its unit is, and it never recognizes a place. Finding the cameras later corrects that, which starts from here. LiDAR only
 /// tells how long a meter is: it reads what is closer than 0.7 m as much farther away, and when corners started from that, the way came out 10 times worse.
 public struct PoseTracker: Sendable {
     /// What the wide camera saw
@@ -117,6 +117,11 @@ public struct PoseTracker: Sendable {
     /// How many corners say that this many units make a meter, in steps of 5%
     private var votes = [Float](repeating: 0, count: 120)
     private static let voteStep: Float = 0.05
+    /// When corners last voted. Votes fade within `memory` seconds, because the unit changes along the way.
+    private var voted = 0.0
+    private static let memory = 1.5
+    /// The last few frames: where corners were, as shares of the picture's size, and how far away
+    private var views: [(seconds: Double, corners: [(at: SIMD2<Float>, own: Float)])] = []
     /// How many units make a meter, as LiDAR tells so far, or 0
     public private(set) var perMeter: Float = 0
 
@@ -169,21 +174,24 @@ public struct PoseTracker: Sendable {
             }
             corners = next
         }
+        remember(frame, now)
         find(frame, &now)
         pose = now
         return now
     }
 
-    /// Compares how far away corners of the last frame are with the `meters` that LiDAR measured, row by row, which belong to that frame and lie as they are stored. Where LiDAR is
-    /// wrong, it is by all kinds of factors, but where it is right, by none. So the factor that most agree on is the one.
-    public mutating func compare(with meters: [Float], width: Int, height: Int) {
-        guard let last, let pose, pose.support >= 12 else { return }
-        let size = SIMD2(Float(last.picture.width), Float(last.picture.height)), step = Self.voteStep
-        for k in votes.indices { votes[k] *= 0.99 }
-        for corner in corners where corner.doubt < pow(0.1 * corner.nearness, 2) {
-            let at = (corner.at + 0.5) / size, x = min(Int(at.x * Float(width)), width - 1), y = min(Int(at.y * Float(height)), height - 1)
-            let there = meters[y * width + x], own = (pose.turn * (corner.place - pose.place)).z
-            guard there > 0.8, there < 4, own > 0 else { continue }
+    /// Compares how far away corners were at `seconds` with the `meters` that LiDAR measured then, row by row, which lie as they are stored. Where LiDAR is
+    /// wrong, it is by all kinds of factors, but where it is right, by none. So the factor that most agree on is the one. False if that frame isn't known,
+    /// or no longer.
+    @discardableResult public mutating func compare(with meters: [Float], width: Int, height: Int, at seconds: Double) -> Bool {
+        guard let view = views.last(where: { abs($0.seconds - seconds) < 0.005 }) else { return false }
+        let step = Self.voteStep, nearest = max(nearestToTrust(meters), 0.1) * 1.1
+        let faded = Float(exp((voted - seconds) / Self.memory))
+        voted = seconds
+        for k in votes.indices { votes[k] *= min(faded, 1) }
+        for (at, own) in view.corners {
+            let x = min(Int(at.x * Float(width)), width - 1), y = min(Int(at.y * Float(height)), height - 1), there = meters[y * width + x]
+            guard there > nearest, there < 4 else { continue }
             // Shared by two neighbors, so that it doesn't matter where one ends
             let place = log(own / there) / step + Float(votes.count) / 2, k = Int(place.rounded(.down)), share = place - Float(k)
             guard k >= 0, k + 1 < votes.count else { continue }
@@ -191,12 +199,23 @@ public struct PoseTracker: Sendable {
             votes[k + 1] += share
         }
         func around(_ k: Int) -> Float { votes[max(k - 1, 0)...min(k + 1, votes.count - 1)].reduce(0, +) }
-        guard let best = votes.indices.max(by: { around($0) < around($1) }), around(best) > 40 else { return }
+        guard let best = votes.indices.max(by: { around($0) < around($1) }), around(best) > 40 else { return true }
         let near = max(best - 1, 0)...min(best + 1, votes.count - 1), middle = near.reduce(Float(0)) { $0 + votes[$1] * Float($1) } / around(best)
         perMeter = exp((middle - Float(votes.count) / 2) * step)
+        return true
     }
 
-    private mutating func forgetMeters() { (votes, perMeter) = ([Float](repeating: 0, count: votes.count), 0) }
+    private mutating func forgetMeters() { (votes, perMeter, views) = ([Float](repeating: 0, count: votes.count), 0, []) }
+
+    /// Keeps where corners are in `frame`, and how far away, for depth that comes later.
+    private mutating func remember(_ frame: Frame, _ pose: Pose) {
+        let size = SIMD2(Float(frame.picture.width), Float(frame.picture.height))
+        if views.count == 8 { views.removeFirst() }
+        views.append((frame.seconds, pose.support < 12 ? [] : corners.compactMap { corner in
+            let own = (pose.turn * (corner.place - pose.place)).z
+            return corner.doubt < pow(0.1 * corner.nearness, 2) && own > 0 ? ((corner.at + 0.5) / size, own) : nil
+        }))
+    }
 
     // MARK: Steps
 
@@ -293,9 +312,11 @@ public struct PoseTracker: Sendable {
             let turned = simd_quatf(pose.turn * predicted.turn.transpose), angle = (turned.real < 0 ? -2 : 2) * turned.imag
             let sure = Double(1 / pow(0.0008 + 0.02 * seconds, 2)), slow = Double(1 / pow(0.002 + 10 * seconds * seconds, 2))
             let moved = pose.turn * (predicted.place - pose.place)
+            // Over half a minute, the gyroscope drifts by a degree, and corners by up to 28, so it also holds the direction.
+            let drifted = simd_quatf(pose.turn * frame.turn.transpose), drift = (drifted.real < 0 ? -2 : 2) * drifted.imag, steady = 1 / (0.0015 * 0.0015)
             for a in 0..<3 {
-                ata[a * 7] += sure
-                atb[a] -= sure * Double(angle[a])
+                ata[a * 7] += sure + steady
+                atb[a] -= sure * Double(angle[a]) + steady * Double(drift[a])
                 ata[(a + 3) * 7] += slow
                 atb[a + 3] -= slow * Double(moved[a])
             }
@@ -363,6 +384,10 @@ public struct PoseTracker: Sendable {
         if near.count < 20, corners.count >= 20 { let all = corners.map { 1 / $0.nearness }.sorted(); pose.distance = all[all.count / 2] }
     }
 }
+
+/// From how many meters on a LiDAR picture is right. The iPhone 14 Pro's says 0.7 m or more, whatever is closer. The iPhone 17 Pro's was right from 0.15 m on, so
+/// a picture that has nearer things in it comes from a LiDAR that sees them.
+public func nearestToTrust(_ meters: [Float]) -> Float { meters.count { $0 < 0.6 } * 100 > meters.count ? 0 : 0.72 }
 
 /// Half floats as floats, row by row without gaps. Infinite where they are 0 or not a number.
 public func distances(_ from: UnsafeRawPointer, width: Int, height: Int, rowBytes: Int) -> [Float] {

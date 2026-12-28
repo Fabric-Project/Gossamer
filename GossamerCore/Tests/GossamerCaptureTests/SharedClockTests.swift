@@ -1,11 +1,12 @@
 import Foundation
 import Testing
 @testable import GossamerCapture
+@testable import GossamerCore
 
 struct SharedClockTests {
     /// Two clocks that are far apart and drift, and messages that take 2 to 60 ms, mostly longer one way.
     @Test func findsTheOffsetOfADriftingClock() throws {
-        var random = SystemRandomNumberGenerator()
+        var random = SeededRandom(state: 1)
         let apart: Int64 = 86_400_000_000_000, drift = 15e-6
         func main(_ local: Int64) -> Int64 { local + apart + Int64(Double(local) * drift) }
         var clock = SharedClock(), now: Int64 = 1_000_000_000, worst: Int64 = 0

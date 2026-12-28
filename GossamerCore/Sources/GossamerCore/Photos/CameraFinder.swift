@@ -99,7 +99,7 @@ public final class CameraFinder {
     /// Starts reading the model in the background, if `photos` need it.
     public init(device: MTLDevice, model: URL, settings: Settings = Settings(), size: Int = 256, photos: [PhotoInfo] = []) throws {
         load = { try VGGTMu(device: device, weights: model, size: size) }
-        network = settings.usesPoses && Self.areFromOneTake(photos) ? nil : try load()
+        network = settings.usesPoses && Self.areFromTakes(photos) ? nil : try load()
         refiner = try CameraRefiner(device: device)
         self.settings = settings
     }
@@ -109,9 +109,9 @@ public final class CameraFinder {
     public func find(_ photos: PhotoSet, guessing: @escaping (Double) throws -> Void = { _ in }, placing: @escaping (Double) throws -> Void = { _ in },
                      watch: ((PreviewScene) -> Void)? = nil) throws -> Reconstruction {
         var note: [String] = [], best: (found: Reconstruction, timings: [(part: String, seconds: Double)], log: [String])?
-        if settings.usesPoses, Self.areFromOneTake(photos.infos) {
+        if settings.usesPoses, Self.areFromTakes(photos.infos) {
             let start = Date(), sensed = Sensed.read(photos.infos, poses: true), poses = sensed.compactMap { $0?.pose }, seconds = Date().timeIntervalSince(start)
-            if poses.count == sensed.count, Set(poses.map(\.stretch)).count == 1 {
+            if poses.count == sensed.count, Set(poses.map(\.way)).count == 1 {
                 // The network is slower, but doesn't lose its way.
                 do {
                     let found = try find(photos, sensed: sensed, poses: poses, guessing: guessing, placing: placing, watch: watch)
@@ -120,7 +120,7 @@ public final class CameraFinder {
                     best = (found, timings, log)
                     note = ["from the phone's poses, only \(found.shots.count) of \(photos.infos.count) photos could be placed, so the network is asked"]
                 } catch is GossamerError { note = ["the phone's poses don't hold together, so the network is asked"] }
-            } else { note = ["the phone lost its way, so the network is asked"] }
+            } else { note = ["the phones' ways don't come together, so the network is asked"] }
         }
         do {
             let found = try find(photos, sensed: settings.usesMotion ? Sensed.read(photos.infos) : photos.infos.map { _ in nil }, poses: nil, guessing: guessing, placing: placing, watch: watch)
@@ -132,10 +132,9 @@ public final class CameraFinder {
         return best!.found
     }
 
-    /// Whether all are frames of one movie of Gossamer Capture that tells how the phone moved
-    private static func areFromOneTake(_ photos: [PhotoInfo]) -> Bool {
-        guard let first = photos.first, first.capture?.hasMotion == true else { return false }
-        return photos.allSatisfy { $0.url == first.url && $0.time != nil && $0.cut == nil }
+    /// Whether all are frames of movies of Gossamer Capture that tell how the phone moved
+    private static func areFromTakes(_ photos: [PhotoInfo]) -> Bool {
+        !photos.isEmpty && photos.allSatisfy { $0.time != nil && $0.cut == nil && $0.capture?.hasMotion == true }
     }
 
     private func find(_ photos: PhotoSet, sensed: [Sensed?], poses: [Sensed.Pose]?, guessing: @escaping (Double) throws -> Void, placing: @escaping (Double) throws -> Void,

@@ -1,4 +1,4 @@
-// Finds each feature's most similar feature in another photo, from a table of all similarities.
+// Finds each feature's most similar feature in another photo, from tables of all similarities.
 
 struct Match {
     uint index;
@@ -16,7 +16,7 @@ static void consider(thread Match &match, float similarity, uint index) {
     }
 }
 
-/// Reads row `id` of the table, which has `size.y` columns. Four columns at a time, each with its own best. Lists the rows
+/// Reads row `id` of a table that starts at row `firstRow` of all, and has `size.y` columns. Four columns at a time, each with its own best. Lists the rows
 /// that may match.
 kernel void bestInRow(device const half *similarities [[buffer(0)]],
                       constant uint2 &size [[buffer(1)]],
@@ -24,6 +24,7 @@ kernel void bestInRow(device const half *similarities [[buffer(0)]],
                       constant float2 &limits [[buffer(4)]], // Largest angle, and largest share of the runner-up's
                       device uint *list [[buffer(5)]],
                       device atomic_uint &listed [[buffer(6)]],
+                      constant uint &firstRow [[buffer(8)]],
                       uint id [[thread_position_in_grid]]) {
     device const half *row = similarities + id * size.y;
     device const packed_half4 *fours = (device const packed_half4 *)row;
@@ -46,10 +47,10 @@ kernel void bestInRow(device const half *similarities [[buffer(0)]],
         match.second = max(match.second, float(second[k]));
     }
     for (uint j = count * 4; j < size.y; j++) { consider(match, row[j], j); }
-    matches[id] = match;
+    matches[firstRow + id] = match;
     float angle = precise::acos(clamp(match.best, -1.0f, 1.0f)), runnerUp = precise::acos(clamp(match.second, -1.0f, 1.0f));
     if (match.best > 0 && angle < limits.x && angle < limits.y * runnerUp) {
-        list[atomic_fetch_add_explicit(&listed, 1, memory_order_relaxed)] = id;
+        list[atomic_fetch_add_explicit(&listed, 1, memory_order_relaxed)] = firstRow + id;
     }
 }
 

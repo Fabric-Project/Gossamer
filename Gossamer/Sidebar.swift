@@ -33,25 +33,14 @@ struct Sidebar: View, SettingControls
     {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
+                ImportSummary(session: session)
+                Divider()
                 choice(
                     "Preset", $session.preset, Preset.allCases,
                     session.preset == nil ? "Your own mix of settings." : "Sets image size, matches, retries and steps.",
                     "Fast is for a quick look. Balanced suits most photos. Full uses every pixel, the most matches and the longest training: it takes several times as long, and the most memory."
                 ) { $0.rawValue }
                 Divider()
-                choice(
-                    "Image Type / Lens", $session.lens, LensKind.allCases, session.lens.note,
-                    "What took the pictures. Automatic reads the file, then looks at the picture. Choose Fisheye yourself for action cameras, which it can't always tell. Gossamer then works out exactly how the lens bends things."
-                ) { $0.title }.disabled(session.isReading)
-                if session.hasMovies
-                {
-                    choice(
-                        "Movie Frames", $session.frames, [nil, 100, 200, 400] as [Int?],
-                        session.frames == nil ? "Goes by how far the camera moves." : "Aims for \(session.frames!) sharp frames per movie.",
-                        "How many frames to take of each movie, the sharpest ones, evenly along the camera's way. More can fill gaps, but finding the cameras takes longer. A short or still movie may give fewer. A 360° frame becomes six pictures, so there are 200 at most."
-                    ) { $0.map { "\($0)" } ?? "Auto" }
-                    .disabled(session.isReading)
-                }
                 imageSize
                 choice(
                     "Pose Match Count", $session.matches, MatchCount.allCases, session.matches.note,
@@ -114,9 +103,11 @@ struct Sidebar: View, SettingControls
     {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
+                ImportSummary(session: session)
+                Divider()
                 moment(
                     "Start", $session.clipStart, 0...max(movies.length - 0.5, 0.1), "Or drag the yellow part below.",
-                    "Where the moving splat begins, counted from when the last movie starts. The movies are lined up by \(movies.clock == .sound ? "their sound" : "timecode"), and share \(Self.seconds(movies.length))."
+                    "Where the moving splat begins, counted from when the last movie starts. The movies are lined up by \(movies.clock == .timecode ? "" : "their ")\(movies.clock.rawValue), and share \(Self.seconds(movies.length))."
                 )
                 moment(
                     "Length", $session.clipLength,
@@ -150,8 +141,6 @@ struct Sidebar: View, SettingControls
                 .large
             ).keyboardShortcut(.defaultAction).disabled(session.isReading || !memory.fits)
             note(Self.duration(session.estimate))
-            Button("Make a Still Splat Instead") { session.useAsPhotos() }.buttonStyle(.link).font(.caption).disabled(session.isReading)
-                .help("Treats the movies as one walk around something that stands still")
         }
     }
 

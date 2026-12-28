@@ -15,7 +15,7 @@ Gossamer is a native app written in Swift and Metal.
 - **Photos or a movie.** JPEG, HEIC and everything else macOS reads, in any mix of sizes and lenses. From a movie, Gossamer picks
   60 to 250 sharp frames.
 - **Splats that move (experimental).** From 3 or more movies of the same moment, filmed by cameras that stand still. Gossamer lines
-  them up by their sound, and plays the result.
+  them up by their sound, timecode or first frames, and plays the result.
 - **iPhone capture (experimental).** Gossamer Capture films with two cameras and LiDAR at once, and in step with other iPhones.
 - **Automatic cameras.** Finds where each photo was taken, and corrects lens distortion.
 - **360° photos and movies.** Drop in the stitched (equirectangular) picture; no need to cut it up first.
@@ -75,9 +75,13 @@ out.
 
 ### Splats that move
 
-1. Film the same moment with 3 or more cameras that stand still, in an arc, about 45° from one to the next. Leave their sound on.
-2. Drop in all the movies, and choose the start and the length. 2 seconds are a good first try, and take about 2 minutes.
-3. Click **Make Moving Splat**, then play it with the space bar.
+1. Film the same moment with 3 or more cameras that stand still, in an arc, about 45° from one to the next. Leave their sound on,
+   or start them all together.
+2. Drop in all the movies. Gossamer shows what it can make of them: choose **Moving Splat**, and **First Frames** if there is no sound or
+   timecode.
+3. Click a movie to nudge it by single frames if it is early or late. Then choose the start and the length. 2 seconds are
+   a good first try, and take about 2 minutes.
+4. Click **Make Moving Splat**, then play it with the space bar.
 
 It looks best from between the cameras. Views from beyond them, or from sides that no camera filmed, fall apart.
 

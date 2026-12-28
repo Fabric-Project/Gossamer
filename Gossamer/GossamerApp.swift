@@ -18,7 +18,7 @@ struct GossamerApp: App
             CommandGroup(replacing: .help) { Link("Gossamer on GitHub", destination: About.repository) }
             CommandGroup(replacing: .newItem) {
                 Button("Open Photos or Movie…") { session.choosePhotos() }.keyboardShortcut("o").disabled(session.isWorking)
-                Button("Export Splat…") { session.export() }.keyboardShortcut("e").disabled(!session.isFinished)
+                Button("Export Splat…") { session.export() }.keyboardShortcut("e").disabled(!session.isFinished || session.draft != nil)
             }
             CommandGroup(before: .toolbar) {
                 Toggle("Show Cameras", isOn: $session.showsCameras).keyboardShortcut("k").disabled(!session.hasCameras)

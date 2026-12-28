@@ -5,15 +5,18 @@ import Metal
 private let movingUsage = """
     usage: gossamer moving <movies> --model model [--start 0] [--length 2] [--rate 30] [--size 1920|full] [--output splats.trigsbin]
                 [--steps 3000] [--density 0.5] [--degree 0-3] [--fade 0.997] [--depth 0.5] [--lidar off] [--seed 0] [--colors off] [--cameras cameras.json] [--hold-out n,...] [--score clip folder] [--train off]
+                [--sync auto|sound|timecode|start] [--nudge 0,0,2,...]
     Makes a moving splat of at least 3 movies of the same moment, whose cameras stand still. --start and --length are in seconds, from when
     the last movie starts. --cameras saves the cameras. --hold-out leaves the nth movies out of training and compares them with renders;
     they still help to find the cameras. --lidar off leaves out the depth
     that Gossamer Capture recorded. --score compares renders with cameras that were held out.
+    --sync start takes the first frames of all movies as the same moment. --nudge tells for each movie how many frames later than thought it
+    started.
     """
 
 private let movingOptions: Set<String> = [
     "--model", "--depth", "--lidar", "--start", "--length", "--rate", "--size", "--output", "--steps", "--density", "--degree", "--fade",
-    "--seed", "--colors", "--cameras", "--hold-out", "--score", "--train"
+    "--seed", "--colors", "--cameras", "--hold-out", "--score", "--train", "--sync", "--nudge"
 ]
 
 func makeMovingSplat(_ arguments: [String]) throws
@@ -25,9 +28,9 @@ func makeMovingSplat(_ arguments: [String]) throws
     }
     let device = MTLCreateSystemDefaultDevice()!
     let start = Date()
-    let movies = try MovieSet(inputs)
+    let movies = try lineUp(inputs, values)
     let starts = movies.starts.map { String(format: "%.4f", $0) }.joined(separator: " ")
-    let lined = "\(movies.movies.count) movies share %.1f s, lined up by \(movies.clock) in %.1f s: "
+    let lined = "\(movies.movies.count) movies share %.1f s, lined up by \(movies.clock.rawValue) in %.1f s: "
     print(String(format: lined, movies.length, Date().timeIntervalSince(start)) + starts)
     let settings = movieSettings(values)
     let job = try MovieJob(device: device, movies: movies, cameraModel: URL(fileURLWithPath: model), settings: settings)
@@ -66,6 +69,30 @@ private func readMovingArguments(_ arguments: [String]) -> (inputs: [URL], value
         values[argument] = value
     }
     return (inputs, values)
+}
+
+private func lineUp(_ inputs: [URL], _ values: [String: String]) throws -> MovieSet
+{
+    let clocks: [String: MovieSet.Clock?] = ["auto": nil, "sound": .sound, "timecode": .timecode, "start": .firstFrames]
+    guard let clock = clocks[values["--sync"] ?? "auto"] else
+    {
+        fail(movingUsage)
+    }
+    let nudges = (values["--nudge"] ?? "").split(separator: ",").map { Int($0) }
+    guard nudges.isEmpty || nudges.count == inputs.count && !nudges.contains(nil) else
+    {
+        fail(movingUsage)
+    }
+    var movies = try MovieSet(inputs, by: clock)
+    for (movie, frames) in nudges.enumerated() where frames != 0
+    {
+        guard let nudged = movies.nudging(movie, by: frames!) else
+        {
+            throw GossamerError.scene("these movies don't show the same moment")
+        }
+        movies = nudged
+    }
+    return movies
 }
 
 private func movieSettings(_ values: [String: String]) -> MovieSettings

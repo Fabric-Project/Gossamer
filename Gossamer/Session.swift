@@ -15,32 +15,13 @@ import UniformTypeIdentifiers
     var size = TrainingSize.balanced
     /// How long to train. The number of photos then tells how many steps that is.
     var stepsPerPhoto = TrainingOptions.usualStepsPerPhoto
-    var lens = LensKind.automatic
-    {
-        didSet
-        {
-            if lens != oldValue
-            {
-                arrange()
-            }
-        }
-    }
-    /// The lens that `photos` are cut for. Differs from `lens` until they are cut again.
-    private var arrangedLens = LensKind.automatic
+    /// What was dropped but not confirmed yet. Covers everything else while it is there.
+    private(set) var draft: ImportDraft?
+    /// What `photos` and `movies` came from, and how
+    private(set) var imported: ImportDraft?
     var matches = MatchCount.fast
     /// How often photos that could not be tied to the rest are placed again.
     var retries = 1
-    /// How many frames to take of a movie, or nil to go by how far the camera moves.
-    var frames: Int?
-    {
-        didSet
-        {
-            if frames != oldValue
-            {
-                pickFrames()
-            }
-        }
-    }
     /// The highest degree of spherical harmonics.
     var degree = 3
     /// See `TrainingOptions.density`.
@@ -65,8 +46,18 @@ import UniformTypeIdentifiers
         didSet
         {
             movieFrames =
-                movies.map { set in set.movies.indices.map { MovieFrames(set.movies[$0], start: set.starts[$0], length: set.lengths[$0]) } }
-                ?? []
+                movies.map { set in
+                    // Nudging keeps the movies, and only moves some.
+                    let known = set.movies == oldValue?.movies ? movieFrames : []
+                    return set.movies.indices.map { i in
+                        guard known.indices.contains(i) else
+                        {
+                            return MovieFrames(set.movies[i], start: set.starts[i], length: set.lengths[i])
+                        }
+                        known[i].move(to: set.starts[i])
+                        return known[i]
+                    }
+                } ?? []
         }
     }
     /// Small pictures of each movie
@@ -83,9 +74,6 @@ import UniformTypeIdentifiers
         }
     }
     var clipLength = 2.0
-    /// Why the movies that were dropped can't make a splat that moves.
-    private(set) var movieProblem: String?
-    private(set) var problemMovies: [URL] = []
     /// Whether there is a moving splat to play, and whether it plays.
     private(set) var hasClip = false
     var isPlaying = true { didSet { viewport.play(isPlaying) } }
@@ -306,10 +294,57 @@ import UniformTypeIdentifiers
         }
     }
 
-    /// Adds to the photos chosen so far, or starts over if a splat was already made.
+    /// Adds to the photos chosen so far, or asks what to make of the files.
     func add(_ urls: [URL])
     {
         guard !isWorking, !isReading, !urls.isEmpty else
+        {
+            return
+        }
+        if let draft
+        {
+            draft.stop()
+            self.draft = ImportDraft(draft.items + urls, like: draft)
+            return
+        }
+        guard case .choosing = phase, let imported, !photos.isEmpty else
+        {
+            draft = ImportDraft(urls)
+            return
+        }
+        let all = ImportDraft(imported.items + urls, like: imported)
+        // More of the same needs no questions. But movies have to be lined up again, and photos rule out a moving splat.
+        if movies != nil
+        {
+            draft = all
+            return
+        }
+        self.imported = all
+        read(urls, adding: photos)
+    }
+
+    /// Shows again how the photos or movies are used.
+    func changeImport()
+    {
+        guard case .choosing = phase, !isReading, let imported else
+        {
+            return
+        }
+        draft = ImportDraft(imported.items, like: imported)
+    }
+
+    /// What was there before stays.
+    func cancelImport()
+    {
+        stopReading()
+        draft?.stop()
+        draft = nil
+    }
+
+    /// Uses the files as the draft says.
+    func continueImport()
+    {
+        guard let draft, draft.canContinue, !isReading else
         {
             return
         }
@@ -323,67 +358,39 @@ import UniformTypeIdentifiers
                 return
             }
             reset()
+            self.draft = draft
         }
-        movieProblem = nil
-        problemMovies = []
-        // A few movies and nothing else are cameras that filmed the same moment.
-        let files = PhotoInfo.files(in: urls)
-        let all = (movies?.movies ?? []) + files.movies
-        if files.photos.isEmpty, photos.isEmpty || movies != nil, all.count >= 3
+        guard draft.kind == .moving, case .done(let set, let stills) = draft.lineUp else
         {
-            return lineUp(all)
+            return read(draft.items, adding: [])
         }
-        if movies != nil
+        movies = set
+        photos = stills
+        unreadable = []
+        clipStart = 0
+        clipLength = min(2, max(set.length, 0.1))
+        accept()
+    }
+
+    /// The draft is what is worked with from now on.
+    private func accept()
+    {
+        selection = nil
+        imported = draft ?? imported
+        draft = nil
+    }
+
+    /// Says that a movie started some frames later than thought.
+    func nudge(_ movie: Int, by frames: Int)
+    {
+        guard case .choosing = phase, !isReading, let nudged = movies?.nudging(movie, by: frames) else
         {
             return
         }
-        read(urls, adding: photos)
-    }
-
-    /// Makes a still splat of the movies after all.
-    func useAsPhotos()
-    {
-        let urls = movies?.movies ?? problemMovies
-        guard !isWorking, !isReading, !urls.isEmpty else
-        {
-            return
-        }
-        reset()
-        read(urls, adding: [])
-    }
-
-    private func lineUp(_ urls: [URL])
-    {
-        var seen = Set<String>()
-        isReading = true
-        readProgress = 0
-        let urls = urls.filter { seen.insert($0.standardizedFileURL.path).inserted }
-        reading = Task {
-            let work = Task.detached { () -> (MovieSet, [PhotoInfo]) in
-                let set = try MovieSet(urls)
-                return (set, try set.stills(at: 0))
-            }
-            let result = await work.result
-            isReading = false
-            guard !Task.isCancelled else
-            {
-                return
-            }
-            switch result
-            {
-            case .success(let (set, stills)):
-                movies = set
-                photos = stills
-                selection = nil
-                clipStart = 0
-                clipLength = min(2, max(set.length, 0.1))
-            case .failure(let error):
-                movies = nil
-                photos = []
-                movieProblem = error.localizedDescription
-                problemMovies = urls
-            }
-        }
+        movies = nudged
+        clipLength = min(clipLength, nudged.length)
+        clipStart = min(clipStart, nudged.length - clipLength)
+        showStills()
     }
 
     /// Shows each movie where the chosen part starts, once nobody has moved that for a moment.
@@ -400,25 +407,13 @@ import UniformTypeIdentifiers
         }
     }
 
-    /// Whether some photos are frames that were picked from movies.
-    var hasMovies: Bool { movies == nil && photos.contains { $0.time != nil } }
-
-    /// Picks the frames of all movies again.
-    private func pickFrames()
-    {
-        guard case .choosing = phase, !isReading, hasMovies else
-        {
-            return
-        }
-        read(Array(Set(photos.filter { $0.time != nil }.map(\.url))), adding: photos.filter { $0.time == nil })
-    }
-
     private func read(_ urls: [URL], adding known: [PhotoInfo])
     {
         isReading = true
         readProgress = 0
-        let lens = lens
-        let frames = frames
+        let how = draft ?? imported
+        let lens = how?.lens ?? .automatic
+        let frames = how?.frames
         reading = Task {
             let work = Task.detached {
                 try PhotoInfo.collect(urls, adding: known, lens: lens, frames: frames) { share in
@@ -436,10 +431,10 @@ import UniformTypeIdentifiers
             {
                 return
             }
+            movies = nil
             photos = found.photos
-            arrangedLens = lens
-            selection = nil
-            unreadable = Array(Set(unreadable + found.unreadable)).sorted()
+            unreadable = Array(Set((known.isEmpty ? [] : unreadable) + found.unreadable)).sorted()
+            accept()
             showRecorded()
         }
     }
@@ -469,31 +464,6 @@ import UniformTypeIdentifiers
         }
     }
 
-    /// Cuts the photos chosen so far as `lens` needs it.
-    private func arrange()
-    {
-        guard case .choosing = phase, !isReading, !photos.isEmpty, lens != arrangedLens else
-        {
-            return
-        }
-        isReading = true
-        readProgress = 0
-        let known = photos
-        let lens = lens
-        reading = Task {
-            let changed = await Task.detached { PhotoInfo.changed(known, to: lens) }.value
-            isReading = false
-            guard !Task.isCancelled else
-            {
-                self.lens = arrangedLens
-                return
-            }
-            photos = changed
-            arrangedLens = lens
-            selection = nil
-        }
-    }
-
     func stopReading()
     {
         reading?.cancel()
@@ -520,10 +490,9 @@ import UniformTypeIdentifiers
         unreadable = []
         isSaved = false
         movies = nil
-        movieProblem = nil
-        problemMovies = []
-        arrangedLens = .automatic
-        lens = .automatic
+        draft?.stop()
+        draft = nil
+        imported = nil
     }
 
     // MARK: Making the splat

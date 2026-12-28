@@ -11,6 +11,10 @@ struct ContentView: View
         Group {
             if session.photos.isEmpty { EmptyScreen(session: session) } else { MainScreen(session: session) }
         }
+        .disabled(session.draft != nil).accessibilityHidden(session.draft != nil)
+        .overlay {
+            if let draft = session.draft { ImportScreen(session: session, draft: draft) }
+        }
         .frame(minWidth: 820, minHeight: 560)
         .dropDestination(for: URL.self) { urls, _ in
             guard !session.isWorking else

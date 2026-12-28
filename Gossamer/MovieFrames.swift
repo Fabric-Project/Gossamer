@@ -8,12 +8,13 @@ import SwiftUI
     /// The frame at the pointer
     private(set) var current: CGImage?
 
-    private let strip: AVAssetImageGenerator, single: AVAssetImageGenerator, start: Double, length: Double
+    /// How far into the movie moment 0 is
+    private(set) var start: Double
+    private let strip: AVAssetImageGenerator, single: AVAssetImageGenerator, length: Double
     private let made = NSCache<NSNumber, CGImage>()
     @ObservationIgnored private var wanted: Double?
     @ObservationIgnored private var isBusy = false
 
-    /// `start` is how far into the movie moment 0 is.
     init(_ url: URL, start: Double, length: Double)
     {
         self.start = start
@@ -30,6 +31,15 @@ import SwiftUI
         strip = generator(240)
         single = generator(900)
         made.countLimit = 1500
+    }
+
+    func move(to start: Double)
+    {
+        if start != self.start
+        {
+            self.start = start
+            made.removeAllObjects()
+        }
     }
 
     private func time(_ moment: Double) -> CMTime

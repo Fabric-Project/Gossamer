@@ -19,6 +19,14 @@ Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. Licensed under the Apac
 Gossamer implements it in Swift and Metal. The formulas, starting values and weights follow its source code.
 
 
+plinth-splat
+https://github.com/lanxinger/plinth-splat
+By its contributors. Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Matching.metal compares features in tiles as its descriptor matcher does, with changes: similarities are exact in both directions, and
+the results of both photos' features are kept instead of a separate check.
+
+
 DINOv3
 https://github.com/facebookresearch/dinov3
 

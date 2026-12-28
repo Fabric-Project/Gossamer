@@ -19,7 +19,7 @@ Gossamer is a native app written in Swift and Metal.
 - **Color correction.** Learns exposure, white balance, dark corners and tone curve of each camera, and keeps them out of the splat.
 - **Live preview.** Watch the cameras appear and the splat form, and turn it while it trains.
 - **Clear diagnostics.** See which photos were used, which were left out, and why.
-- **Speed or quality.** Choose the image size, how long to train, how many details to match, and how often to retry photos that don't fit.
+- **Speed or quality.** Pick Fast, Balanced or Full, or choose the image size, how long to train, how many details to match, and how often to retry photos that don't fit.
 - **Standard export.** A 3DGS `.ply` that opens in Fabric and other splat viewers.
 
 ## Performance
@@ -32,7 +32,7 @@ From a folder of photos to a finished splat, on an M1 Max:
 |---|---|---|---|---|---|---|
 | Stump | 125 | 20 s | 35 s | **55 s** | 28.10 dB | 0.824 |
 | Truck | 251 | 34 s | 20 s | **54 s** | 27.18 dB | 0.906 |
-| Bonsai | 292 | 89 s | 31 s | **120 s** | 32.89 dB | 0.953 |
+| Bonsai | 292 | 82 s | 36 s | **118 s** | 33.00 dB | 0.954 |
 
 PSNR and SSIM are of photos left out of training, with what the camera did to their light learned from the others.
 
@@ -42,7 +42,9 @@ Training used at most 6.2 GB of GPU memory (Stump).
 
 ### Download
 
-[Download code-signed latest release of Gossamer](https://github.com/Fabric-Project/Gossamer/releases).
+[Download the latest code-signed release of Gossamer](https://github.com/Fabric-Project/Gossamer/releases).
+
+It needs a Mac with Apple silicon and macOS 15 or later.
 
 ### Developers
 

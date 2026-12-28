@@ -6,6 +6,8 @@ import MetalPerformanceShaders
 final class FeatureMatcher
 {
     private static let pairsPerBatch = 32
+    /// Metal Performance Shaders gives wrong products if several threads encode its first ones at the same time.
+    private static let productLock = NSLock()
 
     private let gpu: GPU
     private let findBestInRow: MTLComputePipelineState
@@ -80,6 +82,8 @@ final class FeatureMatcher
     /// Fills `table` with the similarities of some features of the first photo, its rows, to all of the second, its columns.
     private func encodeSimilarities(of pair: FeaturePair, rows: Range<Int>, into table: MTLBuffer, _ commands: MTLCommandBuffer)
     {
+        Self.productLock.lock()
+        defer { Self.productLock.unlock() }
         let product = MPSMatrixMultiplication(
             device: gpu.device, transposeLeft: false, transposeRight: true,
             resultRows: rows.count, resultColumns: pair.secondCount,

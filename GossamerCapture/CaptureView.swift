@@ -91,7 +91,12 @@ struct CaptureView: View {
 
 /// Where the phone went so far, seen from above, and where it looks. Red where it can't tell for sure.
 private struct WayView: View {
-    let way: [PoseSample], now: PoseSample
+    private let way: [PoseSample], now: PoseSample
+
+    init(way: [PoseSample], now: PoseSample) {
+        let even = PoseSample.even(way + [now]) // In meters, if LiDAR tells
+        (self.way, self.now) = (even.dropLast(), even.last!)
+    }
 
     /// Too few details to go by
     private static func isUnsure(_ pose: PoseSample) -> Bool { pose.support < 20 }
@@ -122,8 +127,8 @@ private struct WayView: View {
     }
 
     private var length: String {
-        let units = zip(way, way.dropFirst()).reduce(Float(0)) { $0 + simd_distance($1.0.place, $1.1.place) }
-        return now.perMeter > 0 ? String(format: "%.1f m", units / now.perMeter) : "Following"
+        let length = zip(way, way.dropFirst()).reduce(Float(0)) { $0 + simd_distance($1.0.place, $1.1.place) }
+        return now.perMeter > 0 ? String(format: "%.1f m", length) : "Following"
     }
 }
 

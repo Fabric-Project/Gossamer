@@ -39,7 +39,7 @@ extension PoseTracker {
 extension PoseSample {
     /// The same way in meters, where LiDAR tells how large a unit is. Along the way, the tracker's unit slowly changes, for it only knows it from the corners it
     /// follows, and those change. So each step gets the size that LiDAR saw at that time.
-    static func even(_ samples: [PoseSample]) -> [PoseSample] {
+    public static func even(_ samples: [PoseSample]) -> [PoseSample] {
         var result = samples
         for (_, own) in Dictionary(grouping: samples.indices, by: { samples[$0].stretch }) where samples[own.last!].perMeter > 0 {
             let first = samples[own.first { samples[$0].perMeter > 0 }!].perMeter

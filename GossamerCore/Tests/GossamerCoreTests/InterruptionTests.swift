@@ -1,11 +1,12 @@
-@testable import GossamerCore
 import Metal
 import Testing
 
-@Suite struct InterruptionTests {
-    private struct Stop: Error {}
+@testable import GossamerCore
 
-    @Test func aStoppedJobStartsNoMoreWorkOnTheGPU() throws {
+@Suite struct InterruptionTests
+{
+    @Test func aStoppedJobStartsNoMoreWorkOnTheGPU() throws
+    {
         let gpu = try GPU(device: MTLCreateSystemDefaultDevice()!)
         var runs = 0
         try gpu.run("before") { _ in runs += 1 }

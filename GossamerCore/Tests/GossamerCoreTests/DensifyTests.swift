@@ -2,37 +2,59 @@ import Foundation
 import Metal
 import Testing
 import simd
+
 @testable import GossamerCore
 
-@Suite struct DensifyTests {
+@Suite struct DensifyTests
+{
     let device = MTLCreateSystemDefaultDevice()!
 
     /// Splats on a line, told apart by their dc color. Moments and harmonics hold recognizable values.
-    func state(_ splats: [Splat]) throws -> TrainingState {
-        let named = splats.enumerated().map { i, s in var s = s; s.dc.x = Float(i); return s }
-        let state = try TrainingState(device: device, geometry: named.flatMap(\.floats), rest: (0..<splats.count * 45).map { Float($0 / 45) }, step: 0)
+    func state(_ splats: [Splat]) throws -> TrainingState
+    {
+        let named = splats.enumerated().map { i, s in
+            var s = s
+            s.dc.x = Float(i)
+            return s
+        }
+        let state = try TrainingState(
+            device: device, geometry: named.flatMap(\.floats), rest: (0..<splats.count * 45).map { Float($0 / 45) }, step: 0)
         let moments = state.moments.contents().assumingMemoryBound(to: Float.self)
-        for i in 0..<splats.count * 14 { moments[i] = Float(i / 14 + 1) }
-        for i in splats.indices { state.densityRecords[i].everVisible = 1 }
+        for i in 0..<splats.count * 14
+        {
+            moments[i] = Float(i / 14 + 1)
+        }
+        for i in splats.indices
+        {
+            state.densityRecords[i].everVisible = 1
+        }
         return state
     }
 
-    func splat(_ x: Float, scale: SIMD3<Float> = [0.1, 0.1, 0.1], opacity: Float = 0.5) -> Splat {
-        Splat(position: [x, 0, 0], logScale: [log(scale.x), log(scale.y), log(scale.z)], rotation: [1, 0, 0, 0],
-              opacityLogit: log(opacity / (1 - opacity)), dc: .zero)
+    func splat(_ x: Float, scale: SIMD3<Float> = [0.1, 0.1, 0.1], opacity: Float = 0.5) -> Splat
+    {
+        Splat(
+            position: [x, 0, 0], logScale: [log(scale.x), log(scale.y), log(scale.z)], rotation: [1, 0, 0, 0],
+            opacityLogit: log(opacity / (1 - opacity)), dc: .zero)
     }
 
-    func splats(_ state: TrainingState) -> [Splat] {
+    func splats(_ state: TrainingState) -> [Splat]
+    {
         let floats = state.model.geometry.array(of: Float.self, count: state.model.count * 14)
         return (0..<state.model.count).map { Splat(floats: Array(floats[$0 * 14..<($0 + 1) * 14])) }
     }
 
-    func sigmoid(_ x: Float) -> Float { 1 / (1 + exp(-x)) }
+    func sigmoid(_ x: Float) -> Float
+    {
+        1 / (1 + exp(-x))
+    }
 
-    @Test func longAxisSplitReplacesSplatsWithLargeGradients() throws {
+    @Test func longAxisSplitReplacesSplatsWithLargeGradients() throws
+    {
         let state = try state([splat(0), splat(10, scale: [0.1, 0.4, 0.2]), splat(20, opacity: 0.004), splat(30)])
         // Mean absolute gradients over 2 views, and the part left after cancellation between pixels.
-        for (i, (absolute, consistency)) in [(Float(9e-4), Float(1)), (9.5e-4, 1), (0, 0), (1e-4, 0)].enumerated() {
+        for (i, (absolute, consistency)) in [(Float(9e-4), Float(1)), (9.5e-4, 1), (0, 0), (1e-4, 0)].enumerated()
+        {
             state.densityRecords[i].gradientSum = 2 * absolute * consistency
             state.densityRecords[i].absoluteGradientSum = 2 * absolute
             state.densityRecords[i].views = 2
@@ -45,9 +67,12 @@ import simd
         #expect(abs(children[0].position.y + 0.4) < 1e-6 && abs(children[1].position.y - 0.4) < 1e-6)
         #expect(simd_distance(simd.exp(children[0].logScale), SIMD3<Float>(0.1 * 0.89303, 0.4 * 0.55, 0.2 * 0.89303)) < 1e-4)
         #expect(abs(sigmoid(children[0].opacityLogit) - 0.4) < 1e-5)
-        let rest = state.model.rest.array(of: Float.self, count: 5 * 45), moments = state.moments.array(of: Float.self, count: 5 * 14)
-        for i in 0..<5 {
-            let name = result[i].dc.x, record = state.densityRecords[i]
+        let rest = state.model.rest.array(of: Float.self, count: 5 * 45)
+        let moments = state.moments.array(of: Float.self, count: 5 * 14)
+        for i in 0..<5
+        {
+            let name = result[i].dc.x
+            let record = state.densityRecords[i]
             #expect(rest[i * 45 + 44] == name)
             #expect(moments[i * 14] == (name == 0 ? 1 : 0))
             #expect(record.momentStart == (name == 0 ? 0 : 80) && record.everVisible == (name == 0 ? 1 : 0))
@@ -55,21 +80,24 @@ import simd
         }
     }
 
-    @Test func structureEventClonesSplitsAndPrunes() throws {
+    @Test func structureEventClonesSplitsAndPrunes() throws
+    {
         let state = try state([
-            splat(0, scale: [0.0005, 0.0005, 0.0005]),  // small, needs detail: cloned
-            splat(10, scale: [0.4, 0.1, 0.1]),          // large, needs detail: split 4 x 1 x 1
-            splat(20),                                  // much finer than the photos: pruned
-            splat(30), splat(40),                       // fine as they are
-            splat(50, opacity: 0.9),                    // opacity gets capped
-            splat(60),                                  // never seen: pruned
+            splat(0, scale: [0.0005, 0.0005, 0.0005]), // small, needs detail: cloned
+            splat(10, scale: [0.4, 0.1, 0.1]), // large, needs detail: split 4 x 1 x 1
+            splat(20), // much finer than the photos: pruned
+            splat(30), splat(40), // fine as they are
+            splat(50, opacity: 0.9), // opacity gets capped
+            splat(60) // never seen: pruned
         ])
         state.densityRecords[6].everVisible = 0
-        for i in 0..<6 {
+        for i in 0..<6
+        {
             state.densityRecords[i].views = 1
             state.detailRecords[i].views = 10
         }
-        for i in 0..<2 {
+        for i in 0..<2
+        {
             state.densityRecords[i].gradientSum = 1e-4
             state.detailRecords[i].high = 9
         }
@@ -77,7 +105,10 @@ import simd
         state.detailRecords[2].low = 9
         let probes = state.probes.contents().assumingMemoryBound(to: DetailProbe.self)
         // Children 0...3 along x read cells x = 0, 0, 2, 2 with y = z = 1. Only the x = 2 cell still lacks detail.
-        for (x, high) in [(0, UInt32(2)), (2, 9)] { probes[27 + 9 * x + 3 + 1] = DetailProbe(seen: 10, high: high, loss: 1) }
+        for (x, high) in [(0, UInt32(2)), (2, 9)]
+        {
+            probes[27 + 9 * x + 3 + 1] = DetailProbe(seen: 10, high: high, loss: 1)
+        }
         try Densifier.restructure(state, step: 200, radius: 1, removing: 0)
 
         let result = splats(state)
@@ -94,20 +125,30 @@ import simd
     }
 
     /// Splats whose opacity the loss hardly depends on are removed first.
-    @Test func structureEventRemovesTheLeastImportantSplats() throws {
+    @Test func structureEventRemovesTheLeastImportantSplats() throws
+    {
         let state = try state((0..<8).map { splat(Float($0) * 10) })
         let squares = state.squares.contents().assumingMemoryBound(to: Float.self)
-        for i in 0..<8 { squares[i * 12 + 10] = Float([5, 1, 7, 2, 8, 3, 6, 4][i]) * 1e-10 }
+        for i in 0..<8
+        {
+            squares[i * 12 + 10] = Float([5, 1, 7, 2, 8, 3, 6, 4][i]) * 1e-10
+        }
         try Densifier.restructure(state, step: 200, radius: 1, removing: 0.25)
         #expect(splats(state).map(\.dc.x).sorted() == [0, 2, 4, 5, 6, 7])
     }
 
     /// Of six splats, 3, 4 and 5 have the gradients to split.
-    @Test(arguments: [(0, Int.max, [3, 4, 5]), (0, 8, [4, 5]), (0, 6, []), (11, .max, [1, 2, 3, 4, 5]), (100, .max, [1, 2, 3, 4, 5]), (11, 10, [2, 3, 4, 5])])
-    func aTargetDecidesHowManySplit(atLeast: Int, atMost: Int, split: [Int]) throws {
+    @Test(arguments: [
+        (0, Int.max, [3, 4, 5]), (0, 8, [4, 5]), (0, 6, []), (11, .max, [1, 2, 3, 4, 5]), (100, .max, [1, 2, 3, 4, 5]),
+        (11, 10, [2, 3, 4, 5])
+    ])
+    func aTargetDecidesHowManySplit(atLeast: Int, atMost: Int, split: [Int]) throws
+    {
         let state = try state((0..<6).map { splat(Float($0) * 10) })
-        for i in 0..<6 {
-            (state.densityRecords[i].gradientSum, state.densityRecords[i].absoluteGradientSum) = (Float(i) * 4e-4, Float(i) * 4e-4)
+        for i in 0..<6
+        {
+            state.densityRecords[i].gradientSum = Float(i) * 4e-4
+            state.densityRecords[i].absoluteGradientSum = Float(i) * 4e-4
             state.densityRecords[i].views = 1
         }
         try Densifier.splitLongAxes(state, step: 80, atLeast: atLeast, atMost: atMost)
@@ -115,17 +156,22 @@ import simd
     }
 
     /// All want a clone, but those with the largest gradients get theirs first.
-    @Test func structureEventStaysWithinTheTarget() throws {
+    @Test func structureEventStaysWithinTheTarget() throws
+    {
         let state = try state((0..<6).map { splat(Float($0) * 10, scale: [0.0005, 0.0005, 0.0005]) })
-        for i in 0..<6 {
-            (state.densityRecords[i].gradientSum, state.densityRecords[i].absoluteGradientSum) = (Float(i + 1) * 1e-3, Float(i + 1) * 1e-3)
-            (state.densityRecords[i].views, state.detailRecords[i].views) = (1, 10)
+        for i in 0..<6
+        {
+            state.densityRecords[i].gradientSum = Float(i + 1) * 1e-3
+            state.densityRecords[i].absoluteGradientSum = Float(i + 1) * 1e-3
+            state.densityRecords[i].views = 1
+            state.detailRecords[i].views = 10
         }
         try Densifier.restructure(state, step: 200, radius: 1, removing: 0, atMost: 8)
         #expect(splats(state).map { Int($0.dc.x) }.sorted() == [0, 1, 2, 3, 4, 4, 5, 5])
     }
 
-    @Test func opacityDecayAndPrune() throws {
+    @Test func opacityDecayAndPrune() throws
+    {
         let state = try state([splat(0, opacity: 0.5), splat(10, opacity: 0.04), splat(20, opacity: 0.052)])
         try Densifier.prune(state)
         #expect(splats(state).map(\.dc.x).sorted() == [0, 2])

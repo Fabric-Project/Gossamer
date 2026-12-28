@@ -22,9 +22,27 @@
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
 				AppIcon.icon,
+				CaptureLabel.swift,
+				"Font+SettingControls.swift",
+				InfoButton.swift,
+				LossGraph.swift,
+				"MatchCount+SettingControls.swift",
 				PhotoStatus.swift,
+				PhotoTile.swift,
+				"Reconstruction+PhotoStatus.swift",
 				SettingControls.swift,
+				SmallPictures.swift,
+				"SplatEngine+Event.swift",
+				"SplatEngine+Progress.swift",
+				"SplatEngine+Stopped.swift",
+				"SplatEngine+Teller.swift",
+				"SplatEngine+Work.swift",
 				SplatEngine.swift,
+				Thumbnail.swift,
+				"Viewport+Flight.swift",
+				"Viewport+Playback.swift",
+				"Viewport+State.swift",
+				"Viewport+Surface.swift",
 				Viewport.swift,
 			);
 			target = 4B0000000000000000000108 /* Gossamer Capture */;

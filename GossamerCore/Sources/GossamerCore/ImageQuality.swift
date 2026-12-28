@@ -1,52 +1,71 @@
 import Foundation
 
 /// How close a render is to a photo, measured as InstantGS and 3DGS do.
-public struct ImageQuality: Sendable {
-    public var psnr, ssim: Double
+public struct ImageQuality: Sendable
+{
+    public var psnr: Double
+    public var ssim: Double
 
     /// Leaves out what `reference` doesn't show.
-    public init(_ image: Photo, _ reference: Photo) {
+    public init(_ image: Photo, _ reference: Photo)
+    {
         precondition(image.width == reference.width && image.height == reference.height)
-        let (w, h) = (image.width, image.height), shown = (0..<w * h).filter { reference.rgba[$0 * 4 + 3] != 0 }
-        var squares = 0.0, total = 0.0
-        for c in 0..<3 {
-            let y = (0..<w * h).map { Float(reference.rgba[$0 * 4 + c]) / 255 }
-            var x = y
-            for i in shown { x[i] = Float(image.rgba[i * 4 + c]) / 255 }
-            squares += zip(x, y).reduce(0.0) { $0 + Double(($1.0 - $1.1) * ($1.0 - $1.1)) }
-            func blur(_ values: [Float]) -> [Float] { Self.blur(values, w, h) }
-            let mx = blur(x), my = blur(y)
-            let xx = blur(x.map { $0 * $0 }), yy = blur(y.map { $0 * $0 }), xy = blur(zip(x, y).map { $0 * $1 })
-            for i in shown {
-                let top = (2 * mx[i] * my[i] + 0.0001) * (2 * (xy[i] - mx[i] * my[i]) + 0.0009)
-                let bottom = (mx[i] * mx[i] + my[i] * my[i] + 0.0001) * (xx[i] - mx[i] * mx[i] + yy[i] - my[i] * my[i] + 0.0009)
-                total += Double(top / bottom)
-            }
+        let shownPixels = (0..<reference.width * reference.height).filter { reference.rgba[$0 * 4 + 3] != 0 }
+        let blur = GaussianBlur(width: image.width, height: image.height)
+        var squaredError = 0.0
+        var similarity = 0.0
+
+        for channel in 0..<3
+        {
+            let expected = Self.values(of: channel, in: reference)
+            let rendered = Self.values(of: channel, in: image, at: shownPixels, elsewhere: expected)
+            squaredError += Self.squaredError(rendered, expected)
+            similarity += Self.structuralSimilarity(rendered, expected, at: shownPixels, blur)
         }
-        let count = Double(3 * max(shown.count, 1))
-        psnr = -10 * log10(squares / count)
-        ssim = total / count
+
+        let valueCount = Double(3 * max(shownPixels.count, 1))
+        psnr = -10 * log10(squaredError / valueCount)
+        ssim = similarity / valueCount
     }
 
-    /// 11x11 Gaussian with a standard deviation of 1.5, and zeros outside the image.
-    private static func blur(_ values: [Float], _ w: Int, _ h: Int) -> [Float] {
-        var taps = (-5...5).map { exp(-Float($0 * $0) / 4.5) }
-        let sum = taps.reduce(0, +)
-        for k in taps.indices { taps[k] /= sum }
-        var rows = [Float](repeating: 0, count: w * h), output = rows
-        for y in 0..<h {
-            for x in 0..<w {
-                var sum: Float = 0
-                for k in max(-5, -x)...min(5, w - 1 - x) { sum += taps[k + 5] * values[y * w + x + k] }
-                rows[y * w + x] = sum
-            }
+    private static func values(of channel: Int, in photo: Photo) -> [Float]
+    {
+        (0..<photo.width * photo.height).map { Float(photo.rgba[$0 * 4 + channel]) / 255 }
+    }
+
+    private static func values(of channel: Int, in photo: Photo, at pixels: [Int], elsewhere background: [Float]) -> [Float]
+    {
+        var values = background
+        for pixel in pixels
+        {
+            values[pixel] = Float(photo.rgba[pixel * 4 + channel]) / 255
         }
-        for y in 0..<h {
-            for k in max(-5, -y)...min(5, h - 1 - y) {
-                let tap = taps[k + 5]
-                for x in 0..<w { output[y * w + x] += tap * rows[(y + k) * w + x] }
-            }
+        return values
+    }
+
+    private static func squaredError(_ rendered: [Float], _ expected: [Float]) -> Double
+    {
+        zip(rendered, expected).reduce(0.0) { $0 + Double(($1.0 - $1.1) * ($1.0 - $1.1)) }
+    }
+
+    /// The sum over `pixels`
+    private static func structuralSimilarity(_ rendered: [Float], _ expected: [Float], at pixels: [Int], _ blur: GaussianBlur) -> Double
+    {
+        let renderedMean = blur.apply(to: rendered)
+        let expectedMean = blur.apply(to: expected)
+        let renderedSquare = blur.apply(to: rendered.map { $0 * $0 })
+        let expectedSquare = blur.apply(to: expected.map { $0 * $0 })
+        let product = blur.apply(to: zip(rendered, expected).map { $0 * $1 })
+
+        var sum = 0.0
+        for pixel in pixels
+        {
+            let meanProduct = renderedMean[pixel] * expectedMean[pixel]
+            let meanSquares = renderedMean[pixel] * renderedMean[pixel] + expectedMean[pixel] * expectedMean[pixel]
+            let covariance = product[pixel] - meanProduct
+            let variances = renderedSquare[pixel] + expectedSquare[pixel] - meanSquares
+            sum += Double((2 * meanProduct + 0.0001) * (2 * covariance + 0.0009) / ((meanSquares + 0.0001) * (variances + 0.0009)))
         }
-        return output
+        return sum
     }
 }

@@ -5,46 +5,8 @@ import QuartzCore
 import Synchronization
 
 /// Runs one job on its own queue. The trainer never leaves that queue, which is also where the preview is drawn.
-final class SplatEngine: @unchecked Sendable {
-    enum Event: Sendable {
-        case progress(Progress)
-        /// These photos have a camera so far.
-        case locating(Set<Int>)
-        /// The photos in `held` have a camera too, but are kept out of training.
-        case placed(Reconstruction, held: Set<Int>)
-        /// `share` is how much of the training is done.
-        case training(splats: Int, loss: Double, share: Double)
-        /// There is a moving splat to play.
-        case playing
-        /// `match` is how close the splat comes to its photos, in dB, and `heldMatch` to those that were kept out of training.
-        case finished(splats: Int, match: Double, heldMatch: Double?, loss: Double)
-        case failed(String)
-        case stopped
-    }
-
-    /// How far a job is. Still and moving splats take different steps.
-    struct Progress: Sendable {
-        var step: Int
-        /// Share of the step that is done.
-        var fraction: Double
-        /// Seconds until the splat is done, as far as can be told.
-        var remaining: Double
-
-        init(_ p: SplatProgress) { (step, fraction, remaining) = (p.step.rawValue, p.fraction, p.remaining) }
-        #if os(macOS)
-        init(_ p: MovieProgress) { (step, fraction, remaining) = (p.step.rawValue, p.fraction, p.remaining) }
-        #endif
-    }
-
-    enum Work: Sendable {
-        case photos([PhotoInfo], SplatSettings)
-        #if os(macOS) // Moving splats are only made on Macs.
-        case movies(MovieSet, MovieSettings)
-        #endif
-    }
-
-    private struct Stopped: Error {}
-
+final class SplatEngine: @unchecked Sendable
+{
     /// Shared by all jobs, so that a new one only starts once the one that was stopped has let go of the GPU and its memory.
     private static let queue = DispatchQueue(label: "local.gossamer.engine", qos: .userInitiated)
     private var queue: DispatchQueue { Self.queue }
@@ -59,81 +21,105 @@ final class SplatEngine: @unchecked Sendable {
     /// Of a moving splat
     private var clip: (frames: Int, rate: Double)?
 
-    init(viewport: Viewport) { self.viewport = viewport }
+    init(viewport: Viewport)
+    {
+        self.viewport = viewport
+    }
 
-    func stop() {
+    func stop()
+    {
         isStopped.store(true, ordering: .relaxed)
         pause(false)
     }
 
     /// Holds the job, or lets it go on. iOS ends all work on the GPU that an app starts while it isn't in front.
-    func pause(_ pauses: Bool) {
+    func pause(_ pauses: Bool)
+    {
         resumed.withLock {
             isPaused = pauses
             resumed.broadcast()
         }
     }
 
-    func start(_ work: Work, report: @escaping @Sendable (Event) -> Void) {
+    func start(_ work: Work, report: @escaping @Sendable (Event) -> Void)
+    {
         queue.async { [self] in
-            let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Making a splat")
+            let activity = ProcessInfo.processInfo.beginActivity(
+                options: [.userInitiated, .idleSystemSleepDisabled], reason: "Making a splat")
             defer { ProcessInfo.processInfo.endActivity(activity) }
-            do {
+            do
+            {
                 try Interruption.$check.withValue({ [self] in try checkStopped() }) {
-                    switch work {
+                    switch work
+                    {
                     case .photos(let photos, let settings): try make(photos, settings, report)
                     #if os(macOS)
-                    case .movies(let movies, let settings): try make(movies, settings, report)
+                        case .movies(let movies, let settings): try make(movies, settings, report)
                     #endif
                     }
                 }
-            } catch where isStopped.load(ordering: .relaxed) { // Whatever the error: some parts turn it into their own
+            }
+            catch  where isStopped.load(ordering: .relaxed)
+            { // Whatever the error: some parts turn it into their own
                 trainer = nil
                 report(.stopped)
-            } catch {
+            }
+            catch
+            {
                 trainer = nil
                 report(.failed(error.localizedDescription))
             }
         }
     }
 
-    /// Passes on progress, but not more often than the window needs. Throws once the job was stopped.
-    private final class Teller {
-        private var last = Date.distantPast, lastStep: Int?
-        private let engine: SplatEngine, report: @Sendable (Event) -> Void
-        init(_ engine: SplatEngine, _ report: @escaping @Sendable (Event) -> Void) { (self.engine, self.report) = (engine, report) }
-
-        func tell(_ progress: Progress) throws {
-            try engine.checkStopped()
-            guard progress.step != lastStep || Date().timeIntervalSince(last) > 0.2 else { return }
-            (last, lastStep) = (Date(), progress.step)
-            report(.progress(progress))
+    /// Also waits while the job is paused.
+    func checkStopped() throws
+    {
+        resumed.withLock {
+            while isPaused, !isStopped.load(ordering: .relaxed)
+            {
+                resumed.wait()
+            }
+        }
+        if isStopped.load(ordering: .relaxed)
+        {
+            throw Stopped()
         }
     }
 
-    /// Also waits while the job is paused.
-    private func checkStopped() throws {
-        resumed.withLock { while isPaused, !isStopped.load(ordering: .relaxed) { resumed.wait() } }
-        if isStopped.load(ordering: .relaxed) { throw Stopped() }
-    }
-
-    private static func model(_ name: String) throws -> URL {
-        guard let url = Bundle.main.url(forResource: name, withExtension: "safetensors") else { throw GossamerError.model("no \(name) in the app") }
+    private static func model(_ name: String) throws -> URL
+    {
+        guard let url = Bundle.main.url(forResource: name, withExtension: "safetensors") else
+        {
+            throw GossamerError.model("no \(name) in the app")
+        }
         return url
     }
 
-    private static func device() throws -> MTLDevice {
-        guard let device = MTLCreateSystemDefaultDevice() else { throw GossamerError.unsupportedDevice("no Metal device") }
+    private static func device() throws -> MTLDevice
+    {
+        guard let device = MTLCreateSystemDefaultDevice() else
+        {
+            throw GossamerError.unsupportedDevice("no Metal device")
+        }
         return device
     }
 
-    private func make(_ photos: [PhotoInfo], _ settings: SplatSettings, _ report: @escaping @Sendable (Event) -> Void) throws {
-        let device = try Self.device(), model = try Self.model("vggt-mu-half"), teller = Teller(self, report)
-        let trainer: Trainer, held: [HeldPhoto]
-        do { // Gives back the memory of the network before training
+    private func make(_ photos: [PhotoInfo], _ settings: SplatSettings, _ report: @escaping @Sendable (Event) -> Void) throws
+    {
+        let device = try Self.device()
+        let model = try Self.model("vggt-mu-half")
+        let teller = Teller(self, report)
+        let trainer: Trainer
+        let held: [HeldPhoto]
+        do
+        { // Gives back the memory of the network before training
             let job = try SplatJob(device: device, photos: photos, model: model, settings: settings)
             let found = try job.findCameras({ try teller.tell(Progress($0)) }) { [self] scene in
-                guard !isStopped.load(ordering: .relaxed) else { return }
+                guard !isStopped.load(ordering: .relaxed) else
+                {
+                    return
+                }
                 viewport.show(scene)
                 report(.locating(Set(scene.shots.map(\.photo))))
             }
@@ -155,64 +141,103 @@ final class SplatEngine: @unchecked Sendable {
     }
 
     #if os(macOS)
-    private func make(_ movies: MovieSet, _ settings: MovieSettings, _ report: @escaping @Sendable (Event) -> Void) throws {
-        let teller = Teller(self, report), trainer: Trainer
-        do {
-            let job = try MovieJob(device: Self.device(), movies: movies, cameraModel: Self.model("vggt-mu-half"), settings: settings)
-            let found = try job.findCameras { try teller.tell(Progress($0)) }
-            try checkStopped()
-            viewport.show(PreviewScene(found))
-            report(.placed(found, held: []))
-            trainer = try job.makeTrainer(found) { try teller.tell(Progress($0)) }.trainer
-            try checkStopped()
-            clip = (job.frameCount, job.frameRate)
-            viewport.setLength(Double(job.frameCount) / job.frameRate)
-            viewport.showSplat(from: Orbit(found)) { [weak self] in self?.redraw() }
-            report(.playing)
-            var drawn = Date.distantPast
-            try job.train(trainer) { progress, training in
-                try teller.tell(Progress(progress))
-                try show(trainer, training, every: 0.1, &drawn, report)
+        private func make(_ movies: MovieSet, _ settings: MovieSettings, _ report: @escaping @Sendable (Event) -> Void) throws
+        {
+            let teller = Teller(self, report)
+            let trainer: Trainer
+            do
+            {
+                let job = try MovieJob(device: Self.device(), movies: movies, cameraModel: Self.model("vggt-mu-half"), settings: settings)
+                let found = try job.findCameras { try teller.tell(Progress($0)) }
+                try checkStopped()
+                viewport.show(PreviewScene(found))
+                report(.placed(found, held: []))
+                trainer = try job.makeTrainer(found) { try teller.tell(Progress($0)) }.trainer
+                try checkStopped()
+                clip = (job.frameCount, job.frameRate)
+                viewport.setLength(Double(job.frameCount) / job.frameRate)
+                viewport.showSplat(from: Orbit(found)) { [weak self] in self?.redraw() }
+                report(.playing)
+                var drawn = Date.distantPast
+                try job.train(trainer) { progress, training in
+                    try teller.tell(Progress(progress))
+                    try show(trainer, training, every: 0.1, &drawn, report)
+                }
             }
+            try finish(trainer, [], report)
+            viewport.playSmoothly()
         }
-        try finish(trainer, [], report)
-        viewport.playSmoothly()
-    }
     #endif
 
     /// Draws the splat while it forms: right away while someone turns the view, otherwise now and then.
-    private func show(_ trainer: Trainer, _ training: TrainingProgress, every seconds: Double, _ drawn: inout Date, _ report: (Event) -> Void) throws {
-        if Date().timeIntervalSince(drawn) > seconds { viewport.needsDrawing.store(true, ordering: .relaxed) }
-        if try viewport.draw(trainer) { drawn = Date() }
-        if training.iteration % 10 == 0 { report(.training(splats: training.splatCount, loss: training.loss, share: Double(training.iteration) / Double(training.iterations))) }
+    private func show(
+        _ trainer: Trainer, _ training: TrainingProgress, every seconds: Double, _ drawn: inout Date, _ report: (Event) -> Void
+    ) throws
+    {
+        if Date().timeIntervalSince(drawn) > seconds
+        {
+            viewport.needsDrawing.store(true, ordering: .relaxed)
+        }
+        if try viewport.draw(trainer)
+        {
+            drawn = Date()
+        }
+        if training.iteration % 10 == 0
+        {
+            report(
+                .training(splats: training.splatCount, loss: training.loss, share: Double(training.iteration) / Double(training.iterations))
+            )
+        }
     }
 
-    private func finish(_ trainer: Trainer, _ held: [HeldPhoto], _ report: (Event) -> Void) throws {
+    private func finish(_ trainer: Trainer, _ held: [HeldPhoto], _ report: (Event) -> Void) throws
+    {
         try checkStopped()
         self.trainer = trainer
         viewport.needsDrawing.store(true, ordering: .relaxed)
         _ = try viewport.draw(trainer)
         let match = try trainer.photoMatch { try checkStopped() }
-        let loss = trainer.meanLoss(), heldMatch = try trainer.photoMatch(held) { try checkStopped() }
+        let loss = trainer.meanLoss()
+        let heldMatch = try trainer.photoMatch(held) { try checkStopped() }
         report(.finished(splats: trainer.splatCount, match: match, heldMatch: heldMatch, loss: loss))
     }
 
     /// While training runs, the queue is busy and the training loop draws instead.
-    private func redraw() {
+    private func redraw()
+    {
         queue.async { [self] in
             if let trainer { _ = try? viewport.draw(trainer) }
         }
     }
 
     /// Also draws a small `picture` of a splat that stands still, if asked to.
-    func export(to url: URL, picture: URL? = nil, done: @escaping @Sendable (String?) -> Void) {
+    func export(to url: URL, picture: URL? = nil, done: @escaping @Sendable (String?) -> Void)
+    {
         queue.async { [self] in
-            do {
-                guard let trainer else { throw GossamerError.scene("There is no splat to export") }
-                if let clip { try trainer.writeTrigsbin(to: url, frames: clip.frames, frameRate: clip.rate) } else { try trainer.write(to: url) }
-                if let picture, let front { try? trainer.render(front.camera(width: 320, height: 320)).writePNG(to: picture) }
+            do
+            {
+                guard let trainer else
+                {
+                    throw GossamerError.scene("There is no splat to export")
+                }
+                if let clip
+                {
+                    try trainer.writeTrigsbin(to: url, frames: clip.frames, frameRate: clip.rate)
+                }
+                else
+                {
+                    try trainer.write(to: url)
+                }
+                if let picture, let front
+                {
+                    try? trainer.render(front.camera(width: 320, height: 320)).writePNG(to: picture)
+                }
                 done(nil)
-            } catch { done(error.localizedDescription) }
+            }
+            catch
+            {
+                done(error.localizedDescription)
+            }
         }
     }
 }

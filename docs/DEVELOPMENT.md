@@ -13,6 +13,15 @@ repository's root. Those with benchmark scenes expect them in `../Data`.
 - `docs/`: this file, and [Research](RESEARCH.md): what we tried, and what to try next. For splats that move: [design](4DGS-DESIGN.md) and
   [research](4DGS.md)
 
+## Code style
+
+- Allman braces for types, functions and control flow. Closures keep Swift's usual style, with the brace on the same line.
+- camelCase, and names that say what a thing is: `candidateCount`, not `n`. Formulas may use the letters of the math.
+- Short functions that do one thing, without functions inside others and with little nesting
+- One class, struct, enum or protocol per file, named after it. Extensions go into `Type+Purpose.swift`.
+
+`swift-format` can't write Allman braces, so don't run it over these files.
+
 ## Build the app
 
 ```bash

@@ -2,30 +2,47 @@ import Foundation
 import Metal
 import Testing
 import simd
+
 @testable import GossamerCore
 
-@Suite struct DetailTests {
+@Suite struct DetailTests
+{
     let gpu = try! GPU(device: MTLCreateSystemDefaultDevice()!)
 
-    static func photo(width: Int = 160, height: Int = 120, _ value: (Int, Int) -> Double) -> Photo {
+    static func photo(width: Int = 160, height: Int = 120, _ value: (Int, Int) -> Double) -> Photo
+    {
         var bytes = [UInt8](repeating: 255, count: width * height * 4)
-        for y in 0..<height { for x in 0..<width { for c in 0..<3 { bytes[(y * width + x) * 4 + c] = UInt8(value(x, y)) } } }
+        for y in 0..<height
+        {
+            for x in 0..<width
+            {
+                for c in 0..<3
+                {
+                    bytes[(y * width + x) * 4 + c] = UInt8(value(x, y))
+                }
+            }
+        }
         return Photo(width: width, height: height, rgba: bytes)
     }
 
-    func map(_ photo: Photo) throws -> [Float] {
+    func map(_ photo: Photo) throws -> [Float]
+    {
         try Detail(gpu: gpu).encodeMap(gpu.upload(photo.rgba, as: "photo"), width: photo.width, height: photo.height)
             .array(of: Float.self, count: photo.width * photo.height)
     }
 
     /// The map holds 1 / (size of the dominant detail), between 1 for the finest scale and 1 / 3.375 for the coarsest.
-    @Test func finerStripesGiveHigherFrequencies() throws {
+    @Test func finerStripesGiveHigherFrequencies() throws
+    {
         let centers = try [2.5, 6, 12, 24].map { (period: Double) -> Float in
             let angle = 2 * Double.pi / period
             let values = try map(Self.photo { x, y in 127 + 100 * sin(angle * (Double(x) * 0.8 + Double(y) * 0.6)) })
             // Single pixels dip where the stripes cross their mean, so average over a patch.
             var sum: Float = 0
-            for y in 48..<72 { sum += values[(y * 160 + 68)..<(y * 160 + 92)].reduce(0, +) }
+            for y in 48..<72
+            {
+                sum += values[(y * 160 + 68)..<(y * 160 + 92)].reduce(0, +)
+            }
             return sum / 576
         }
         #expect(centers == centers.sorted(by: >), "\(centers)")
@@ -33,21 +50,30 @@ import simd
         #expect(centers[3] < 0.4 && centers[3] > 0.25)
     }
 
-    @Test func flatAreasHaveNoFrequency() throws {
+    @Test func flatAreasHaveNoFrequency() throws
+    {
         let values = try map(Self.photo { x, _ in x < 60 ? 127 + 100 * sin(Double(x)) : 127 })
         #expect(values[60 * 160 + 20] > 0.5)
         #expect(values[60 * 160 + 130] < 0.01)
     }
 
     /// A splat in front of a uniform map, where every count follows from its projected size.
-    @Test func statisticsMeasureProjectedSizeAgainstTheMap() throws {
-        let rasterizer = try Rasterizer(gpu: gpu), detail = try Detail(gpu: gpu)
+    @Test func statisticsMeasureProjectedSizeAgainstTheMap() throws
+    {
+        let rasterizer = try Rasterizer(gpu: gpu)
+        let detail = try Detail(gpu: gpu)
         // 100 px per unit at depth 1, centered; the second splat sits near the right edge.
         let camera = Camera(focal: [100, 100], center: [80, 60], width: 160, height: 120)
-        func splat(_ x: Float, _ scale: SIMD3<Float>, opacity: Float) -> Splat {
-            Splat(position: [x, 0, 1], logScale: [log(scale.x), log(scale.y), log(scale.z)], rotation: [1, 0, 0, 0], opacityLogit: opacity, dc: .zero)
+        func splat(_ x: Float, _ scale: SIMD3<Float>, opacity: Float) -> Splat
+        {
+            Splat(
+                position: [x, 0, 1], logScale: [log(scale.x), log(scale.y), log(scale.z)], rotation: [1, 0, 0, 0], opacityLogit: opacity,
+                dc: .zero)
         }
-        let splats = [splat(0, [0.2, 0.01, 0.001], opacity: 3), splat(0.7, [0.2, 0.02, 0.001], opacity: 3), splat(-0.5, [0.05, 0.05, 0.05], opacity: -3)]
+        let splats = [
+            splat(0, [0.2, 0.01, 0.001], opacity: 3), splat(0.7, [0.2, 0.02, 0.001], opacity: 3),
+            splat(-0.5, [0.05, 0.05, 0.05], opacity: -3)
+        ]
         let state = try TrainingState(device: gpu.device, geometry: splats.flatMap(\.floats), rest: nil, step: 0)
         let (pass, image) = try rasterizer.render(state.model, camera: camera, degree: 0, settings: RenderSettings())
         let gradient = try gpu.upload([SIMD4<Float>](repeating: [1, -2, 3, 0], count: 160 * 120), as: "gradient")

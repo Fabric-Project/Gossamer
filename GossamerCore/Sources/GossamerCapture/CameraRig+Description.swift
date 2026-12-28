@@ -1,0 +1,20 @@
+#if os(iOS)
+    import AVFoundation
+    import GossamerCore
+
+    extension CameraRig
+    {
+        /// What runs, which may be less than what was asked for
+        public struct Description: Sendable, Equatable
+        {
+            public var lenses: [CaptureInfo.Lens]
+            public var depthWidth: Int32 = 0, depthHeight: Int32 = 0
+            public var frameRate: Int
+            public var hasSound: Bool
+            public var pixelFormat: String
+            /// Shares of what the phone can do. Above 1, it can't keep it up for long.
+            public var hardwareCost, pressureCost: Float
+            public var depth: CMVideoDimensions? { depthWidth > 0 ? CMVideoDimensions(width: depthWidth, height: depthHeight) : nil }
+        }
+    }
+#endif

@@ -209,6 +209,32 @@ import simd
         }
     }
 
+    /// Where a movie is damaged, its last good frame must not stand in for all that follow: a camera that seems frozen contradicts the others.
+    @Test func aDamagedMovieGivesNoOldFrames() async throws
+    {
+        let url = try Self.movie((0..<90).map { ($0, false) })
+        defer { try? FileManager.default.removeItem(at: url) }
+        let handle = try FileHandle(forUpdating: url)
+        let size = try handle.seekToEnd()
+        try handle.seek(toOffset: size * 2 / 5)
+        try handle.write(contentsOf: Data(repeating: 0xa5, count: Int(size / 5)))
+        try handle.close()
+
+        let device = MTLCreateSystemDefaultDevice()!
+        let times = (0..<90).map { CMTime(seconds: (Double($0) + 0.5) / 30, preferredTimescale: 600_000) }
+        let info = PhotoInfo(movie: url, time: times[0], width: 978, height: 546)
+        let queue = try FrameQueue(info, at: times, capacity: 5, device: device)
+        var starts: [Double] = []
+        await #expect(throws: (any Error).self) {
+            while starts.count < 90
+            {
+                starts += try await queue.next(1).map(\.start)
+            }
+        }
+        #expect(zip(starts, times).allSatisfy { abs($0 - $1.seconds) < 0.02 }, "\(starts.suffix(5))")
+        #expect(starts.count > 10 && starts.count < 60, "\(starts.count) good frames")
+    }
+
     @Test func foldersOfPhotosIgnoreTheirMovies() throws
     {
         let folder = FileManager.default.temporaryDirectory.appending(path: "gossamer-\(UUID().uuidString)")

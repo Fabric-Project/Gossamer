@@ -146,7 +146,7 @@ actor FrameQueue
             while let next = upcoming, CMSampleBufferGetPresentationTimeStamp(next) <= times[decoded]
             {
                 current = next
-                upcoming = output?.copyNextSampleBuffer()
+                upcoming = try decodeNext()
             }
             guard let current, let pixels = CMSampleBufferGetImageBuffer(current), DecodedPhoto.canRead(pixels, info) else
             {
@@ -197,7 +197,21 @@ actor FrameQueue
         }
         self.reader = reader
         self.output = output
-        upcoming = output.copyNextSampleBuffer()
+        upcoming = try decodeNext()
         return true
+    }
+
+    /// Nil at the end of the movie. If the decoder gave up before, the last frame would otherwise seem to go on for all that follow.
+    private func decodeNext() throws -> CMSampleBuffer?
+    {
+        if let sample = output?.copyNextSampleBuffer()
+        {
+            return sample
+        }
+        guard reader?.status != .failed else
+        {
+            throw GossamerError.scene("\(info.url.lastPathComponent) can't be read to its end")
+        }
+        return nil
     }
 }

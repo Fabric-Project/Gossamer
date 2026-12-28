@@ -17,10 +17,14 @@ public final class SplatJob
     private var lidarLog: [String] = []
     public var guesses: [(photo: Int, camera: Camera)] { finder.guesses }
 
-    public init(device: MTLDevice, photos: [PhotoInfo], model: URL, settings: SplatSettings = SplatSettings()) throws
+    /// With `known` cameras, those are used instead of looking for them.
+    public init(
+        device: MTLDevice, photos: [PhotoInfo], model: URL, settings: SplatSettings = SplatSettings(), known: Reconstruction? = nil
+    ) throws
     {
         gpu = try GPU(device: device)
         self.settings = settings
+        self.known = known
         self.photos = PhotoSet(photos, processor: try ImageProcessor(gpu: gpu))
         var finding = CameraFinder.Settings()
         finding.matches = settings.matches
@@ -29,10 +33,11 @@ public final class SplatJob
         finding.matchingSize = settings.matchingSize
         finding.usesMotion = settings.usesMotion
         finding.usesPoses = settings.usesMotion && settings.usesPoses
-        finder = try CameraFinder(device: device, model: model, settings: finding, photos: photos)
-        estimate = Estimate(photos: photos, longestSide: settings.longestSide, matches: settings.matches, training: settings.training)
+        finder = try CameraFinder(device: device, model: model, settings: finding, photos: photos, isNeeded: known == nil)
+        estimate = Estimate(photos: photos, longestSide: settings.longestSide, matches: settings.matches, training: settings.training, isPlaced: known != nil)
     }
 
+    private let known: Reconstruction?
     private var estimate: Estimate
 
     /// Steps 1 and 2. The result does not depend on the training size, so it can be reused. `watch` sees the
@@ -40,12 +45,38 @@ public final class SplatJob
     public func findCameras(_ report: @escaping (SplatProgress) throws -> Void = { _ in }, watch: ((PreviewScene) -> Void)? = nil) throws
         -> Reconstruction
     {
+        if let known
+        {
+            return try use(known, report, watch)
+        }
         let found = try finder.find(
             photos, guessing: { try report(self.estimate.progress(.findingCameras, $0)) },
             placing: { try report(self.estimate.progress(.placingPhotos, $0)) }, watch: watch)
         timings = finder.timings
         reconstruction = found
         return found
+    }
+
+    /// Cameras from a file are compared with the photos first. Those that were found here fit already.
+    private func use(
+        _ known: Reconstruction, _ report: @escaping (SplatProgress) throws -> Void, _ watch: ((PreviewScene) -> Void)?
+    ) throws -> Reconstruction
+    {
+        let start = Date()
+        try report(estimate.progress(.findingCameras, 0))
+        watch?(PreviewScene(known))
+        let found = known.needsCheck ? try CameraCheck(gpu: gpu).run(known) { try images($0) } : known
+        gpu.forget()
+        timings = known.needsCheck ? [("check cameras", Date().timeIntervalSince(start))] : []
+        reconstruction = found
+        return found
+    }
+
+    private func images(_ chosen: [Int]) throws -> [PixelImage]
+    {
+        var images: [PixelImage] = []
+        try photos.resized(chosen, longestSide: CameraCheck.size) { images += $0.map(\.image) }
+        return images
     }
 
     /// The photos to keep out of training: every 8th placed one of each camera, or none if the settings don't ask for it.
@@ -107,6 +138,7 @@ public final class SplatJob
                 "Gossamer could place too few of these photos. Take more of them, with a small step between one and the next")
         }
         let trainer = try makeTrainer(ready, found.points, lidar, pictures)
+        trainer.origin = found.origin
         timings.append(("prepare photos", Date().timeIntervalSince(start)))
         return (trainer, held)
     }
@@ -167,8 +199,8 @@ public final class SplatJob
     }
 
     /// Seconds the whole job will take, before it starts.
-    public static func estimate(photos: [PhotoInfo], settings: SplatSettings) -> Double
+    public static func estimate(photos: [PhotoInfo], settings: SplatSettings, isPlaced: Bool = false) -> Double
     {
-        Estimate(photos: photos, longestSide: settings.longestSide, matches: settings.matches, training: settings.training).total
+        Estimate(photos: photos, longestSide: settings.longestSide, matches: settings.matches, training: settings.training, isPlaced: isPlaced).total
     }
 }

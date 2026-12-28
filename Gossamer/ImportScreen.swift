@@ -81,6 +81,16 @@ struct ImportScreen: View
         if let check = draft.check, !check.isEmpty
         {
             Divider()
+            if let known = check.known
+            {
+                choice(
+                    "Cameras", $draft.usesCameras, [true, false],
+                    draft.usesCameras
+                        ? "Where the pictures were taken comes from “\(known.name)”."
+                        : "Works out where the pictures were taken from the pictures alone.",
+                    "Another tool, or Gossamer before, worked out these cameras. Using them saves time, and the splat then fits what else was made with them. Gossamer checks some of them against the pictures."
+                ) { $0 ? "From \(known.tool)" : "Find Again" }
+            }
             if draft.kind == .moving
             {
                 MenuSetting(

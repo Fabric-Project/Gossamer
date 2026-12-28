@@ -17,7 +17,11 @@ public final class Trainer
     /// One per iteration so far, except the one the GPU works on
     private var losses: [Double] = []
     private var lastBatch = 0
-    private let schedule: Schedule
+    private var schedule: Schedule
+    /// Steps of earlier rounds
+    private var stepsDone = 0
+    /// See `Reconstruction.origin`.
+    var origin: Placement?
     private let radius: Float
     /// Every photo at 1/1, 1/2 and 1/4 size.
     private let targets: [[Target]]
@@ -128,6 +132,7 @@ public final class Trainer
         gpu.isDeferred = !profile
         defer { gpu.isDeferred = false }
         let start = Date()
+        defer { stepsDone += schedule.iterations - 1 }
         for i in 1..<schedule.iterations
         {
             try autoreleasepool { try step(i) } // Or replaced buffers stay until training ends
@@ -139,6 +144,15 @@ public final class Trainer
         try gpu.commit(wait: true)
         noteLoss()
         applyAverages()
+    }
+
+    /// Goes on with a trained splat for some steps, at full size and in small moves. The number of splats stays as it is. If `progress` throws,
+    /// the splat is as good as it was by then.
+    public func refine(steps: Int, progress: (TrainingProgress) throws -> Void = { _ in }) throws
+    {
+        schedule = Schedule(iterations: max(steps, 100) + 1, maxDegree: schedule.maxDegree, refines: true)
+        averages = nil
+        try train(progress: progress)
     }
 
     /// Mean loss of the last `count` iterations.
@@ -200,7 +214,7 @@ public final class Trainer
             penalties.fade = options.fade
         }
         try optimizer.encodeStep(
-            state, passes: passes, rasterizer: rasterizer, step: i, rates: schedule.rates(i, radius: radius),
+            state, passes: passes, rasterizer: rasterizer, step: stepsDone + i, rates: schedule.rates(i, radius: radius),
             penalties: penalties, collectsStatistics: schedule.collectsDensityStatistics(i))
         if let averages
         {

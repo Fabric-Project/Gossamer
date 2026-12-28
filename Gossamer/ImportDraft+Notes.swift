@@ -10,7 +10,7 @@ extension ImportDraft
         {
             return []
         }
-        var notes = kind == .moving ? movingNotes(check) : stillNotes(check)
+        var notes = cameraNotes(check) + (kind == .moving ? movingNotes(check) : stillNotes(check))
         if !check.unreadable.isEmpty
         {
             notes.append(ImportNote(.warning, "Can't read \(check.unreadable.formatted(.list(type: .and))). The rest will be used."))

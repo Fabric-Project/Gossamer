@@ -34,6 +34,7 @@ struct Sidebar: View, SettingControls
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 ImportSummary(session: session)
+                CameraSummary(session: session)
                 Divider()
                 choice(
                     "Preset", $session.preset, Preset.allCases,
@@ -42,16 +43,19 @@ struct Sidebar: View, SettingControls
                 ) { $0.rawValue }
                 Divider()
                 imageSize
-                choice(
-                    "Pose Match Count", $session.matches, MatchCount.allCases, session.matches.note,
-                    "To find where each picture was taken, Gossamer looks for the same details in several of them. This is how many it compares. More can help if pictures overlap little."
-                ) { $0.title }
-                choice(
-                    "Pose Retry", $session.retries, [0, 1, 2],
-                    session.retries == 0
-                        ? "Pictures that don't fit at first are left out." : "Tries again to place pictures that don't fit at first.",
-                    "Some pictures can't be tied to the rest at first. This is how often Gossamer tries again once it knows more. It takes no time if all of them fit."
-                ) { "\($0)" }
+                if session.given == nil
+                {
+                    choice(
+                        "Pose Match Count", $session.matches, MatchCount.allCases, session.matches.note,
+                        "To find where each picture was taken, Gossamer looks for the same details in several of them. This is how many it compares. More can help if pictures overlap little."
+                    ) { $0.title }
+                    choice(
+                        "Pose Retry", $session.retries, [0, 1, 2],
+                        session.retries == 0
+                            ? "Pictures that don't fit at first are left out." : "Tries again to place pictures that don't fit at first.",
+                        "Some pictures can't be tied to the rest at first. This is how often Gossamer tries again once it knows more. It takes no time if all of them fit."
+                    ) { "\($0)" }
+                }
                 steps(
                     "Auto takes 4 steps per picture, and at least 1,000, so that a large set gets as much attention as a small one. More brings out detail, but the time grows with it. With few pictures, more makes other views worse, so the slider stops before that.",
                     $session.stepsPerPhoto, usual: TrainingOptions.usualStepsPerPhoto)
@@ -104,6 +108,7 @@ struct Sidebar: View, SettingControls
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 ImportSummary(session: session)
+                CameraSummary(session: session)
                 Divider()
                 moment(
                     "Start", $session.clipStart, 0...max(movies.length - 0.5, 0.1), "Or drag the yellow part below.",
@@ -189,7 +194,7 @@ struct Sidebar: View, SettingControls
 
     @ViewBuilder private var working: some View
     {
-        Text("Making your splat").font(.title3.weight(.semibold))
+        Text(session.isRefining ? "Training more" : "Making your splat").font(.title3.weight(.semibold))
         steps
         TimelineView(.periodic(from: session.began, by: 1)) { now in
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 5) {
@@ -218,7 +223,7 @@ struct Sidebar: View, SettingControls
         {
             hint
         }
-        wide("Cancel") { session.cancel() }.controlSize(.large).keyboardShortcut(.cancelAction)
+        wide(session.isRefining ? "Stop Here" : "Cancel") { session.cancel() }.controlSize(.large).keyboardShortcut(.cancelAction)
     }
 
     @ViewBuilder private var finished: some View
@@ -261,7 +266,7 @@ struct Sidebar: View, SettingControls
     {
         VStack(alignment: .leading, spacing: 14) {
             let titles =
-                session.movies != nil ? MovieStep.allCases.map(\.title) : SplatStep.allCases.map { $0.title(refines: session.hasRecorded) }
+                session.movies != nil ? MovieStep.allCases.map { $0.title(isKnown: session.usedKnown) } : SplatStep.allCases.map { $0.title(refines: session.hasRecorded, isKnown: session.usedKnown) }
             ForEach(titles.indices, id: \.self) { step in
                 let current = session.progress?.step ?? 0
                 let isCurrent = step == current
@@ -340,7 +345,7 @@ struct Sidebar: View, SettingControls
                 }
                 row(
                     "Camera fit",
-                    (found.medianError < 0.5 ? "Very good" : found.medianError < 1 ? "Good" : "Rough")
+                    found.medianError == 0 ? "Not known" : (found.medianError < 0.5 ? "Very good" : found.medianError < 1 ? "Good" : "Rough")
                         + String(format: ", %.1f px off", found.medianError))
                 row(
                     "Lens correction",

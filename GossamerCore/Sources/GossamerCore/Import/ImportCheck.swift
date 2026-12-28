@@ -9,6 +9,13 @@ public struct ImportCheck: Sendable
     public let samples: [PhotoInfo]
     /// Names of movies that can't be read. Photos tell later.
     public let unreadable: [String]
+    /// Cameras that came along, and why they can't be read if so
+    public let known: KnownCameras?
+    public let camerasProblem: String?
+    /// Names of photos and movies that the cameras belong to, but that are gone
+    public let missing: [String]
+    /// Whether only cameras were dropped, which then told where the rest is
+    public let isReopened: Bool
 
     private static let mostSamples = 6
     /// Fewer photos or movies than this can't be placed.
@@ -17,8 +24,26 @@ public struct ImportCheck: Sendable
     /// Blocks while it reads the headers of movies.
     public init(_ items: [URL])
     {
-        let files = PhotoInfo.files(in: items)
-        photos = Self.unique(files.photos)
+        let cameras = Result { try KnownCameras.read(in: items) }
+        let known = try? cameras.get()
+        self.known = known
+        if case .failure(let error) = cameras
+        {
+            camerasProblem = error.localizedDescription
+        }
+        else
+        {
+            camerasProblem = nil
+        }
+        var files = PhotoInfo.files(in: items)
+        let media = files.photos.isEmpty && files.movies.isEmpty ? known.flatMap { $0.saved?.findMedia(from: $0.folder) } : nil
+        if let media
+        {
+            files = PhotoInfo.files(in: media.found)
+        }
+        missing = media?.missing ?? []
+        isReopened = media != nil
+        photos = known?.choose(Self.unique(files.photos)) ?? Self.unique(files.photos)
         let urls = Self.unique(files.movies)
         let read = try! concurrentMap(urls.count) { MovieFacts(urls[$0]) }
         movies = read.compactMap { $0 }
@@ -38,6 +63,8 @@ public struct ImportCheck: Sendable
         return urls.filter { seen.insert($0.standardizedFileURL.path).inserted }
     }
 
+    /// What to read, without what is no photo or movie
+    public var files: [URL] { photos + movies.map(\.url) }
     public var isEmpty: Bool { photos.isEmpty && movies.isEmpty }
     public var captures: [CaptureFile] { movies.compactMap(\.capture) }
     /// Names of phones that turned while they filmed, which cameras of a moving splat must not

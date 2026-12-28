@@ -16,6 +16,7 @@ final class SplatEngine: @unchecked Sendable
     private let resumed = NSCondition()
     private let viewport: Viewport
     private var trainer: Trainer? // Only used on `queue`
+    private var held: [HeldPhoto] = []
     /// Where to look from for a picture of the splat
     private var front: Orbit?
     /// Of a moving splat
@@ -52,9 +53,9 @@ final class SplatEngine: @unchecked Sendable
                 try Interruption.$check.withValue({ [self] in try checkStopped() }) {
                     switch work
                     {
-                    case .photos(let photos, let settings): try make(photos, settings, report)
+                    case .photos(let photos, let settings, let known): try make(photos, settings, known, report)
                     #if os(macOS)
-                        case .movies(let movies, let settings): try make(movies, settings, report)
+                        case .movies(let movies, let settings, let known): try make(movies, settings, known, report)
                     #endif
                     }
                 }
@@ -105,7 +106,9 @@ final class SplatEngine: @unchecked Sendable
         return device
     }
 
-    private func make(_ photos: [PhotoInfo], _ settings: SplatSettings, _ report: @escaping @Sendable (Event) -> Void) throws
+    private func make(
+        _ photos: [PhotoInfo], _ settings: SplatSettings, _ known: Reconstruction?, _ report: @escaping @Sendable (Event) -> Void
+    ) throws
     {
         let device = try Self.device()
         let model = try Self.model("vggt-mu-half")
@@ -114,7 +117,7 @@ final class SplatEngine: @unchecked Sendable
         let held: [HeldPhoto]
         do
         { // Gives back the memory of the network before training
-            let job = try SplatJob(device: device, photos: photos, model: model, settings: settings)
+            let job = try SplatJob(device: device, photos: photos, model: model, settings: settings, known: known)
             let found = try job.findCameras({ try teller.tell(Progress($0)) }) { [self] scene in
                 guard !isStopped.load(ordering: .relaxed) else
                 {
@@ -141,13 +144,16 @@ final class SplatEngine: @unchecked Sendable
     }
 
     #if os(macOS)
-        private func make(_ movies: MovieSet, _ settings: MovieSettings, _ report: @escaping @Sendable (Event) -> Void) throws
+        private func make(
+            _ movies: MovieSet, _ settings: MovieSettings, _ known: Reconstruction?, _ report: @escaping @Sendable (Event) -> Void
+        ) throws
         {
             let teller = Teller(self, report)
             let trainer: Trainer
             do
             {
-                let job = try MovieJob(device: Self.device(), movies: movies, cameraModel: Self.model("vggt-mu-half"), settings: settings)
+                let job = try MovieJob(
+                    device: Self.device(), movies: movies, cameraModel: Self.model("vggt-mu-half"), settings: settings, known: known)
                 let found = try job.findCameras { try teller.tell(Progress($0)) }
                 try checkStopped()
                 viewport.show(PreviewScene(found))
@@ -194,12 +200,56 @@ final class SplatEngine: @unchecked Sendable
     {
         try checkStopped()
         self.trainer = trainer
+        self.held = held
         viewport.needsDrawing.store(true, ordering: .relaxed)
         _ = try viewport.draw(trainer)
         let match = try trainer.photoMatch { try checkStopped() }
         let loss = trainer.meanLoss()
         let heldMatch = try trainer.photoMatch(held) { try checkStopped() }
         report(.finished(splats: trainer.splatCount, match: match, heldMatch: heldMatch, loss: loss))
+    }
+
+    /// Goes on with the finished splat. If that is stopped, what it learned until then stays.
+    func refine(steps: Int, report: @escaping @Sendable (Event) -> Void)
+    {
+        queue.async { [self] in
+            guard let trainer else
+            {
+                return
+            }
+            isStopped.store(false, ordering: .relaxed)
+            let start = Date()
+            var drawn = Date.distantPast
+            do
+            {
+                try trainer.refine(steps: steps) { training in
+                    try checkStopped()
+                    let share = Double(training.iteration) / Double(training.iterations)
+                    if training.iteration % 10 == 0
+                    {
+                        let left = Date().timeIntervalSince(start) * (1 - share) / max(share, 0.01)
+                        report(.progress(Progress(step: SplatStep.training.rawValue, fraction: share, remaining: left)))
+                    }
+                    try show(trainer, training, every: 0.25, &drawn, report)
+                }
+            }
+            catch  where isStopped.load(ordering: .relaxed)
+            {
+                isStopped.store(false, ordering: .relaxed)
+            }
+            catch
+            {
+                return report(.failed(error.localizedDescription))
+            }
+            do
+            {
+                try finish(trainer, held, report)
+            }
+            catch
+            {
+                report(.failed(error.localizedDescription))
+            }
+        }
     }
 
     /// While training runs, the queue is busy and the training loop draws instead.

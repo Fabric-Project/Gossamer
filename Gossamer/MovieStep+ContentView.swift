@@ -4,11 +4,12 @@ import simd
 
 extension MovieStep
 {
-    var title: String
+    /// `isKnown` if the cameras were there from the start
+    func title(isKnown: Bool) -> String
     {
         switch self
         {
-        case .findingCameras: "Finding cameras"
+        case .findingCameras: isKnown ? "Checking cameras" : "Finding cameras"
         case .preparing: "Reading frames"
         case .training: "Training"
         }

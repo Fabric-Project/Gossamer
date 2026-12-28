@@ -4,10 +4,11 @@ import Metal
 
 private let movingUsage = """
     usage: gossamer moving <movies> --model model [--start 0] [--length 2] [--rate 30] [--size 1920|full] [--output splats.trigsbin]
-                [--steps 3000] [--density 0.5] [--degree 0-3] [--fade 0.997] [--depth 0.5] [--lidar off] [--seed 0] [--colors off] [--cameras cameras.json] [--hold-out n,...] [--score clip folder] [--train off]
+                [--steps 3000] [--density 0.5] [--degree 0-3] [--fade 0.997] [--depth 0.5] [--lidar off] [--seed 0] [--colors off] [--cameras folder] [--use-cameras folder] [--hold-out n,...] [--score clip folder] [--train off]
                 [--sync auto|sound|timecode|start] [--nudge 0,0,2,...]
     Makes a moving splat of at least 3 movies of the same moment, whose cameras stand still. --start and --length are in seconds, from when
-    the last movie starts. --cameras saves the cameras. --hold-out leaves the nth movies out of training and compares them with renders;
+    the last movie starts. --cameras saves the cameras, and
+    --use-cameras takes them from a folder of COLMAP or Gossamer instead of looking for them. --hold-out leaves the nth movies out of training and compares them with renders;
     they still help to find the cameras. --lidar off leaves out the depth
     that Gossamer Capture recorded. --score compares renders with cameras that were held out.
     --sync start takes the first frames of all movies as the same moment. --nudge tells for each movie how many frames later than thought it
@@ -16,7 +17,7 @@ private let movingUsage = """
 
 private let movingOptions: Set<String> = [
     "--model", "--depth", "--lidar", "--start", "--length", "--rate", "--size", "--output", "--steps", "--density", "--degree", "--fade",
-    "--seed", "--colors", "--cameras", "--hold-out", "--score", "--train", "--sync", "--nudge"
+    "--seed", "--colors", "--cameras", "--hold-out", "--score", "--train", "--sync", "--nudge", "--use-cameras"
 ]
 
 func makeMovingSplat(_ arguments: [String]) throws
@@ -33,14 +34,18 @@ func makeMovingSplat(_ arguments: [String]) throws
     let lined = "\(movies.movies.count) movies share %.1f s, lined up by \(movies.clock.rawValue) in %.1f s: "
     print(String(format: lined, movies.length, Date().timeIntervalSince(start)) + starts)
     let settings = movieSettings(values)
-    let job = try MovieJob(device: device, movies: movies, cameraModel: URL(fileURLWithPath: model), settings: settings)
+    let known = try values["--use-cameras"].map { try readCameras(URL(fileURLWithPath: $0), movies) }
+    let job = try MovieJob(device: device, movies: movies, cameraModel: URL(fileURLWithPath: model), settings: settings, known: known)
     let seconds = MovieJob.estimate(movies: movies, settings: settings)
     print(String(format: "%d frames at %.2f per second, estimated %.0f s", job.frameCount, job.frameRate, seconds))
     let found = try job.findCameras()
     printCameras(found, inputs, Date().timeIntervalSince(start))
     if let path = values["--cameras"]
     {
-        try saveCameras(found, movies, to: URL(fileURLWithPath: path))
+        var use = SavedCameras.Use()
+        use.clock = movies.clock.rawValue
+        use.nudges = movies.nudges
+        try found.save(to: URL(fileURLWithPath: path), photos: movies.stills(at: 0), isMoving: true, use: use)
     }
     if values["--train"] != "off"
     {
@@ -48,6 +53,17 @@ func makeMovingSplat(_ arguments: [String]) throws
     }
     job.log.forEach { print("  " + $0) }
     print(job.timings.map { String(format: "\($0.part) %.1f s", $0.seconds) }.joined(separator: ", "))
+}
+
+private func readCameras(_ folder: URL, _ movies: MovieSet) throws -> Reconstruction
+{
+    guard let known = try KnownCameras.read(in: [folder]) else
+    {
+        fail("\(folder.path) has no cameras in it")
+    }
+    let fit = try known.fit(movies.stills(at: 0), isMoving: true)
+    print("the cameras come from a file" + (fit.isGuess ? ", going by parts of the movies' names" : ""))
+    return fit.reconstruction
 }
 
 private func readMovingArguments(_ arguments: [String]) -> (inputs: [URL], values: [String: String])
@@ -131,26 +147,6 @@ private func printCameras(_ found: Reconstruction, _ inputs: [URL], _ seconds: D
         let colors = String(format: "; colors times %.3f %.3f %.3f", shot.gain.x, shot.gain.y, shot.gain.z)
         print("  \(inputs[shot.photo].path): \(shot.support) matches" + doubt + colors)
     }
-}
-
-private func saveCameras(_ found: Reconstruction, _ movies: MovieSet, to url: URL) throws
-{
-    let shots = found.shots.map { shot -> [String: Any] in
-        let camera = shot.camera
-        let rotation = camera.rotation
-        return [
-            "movie": movies.movies[shot.photo].path, "start": movies.starts[shot.photo],
-            "rotation": [rotation.0, rotation.1, rotation.2].map { [$0.x, $0.y, $0.z].map(Double.init) },
-            "translation": [camera.translation.x, camera.translation.y, camera.translation.z].map(Double.init),
-            "focal": [Double(camera.focal.x), Double(camera.focal.y)], "center": [Double(camera.center.x), Double(camera.center.y)],
-            "distortion": [Double(shot.distortion.k1), Double(shot.distortion.k2)], "support": shot.support
-        ]
-    }
-    let points = found.points.map { point in
-        [point.position.x, point.position.y, point.position.z].map(Double.init)
-            + [point.color.x, point.color.y, point.color.z].map(Double.init)
-    }
-    try JSONSerialization.data(withJSONObject: ["cameras": shots, "points": points]).write(to: url)
 }
 
 private func trainMovingSplat(

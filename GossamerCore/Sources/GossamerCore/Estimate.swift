@@ -17,7 +17,8 @@ struct Estimate
         spent = planned.map { _ in 0 }
     }
 
-    init(photos: [PhotoInfo], longestSide: Int?, matches: MatchCount = .fast, training: TrainingOptions = TrainingOptions())
+    init(photos: [PhotoInfo], longestSide: Int?, matches: MatchCount = .fast, training: TrainingOptions = TrainingOptions(),
+        isPlaced: Bool = false)
     {
         let n = Double(photos.count)
         let core = min(n, Double(VGGTMu.typicalCount))
@@ -31,7 +32,7 @@ struct Estimate
         // Comparing more details takes longer, but small photos don't have more.
         let more = min(max((megapixels(1600) - 0.5) / 1.4, 0), 1) * (matches == .fast ? 0 : matches == .balanced ? 0.12 : 0.3)
         self.init(planned: [
-            0.5 + 0.02 * n + 0.028 * core, 2 + (0.06 + 0.07 * megapixels(1600) + more) * n,
+            isPlaced ? 2 : 0.5 + 0.02 * n + 0.028 * core, isPlaced ? 0 : 2 + (0.06 + 0.07 * megapixels(1600) + more) * n,
             (11.5 + 8.5 * megapixels(longestSide)) * Double(training.steps) / 1000 * Self.splatTime(training)
         ])
     }
@@ -78,7 +79,7 @@ struct Estimate
         let length = max(planned[i] * (1 - fraction) + pace * fraction, elapsed)
         // Later steps are off by about as much as this Mac was so far.
         let before = planned[..<i].reduce(0, +)
-        let speed = i > 0 ? spent[..<i].reduce(0, +) / before : 1
+        let speed = before > 0 ? spent[..<i].reduce(0, +) / before : 1
         let later = planned[(i + 1)...].reduce(0, +) * min(max(speed, 0.2), 5)
         return max(length * (1 - fraction), 0) + later
     }

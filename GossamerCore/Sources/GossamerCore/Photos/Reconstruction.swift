@@ -14,12 +14,21 @@ public struct Reconstruction: Sendable
     public var medianError: Float
     /// With less support than this, a camera is in doubt.
     var leastSupport = 30
+    /// What moved the cameras here from the space of the tool that they came from, if one did. Splats go back there when they are saved.
+    public var origin: Placement?
 
     /// How much the photos' brightness was evened out at most, as a share. 0 if they agreed already.
     public var largestColorChange: Float { shots.map { simd_reduce_max(simd_max($0.gain, 1 / $0.gain)) - 1 }.max() ?? 0 }
 
+    /// Whether the cameras came from a file and nobody compared them with the photos yet
+    public var needsCheck = false
+
     public func doubt(_ shot: Shot) -> Doubt?
     {
+        if shot.fits == false
+        {
+            return .misplaced
+        }
         let usual = shots.map(\.support).sorted()[shots.count / 2]
         if shot.support < max(usual / 5, leastSupport)
         {

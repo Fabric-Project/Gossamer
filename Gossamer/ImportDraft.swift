@@ -23,6 +23,9 @@ import SwiftUI
             }
         }
     }
+    /// Whether to use cameras that came along, instead of looking for them
+    var usesCameras = true
+    private(set) var cameras = Cameras.unknown
     @ObservationIgnored private var work: Task<Void, Never>?
 
     /// With the choices of `other`, if there is one
@@ -35,6 +38,7 @@ import SwiftUI
             lens = other.lens
             frames = other.frames
             startedTogether = other.startedTogether
+            usesCameras = other.usesCameras
         }
         work = Task {
             let found = await Task.detached { ImportCheck(items) }.value
@@ -43,8 +47,48 @@ import SwiftUI
                 return
             }
             check = found
+            if found.isReopened, let use = found.known?.saved?.use
+            {
+                reopen(use, found.known?.saved?.kind)
+            }
             lineUpMovies()
+            guard !found.photos.isEmpty, found.movies.isEmpty, found.known != nil else
+            {
+                return
+            }
+            fitCameras(await Task.detached { found.photos.compactMap { try? PhotoInfo($0) } }.value)
         }
+    }
+
+    /// The same choices as when the cameras were saved
+    private func reopen(_ use: SavedCameras.Use, _ kind: String?)
+    {
+        chosenKind = kind.flatMap(SplatKind.init)
+        lens = use.lens.flatMap(LensKind.init) ?? lens
+        frames = use.frames ?? frames
+        startedTogether = use.clock == MovieSet.Clock.firstFrames.rawValue
+    }
+
+    /// Cameras for these photos, or for these movies of one moment, if some came along
+    func fit(_ photos: [PhotoInfo], isMoving: Bool) -> Cameras
+    {
+        guard let known = check?.known else
+        {
+            return .unknown
+        }
+        do
+        {
+            return .fit(try known.fit(photos, isMoving: isMoving))
+        }
+        catch
+        {
+            return .failed(error.localizedDescription)
+        }
+    }
+
+    private func fitCameras(_ photos: [PhotoInfo], isMoving: Bool = false)
+    {
+        cameras = fit(photos, isMoving: isMoving)
     }
 
     func stop()
@@ -108,6 +152,10 @@ import SwiftUI
             if !Task.isCancelled
             {
                 lineUp = result
+                if case .done(_, let stills) = result
+                {
+                    fitCameras(stills, isMoving: true)
+                }
             }
         }
     }

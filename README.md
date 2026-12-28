@@ -85,6 +85,15 @@ out.
 
 It looks best from between the cameras. Views from beyond them, or from sides that no camera filmed, fall apart.
 
+### Cameras from before, or from COLMAP
+
+- **COLMAP:** drop its folder along with the photos. Gossamer then skips finding the cameras, and saves the splat where COLMAP had it.
+- **Next take, same cameras:** choose **File > Save Cameras…**, and drop that folder along with the next movies.
+- **Go on later:** drop the saved folder alone. It knows where the photos or movies are, and with which settings they were used.
+
+Lenses with strong tangential distortion can't be used yet, nor can fisheye or 360° cameras. More in
+[docs/saved-cameras.md](docs/saved-cameras.md).
+
 ### Comparing settings
 
 Turn on **Hold Out**: 1 in 8 photos then stays out of training, and Gossamer shows how well the splat matches those. The match with photos

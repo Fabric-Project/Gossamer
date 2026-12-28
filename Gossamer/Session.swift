@@ -106,6 +106,14 @@ import UniformTypeIdentifiers
     private(set) var heldMatch: Double?
     var heldCount: Int { statuses.count { $0 == .heldOut } }
     private(set) var isSaved = false
+    /// Cameras that came along with the photos or movies
+    private(set) var given: CameraFit?
+    /// The last cameras that Gossamer worked out, and for what
+    private(set) var solved: (key: CameraKey, found: Reconstruction)?
+    /// Whether the splat that is being made, or was, didn't need its cameras found
+    private(set) var usedKnown = false
+    /// Whether it goes on with a finished splat
+    private(set) var isRefining = false
     private(set) var isExporting = false
     var exportError: String?
 
@@ -178,7 +186,9 @@ import UniformTypeIdentifiers
 
     var estimate: Double
     {
-        movies.map { MovieJob.estimate(movies: $0, settings: movieSettings) } ?? SplatJob.estimate(photos: photos, settings: settings)
+        let isPlaced = knownCameras != nil
+        return movies.map { MovieJob.estimate(movies: $0, settings: movieSettings, isPlaced: isPlaced) }
+            ?? SplatJob.estimate(photos: photos, settings: settings, isPlaced: isPlaced)
     }
     /// Seconds that the moving splat lasts. The movies may end before the chosen length.
     var playLength: Double { movies.map { min(clipLength, $0.length - clipStart) } ?? 0 }
@@ -218,6 +228,92 @@ import UniformTypeIdentifiers
     func status(_ photo: Int) -> PhotoStatus
     {
         statuses.indices.contains(photo) ? statuses[photo] : .waiting
+    }
+
+    // MARK: Cameras
+
+    /// Cameras that need not be found any more
+    var knownCameras: Reconstruction?
+    {
+        if let given
+        {
+            return given.reconstruction
+        }
+        guard let solved, solved.key == CameraKey(self) else
+        {
+            return nil
+        }
+        return solved.found
+    }
+
+    /// Where they came from
+    var cameraSource: String?
+    {
+        if let given, let known = imported?.check?.known
+        {
+            return "From \(known.tool), for \(given.matched) of \(count(given.total))."
+        }
+        return knownCameras == nil ? nil : "From the last time, as nothing changed that they depend on."
+    }
+
+    func forgetCameras()
+    {
+        given = nil
+        solved = nil
+        imported?.usesCameras = false
+    }
+
+    private var cameras: Reconstruction? { found ?? knownCameras }
+    var canSaveCameras: Bool { !isWorking && draft == nil && cameras != nil }
+
+    /// Asks for a folder, and saves where the pictures were taken for other tools, and for going on later.
+    func saveCameras()
+    {
+        guard canSaveCameras, let cameras else
+        {
+            return
+        }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "\(suggestedName) Cameras"
+        panel.message = "Saves a folder that COLMAP can read. Drop it into Gossamer to go on from here."
+        panel.prompt = "Save Cameras"
+        guard panel.runModal() == .OK, let url = panel.url else
+        {
+            return
+        }
+        do
+        {
+            try save(cameras, to: url)
+        }
+        catch
+        {
+            exportError = error.localizedDescription
+        }
+    }
+
+    func save(_ cameras: Reconstruction, to folder: URL) throws
+    {
+        var use = SavedCameras.Use()
+        use.lens = imported?.lens.rawValue
+        use.frames = imported?.frames
+        use.clock = movies?.clock.rawValue
+        use.nudges = movies?.nudges
+        use.settings = savedSettings
+        try cameras.save(to: folder, photos: photos, isMoving: movies != nil, use: use)
+    }
+
+    /// Nudges and settings from when the cameras were saved, if they brought the photos or movies along
+    private func reopen()
+    {
+        guard let check = imported?.check, check.isReopened, let use = check.known?.saved?.use else
+        {
+            return
+        }
+        for (movie, frames) in (use.nudges ?? []).enumerated() where frames != 0 && movie < movies?.movies.count ?? 0
+        {
+            movies = movies?.nudging(movie, by: frames) ?? movies
+        }
+        useSettings(use.settings)
     }
 
     // MARK: Looking around
@@ -307,6 +403,13 @@ import UniformTypeIdentifiers
             self.draft = ImportDraft(draft.items + urls, like: draft)
             return
         }
+        // Cameras alone belong to what is there already.
+        if let imported, KnownCameras.arePresent(in: urls), PhotoInfo.files(in: urls).photos.isEmpty, PhotoInfo.files(in: urls).movies.isEmpty
+        {
+            draft = ImportDraft(imported.items + urls, like: imported)
+            draft?.usesCameras = true
+            return
+        }
         guard case .choosing = phase, let imported, !photos.isEmpty else
         {
             draft = ImportDraft(urls)
@@ -362,7 +465,7 @@ import UniformTypeIdentifiers
         }
         guard draft.kind == .moving, case .done(let set, let stills) = draft.lineUp else
         {
-            return read(draft.items, adding: [])
+            return read(draft.check?.files ?? draft.items, adding: [])
         }
         movies = set
         photos = stills
@@ -370,6 +473,7 @@ import UniformTypeIdentifiers
         clipStart = 0
         clipLength = min(2, max(set.length, 0.1))
         accept()
+        reopen()
     }
 
     /// The draft is what is worked with from now on.
@@ -378,6 +482,7 @@ import UniformTypeIdentifiers
         selection = nil
         imported = draft ?? imported
         draft = nil
+        given = imported?.usesCameras == true ? imported?.fit(photos, isMoving: movies != nil).fit : nil
     }
 
     /// Says that a movie started some frames later than thought.
@@ -434,7 +539,12 @@ import UniformTypeIdentifiers
             movies = nil
             photos = found.photos
             unreadable = Array(Set((known.isEmpty ? [] : unreadable) + found.unreadable)).sorted()
+            let isNew = draft != nil
             accept()
+            if isNew
+            {
+                reopen()
+            }
             showRecorded()
         }
     }
@@ -493,6 +603,8 @@ import UniformTypeIdentifiers
         draft?.stop()
         draft = nil
         imported = nil
+        given = nil
+        isRefining = false
     }
 
     // MARK: Making the splat
@@ -507,37 +619,78 @@ import UniformTypeIdentifiers
         forgetResult(keepsRecorded: true)
         phase = .working
         isSaved = false
+        isRefining = false
+        duration = 0
         began = Date()
+        let known = knownCameras
+        usedKnown = known != nil
+        let key = CameraKey(self)
         let engine = SplatEngine(viewport: viewport)
         self.engine = engine
-        engine.start(movies.map { .movies($0, movieSettings) } ?? .photos(photos, settings)) { [weak self] event in
+        engine.start(movies.map { .movies($0, movieSettings, known) } ?? .photos(photos, settings, known)) { [weak self] event in
             Task { @MainActor in
                 guard let self, self.engine === engine else
                 {
                     return
                 }
-                switch event
+                if case .placed(let found, _) = event, self.given == nil
                 {
-                case .progress(let progress): self.progress = progress
-                case .locating(let known):
-                    self.statuses = self.photos.indices.map { known.contains($0) ? .used : .waiting }
-                    self.hasCameras = true
-                case .placed(let found, let held):
-                    self.placed(found, held)
-                    self.hasCameras = true
-                case .playing: self.hasClip = true
-                case .training(let count, let loss, let share):
-                    self.splatCount = count
-                    self.losses.append((share, loss))
-                case .finished(let count, let match, let heldMatch, let loss):
-                    self.splatCount = count
-                    self.photoMatch = match
-                    self.heldMatch = heldMatch
-                    self.finalLoss = loss
-                    self.phase = .finished
-                    self.duration = Date().timeIntervalSince(self.began)
-                case .failed(let message): self.phase = .failed(message)
-                case .stopped: break
+                    self.solved = (key, found)
+                }
+                self.handle(event)
+            }
+        }
+    }
+
+    private func handle(_ event: SplatEngine.Event)
+    {
+        switch event
+        {
+        case .progress(let progress): self.progress = progress
+        case .locating(let known):
+            statuses = photos.indices.map { known.contains($0) ? .used : .waiting }
+            hasCameras = true
+        case .placed(let found, let held):
+            placed(found, held)
+            hasCameras = true
+        case .playing: hasClip = true
+        case .training(let count, let loss, let share):
+            splatCount = count
+            losses.append((share, loss))
+        case .finished(let count, let match, let heldMatch, let loss):
+            splatCount = count
+            photoMatch = match
+            self.heldMatch = heldMatch
+            finalLoss = loss
+            phase = .finished
+            isRefining = false
+            duration += Date().timeIntervalSince(began)
+        case .failed(let message):
+            phase = .failed(message)
+            isRefining = false
+        case .stopped: break
+        }
+    }
+
+    var canTrainMore: Bool { isFinished && !isExporting && draft == nil && engine != nil }
+
+    /// Goes on with the finished splat for as many steps as it took.
+    func trainMore()
+    {
+        guard canTrainMore, let engine else
+        {
+            return
+        }
+        phase = .working
+        isRefining = true
+        isSaved = false
+        losses = []
+        began = Date()
+        engine.refine(steps: steps) { [weak self] event in
+            Task { @MainActor in
+                if let self, self.engine === engine
+                {
+                    self.handle(event)
                 }
             }
         }
@@ -553,6 +706,12 @@ import UniformTypeIdentifiers
     /// Keeps the photos, so that other settings can be tried.
     func cancel()
     {
+        // The finished splat stays, with what it learned since.
+        if isRefining, isWorking
+        {
+            engine?.stop()
+            return
+        }
         engine?.stop()
         engine = nil
         forgetResult(keepsRecorded: true)
@@ -573,6 +732,19 @@ import UniformTypeIdentifiers
         cancel()
     }
 
+    /// After the movie, or the folder that the photos or movies are in
+    private var suggestedName: String
+    {
+        let first = photos.first
+        var name = first?.time != nil && movies == nil ? first?.url.deletingPathExtension() : first?.url.deletingLastPathComponent()
+        // Each camera's movies may have a folder of their own.
+        if movies != nil, Set(photos.map { $0.url.deletingLastPathComponent() }).count > 1
+        {
+            name?.deleteLastPathComponent()
+        }
+        return name?.lastPathComponent ?? "Splat"
+    }
+
     func export()
     {
         guard isFinished, !isExporting, let engine else
@@ -581,15 +753,8 @@ import UniformTypeIdentifiers
         }
         let panel = NSSavePanel()
         let type = movies == nil ? "ply" : "trigsbin"
-        let first = photos.first
         panel.allowedContentTypes = [UTType(filenameExtension: type) ?? .data]
-        var name = first?.time != nil && movies == nil ? first?.url.deletingPathExtension() : first?.url.deletingLastPathComponent()
-        // Each camera's movies may have a folder of their own.
-        if movies != nil, Set(photos.map { $0.url.deletingLastPathComponent() }).count > 1
-        {
-            name?.deleteLastPathComponent()
-        }
-        panel.nameFieldStringValue = "\(name?.lastPathComponent ?? "Splat").\(type)"
+        panel.nameFieldStringValue = "\(suggestedName).\(type)"
         guard panel.runModal() == .OK, let url = panel.url else
         {
             return

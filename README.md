@@ -30,9 +30,9 @@ From a folder of photos to a finished splat, on an M1 Max:
 
 | Scene | Photos | Finding cameras | Training | Total | PSNR | SSIM |
 |---|---|---|---|---|---|---|
-| Stump | 125 | 20 s | 35 s | **55 s** | 28.10 dB | 0.824 |
-| Truck | 251 | 34 s | 20 s | **54 s** | 27.18 dB | 0.906 |
-| Bonsai | 292 | 82 s | 36 s | **118 s** | 33.00 dB | 0.954 |
+| Stump | 125 | 19 s | 38 s | **57 s** | 28.09 dB | 0.825 |
+| Truck | 251 | 28 s | 20 s | **48 s** | 27.18 dB | 0.906 |
+| Bonsai | 292 | 58 s | 37 s | **95 s** | 32.98 dB | 0.954 |
 
 PSNR and SSIM are of photos left out of training, with what the camera did to their light learned from the others.
 

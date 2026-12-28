@@ -62,10 +62,7 @@
             session.automaticallyConfiguresCaptureDeviceForWideColor = false
             session.automaticallyConfiguresApplicationAudioSession = false
             let inputs = try chosen.map { try AVCaptureDeviceInput(device: $0) }
-            for (input, preview) in zip(inputs, previews)
-            {
-                try connect(input, preview)
-            }
+            try inputs.forEach(connect)
             if plan.first == .lidar
             {
                 connectDepth(inputs[0])
@@ -90,7 +87,7 @@
             synchronizer = nil
         }
 
-        private func connect(_ input: AVCaptureDeviceInput, _ preview: AVCaptureVideoPreviewLayer) throws
+        private func connect(_ input: AVCaptureDeviceInput) throws
         {
             guard session.canAddInput(input) else
             {
@@ -112,7 +109,6 @@
             session.addOutputWithNoConnections(output)
             try connect(port, output)
             videoOutputs.append(output)
-            connect(port, preview)
         }
 
         private func connect(_ port: AVCaptureInput.Port, _ output: AVCaptureVideoDataOutput) throws
@@ -131,34 +127,6 @@
             if connection.isCameraIntrinsicMatrixDeliverySupported
             {
                 connection.isCameraIntrinsicMatrixDeliveryEnabled = true
-            }
-        }
-
-        private func connect(_ port: AVCaptureInput.Port, _ preview: AVCaptureVideoPreviewLayer)
-        {
-            let connection = AVCaptureConnection(inputPort: port, videoPreviewLayer: preview)
-            guard session.canAddConnection(connection) else
-            {
-                CaptureLog.note("no preview: its connection was refused")
-                return
-            }
-            session.addConnection(connection)
-            turnUpright(connection)
-        }
-
-        /// The app itself stays upright.
-        func turnUpright(_ connection: AVCaptureConnection)
-        {
-            if #available(iOS 17, *)
-            {
-                if connection.isVideoRotationAngleSupported(90)
-                {
-                    connection.videoRotationAngle = 90
-                }
-            }
-            else if connection.isVideoOrientationSupported
-            {
-                connection.videoOrientation = .portrait
             }
         }
 

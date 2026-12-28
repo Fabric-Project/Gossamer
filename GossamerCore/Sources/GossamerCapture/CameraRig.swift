@@ -81,6 +81,7 @@
         {
             let begun = Date()
             let found = try configure(settings)
+            DispatchQueue.main.sync { connectPreviews() } // The main thread must never wait for `setup`.
             let ready = Date()
             if !session.isRunning
             {

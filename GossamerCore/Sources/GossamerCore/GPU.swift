@@ -64,7 +64,9 @@ final class GPU {
     func upload<T>(_ values: [T], as name: String) throws -> MTLBuffer {
         let length = values.count * MemoryLayout<T>.stride
         let target = try buffer(name, length: length)
-        values.withUnsafeBytes { if length > 0 { target.contents().copyMemory(from: $0.baseAddress!, byteCount: length) } }
+        // Swift 6.2 miscompiles `copyMemory` here when optimizing: callers then see an error that nobody threw.
+        let destination = UnsafeMutableRawBufferPointer(start: target.contents(), count: target.length)
+        _ = values.withUnsafeBytes { $0.copyBytes(to: destination) }
         return target
     }
 

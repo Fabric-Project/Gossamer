@@ -135,6 +135,22 @@ import simd
         }
     }
 
+    /// A movie whose middle is damaged is refused, instead of passing off old frames as new ones.
+    @Test func refusesADamagedMovie() throws
+    {
+        let url = try Self.movie((0..<90).map { ($0, false) })
+        defer { try? FileManager.default.removeItem(at: url) }
+        #expect(!PhotoInfo.collect([url]).photos.isEmpty)
+        let handle = try FileHandle(forUpdating: url)
+        let size = try handle.seekToEnd()
+        try handle.seek(toOffset: size * 2 / 5)
+        try handle.write(contentsOf: Data(repeating: 0xa5, count: Int(size / 5)))
+        try handle.close()
+        try FileManager.default.setAttributes([.modificationDate: Date() + 10], ofItemAtPath: url.path) // It was read before
+        let (photos, unreadable) = PhotoInfo.collect([url])
+        #expect(photos.isEmpty && unreadable == [url.lastPathComponent], "\(photos.count) frames")
+    }
+
     /// iPhones put a short movie next to every Live Photo.
     @Test func foldersOfPhotosIgnoreTheirMovies() throws
     {

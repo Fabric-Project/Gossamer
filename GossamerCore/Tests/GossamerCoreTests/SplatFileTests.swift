@@ -67,6 +67,30 @@ import Testing
         }
     }
 
+    /// A million splats make a file of 248 MB, and saving must not need that much memory on top of the splats.
+    @Test func savingTakesLittleMemory() throws
+    {
+        let count = 1_000_000
+        let device = MTLCreateSystemDefaultDevice()!
+        let model = try SplatModel(
+            device: device, geometry: [Float](repeating: 1, count: count * Splat.floatCount), rest: [Float](repeating: 2, count: count * 45)
+        )
+        let url = FileManager.default.temporaryDirectory.appending(path: "gossamer-\(UUID().uuidString).ply")
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        // Tests that run at the same time may take memory too, but hardly every time.
+        var least = Int.max
+        for _ in 0..<5 where least > 120_000_000
+        {
+            let watch = MemoryWatch()
+            try model.writePLY(to: url)
+            least = min(least, watch.finish())
+        }
+        let size = try #require(url.resourceValues(forKeys: [.fileSizeKey]).fileSize)
+        #expect(size > count * 62 * 4)
+        #expect(least < 120_000_000, "\(least / 1_000_000) MB more than before")
+    }
+
     /// Without the higher harmonics, the rest is where its names say.
     @Test(arguments: [0, 1, 2]) func leavesOutHigherHarmonics(degree: Int) throws
     {

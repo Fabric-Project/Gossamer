@@ -183,6 +183,8 @@ public final class CaptureWriter
     {
         stop != nil && waiting.isEmpty && videos.allSatisfy(\.isDone) && depth?.isDone ?? true && sound?.isDone ?? true
     }
+    /// Whether nothing that arrives now would be left out
+    var hasRoom: Bool { (videos + [sound].compactMap { $0 }).allSatisfy(\.input.isReadyForMoreMediaData) }
     public var error: (any Error)? { writer.status == .failed ? writer.error : nil }
 
     /// Until when a frame is what a camera sees. The one that is on when the take starts belongs to it: without it, the movie would start with nothing.

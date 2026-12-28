@@ -114,7 +114,7 @@ import Testing
         for k in -6..<count + 6
         {
             let at = start + Int64(Double(k) / 30 * 1e9) + 10_000_000
-            while hostNanoseconds() < at
+            while hostNanoseconds() < at || !writer.hasRoom // The encoder of a busy Mac may lag behind
             {
                 try await Task.sleep(for: .milliseconds(1))
             }

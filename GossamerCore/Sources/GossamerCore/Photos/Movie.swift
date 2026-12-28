@@ -181,12 +181,12 @@ enum Movie {
     static func scan(_ url: URL, track: CMPersistentTrackID? = nil, _ progress: (Double) throws -> Void) throws -> [Frame] {
         let failure = GossamerError.scene("\(url.lastPathComponent) can't be read")
         let asset = AVURLAsset(url: url)
-        nonisolated(unsafe) var found: (track: AVAssetTrack, size: CGSize, length: CMTime)?
+        nonisolated(unsafe) var found: (track: AVAssetTrack, size: CGSize, length: CMTime, rate: Float)?
         try? wait {
             guard let track = try await asset.loadTracks(withMediaType: .video).first(where: { track == nil || $0.trackID == track }) else { return }
-            found = (track, try await track.load(.naturalSize), try await asset.load(.duration))
+            found = (track, try await track.load(.naturalSize), try await asset.load(.duration), try await track.load(.nominalFrameRate))
         }
-        guard let (track, size, length) = found, size.width > 0, size.height > 0, let reader = try? AVAssetReader(asset: asset) else { throw failure }
+        guard let (track, size, length, rate) = found, size.width > 0, size.height > 0, let reader = try? AVAssetReader(asset: asset) else { throw failure }
         let scale = min(1, 640 / max(size.width, size.height))
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
@@ -203,7 +203,7 @@ enum Movie {
         var times: [CMTime] = [], scorer: FrameScorer?
         while let sample = output.copyNextSampleBuffer() {
             guard let pixels = CMSampleBufferGetImageBuffer(sample) else { continue }
-            let own = try scorer ?? FrameScorer(width: CVPixelBufferGetWidth(pixels), height: CVPixelBufferGetHeight(pixels), gpu: gpu)
+            let own = try scorer ?? FrameScorer(width: CVPixelBufferGetWidth(pixels), height: CVPixelBufferGetHeight(pixels), gpu: gpu, spans: FrameScorer.spans(rate: Double(rate)))
             scorer = own
             try autoreleasepool { try own.add(pixels) }
             times.append(CMSampleBufferGetPresentationTimeStamp(sample))

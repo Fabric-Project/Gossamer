@@ -33,12 +33,10 @@ struct PhotoArea: View
                 Spacer()
                 if session.found != nil
                 {
-                    tally(.used, session.statuses.count { $0 == .used }, "used")
-                    tally(.heldOut, session.heldCount, "held out")
-                    tally(
-                        .doubtful(.fewPoints), session.statuses.count { if case .doubtful = $0 { true } else { false } }, "used with doubts"
-                    )
-                    tally(.leftOut(.unclear), session.leftOutCount, "left out")
+                    ViewThatFits(in: .horizontal) {
+                        tallies(isShort: false)
+                        tallies(isShort: true)
+                    }
                 }
                 else
                 {
@@ -116,15 +114,28 @@ struct PhotoArea: View
         return min(max(counts.max { ($0.value, $0.key) < ($1.value, $1.key) }?.key ?? 4 / 3, 0.6), 2)
     }
 
-    @ViewBuilder private func tally(_ status: PhotoStatus, _ count: Int, _ what: String) -> some View
+    /// `isShort` leaves out the words, for a narrow window.
+    private func tallies(isShort: Bool) -> some View
+    {
+        HStack(spacing: 12) {
+            tally(.used, session.statuses.count { $0 == .used }, "used", isShort)
+            tally(.heldOut, session.heldCount, "held out", isShort)
+            tally(
+                .doubtful(.fewPoints), session.statuses.count { if case .doubtful = $0 { true } else { false } }, "used with doubts", isShort)
+            tally(.leftOut(.unclear), session.leftOutCount, "left out", isShort)
+        }
+    }
+
+    @ViewBuilder private func tally(_ status: PhotoStatus, _ count: Int, _ what: String, _ isShort: Bool) -> some View
     {
         if count > 0, let symbol = status.symbol
         {
             HStack(spacing: 4) {
                 Image(systemName: symbol).foregroundStyle(status.color)
-                Text("\(count.formatted()) \(what)").foregroundStyle(.secondary)
+                Text(isShort ? count.formatted() : "\(count.formatted()) \(what)").foregroundStyle(.secondary).lineLimit(1)
             }
-            .accessibilityElement(children: .combine)
+            .help("\(count.formatted()) \(what)")
+            .accessibilityElement(children: .ignore).accessibilityLabel("\(count.formatted()) \(what)")
         }
     }
 }

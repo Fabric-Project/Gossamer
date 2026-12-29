@@ -35,8 +35,7 @@ extension Session
         {
             return SessionStatus(title: "Reading files", isBusy: true)
         }
-        let share = readProgress.formatted(.percent.precision(.fractionLength(0)))
-        return SessionStatus(title: "Picking the sharpest frames", detail: share, fraction: readProgress, isBusy: true)
+        return SessionStatus(title: "Picking the sharpest frames", detail: "From the movies", fraction: readProgress, isBusy: true)
     }
 
     private var choosingStatus: SessionStatus

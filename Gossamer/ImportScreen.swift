@@ -15,12 +15,17 @@ struct ImportScreen: View
         VStack(spacing: 24) {
             // Only as high as it has to be, so that all of it sits in the middle of the window.
             ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
-                    header
-                    HStack(spacing: 12) { ForEach(SplatKind.allCases, id: \.self) { KindCard(draft: draft, kind: $0) } }
-                        .fixedSize(horizontal: false, vertical: true)
-                    notes
-                    options.disabled(session.isReading)
+                VStack(alignment: .leading, spacing: 30) {
+                    ImportSection(title: "What to Make", isBoxed: false) { kinds }
+                    ImportSection(title: "Your Media") { media }
+                    if draft.check?.isEmpty == false
+                    {
+                        ImportSection(title: "How to Read It") { options.disabled(session.isReading) }
+                    }
+                    if !draft.notes.isEmpty
+                    {
+                        ImportSection(title: "Good to Know", isBoxed: false) { notes }
+                    }
                 }
                 .frame(width: Self.width)
                 .onGeometryChange(for: Double.self) {
@@ -30,35 +35,56 @@ struct ImportScreen: View
                 }
             }
             .scrollBounceBehavior(.basedOnSize).frame(width: Self.width).frame(maxHeight: contentHeight)
-            footer.frame(width: Self.width)
+            VStack(spacing: 16) {
+                Divider()
+                footer
+            }
+            .frame(width: Self.width)
         }
         .padding(.vertical, 24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(nsColor: .windowBackgroundColor))
     }
 
-    /// All of them fit in one row.
-    private static func thumbnailWidth(_ count: Int) -> Double
+    private static let thumbnailHeight = 64.0
+
+    /// All of them fit in one row, and leave no gaps if they are upright.
+    private static func thumbnailWidth(_ photo: PhotoInfo, among count: Int) -> Double
     {
-        min((width - 6 * Double(count - 1)) / Double(max(count, 1)), 112)
+        let share = (width - 2 * ImportSection<EmptyView>.margin - 6 * Double(count - 1)) / Double(max(count, 1))
+        return min(share, 112, thumbnailHeight * Double(photo.width) / Double(max(photo.height, 1)))
     }
 
     // MARK: Parts
+
+    private var kinds: some View
+    {
+        HStack(spacing: 12) { ForEach(SplatKind.allCases, id: \.self) { KindCard(draft: draft, kind: $0) } }
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var media: some View
+    {
+        VStack(alignment: .trailing, spacing: 12) {
+            header.frame(maxWidth: .infinity, alignment: .leading)
+            Button("Add…", systemImage: "plus") { session.choosePhotos() }.help("Add more photos or movies").disabled(session.isReading)
+        }
+    }
 
     private var header: some View
     {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(draft.check?.title ?? "Looking at the files…").font(.title2.weight(.semibold))
-                Text(draft.check?.summary ?? " ").foregroundStyle(.secondary)
+                Text(draft.check?.title ?? "Looking at the files…").font(.headline)
+                Text(draft.check?.summary ?? " ").font(.callout).foregroundStyle(.secondary)
             }
             let samples = draft.check?.samples ?? []
             HStack(spacing: 6) {
                 ForEach(samples) { photo in
-                    Thumbnail(photo: photo, status: .waiting, isSelected: false).frame(width: Self.thumbnailWidth(samples.count))
+                    Thumbnail(photo: photo, status: .waiting, isSelected: false).frame(width: Self.thumbnailWidth(photo, among: samples.count))
                 }
             }
-            .frame(height: 64, alignment: .leading)
+            .frame(height: Self.thumbnailHeight, alignment: .leading)
         }
     }
 
@@ -73,14 +99,13 @@ struct ImportScreen: View
                 .accessibilityElement(children: .combine)
             }
         }
-        .font(.callout)
+        .font(.callout).foregroundStyle(.secondary)
     }
 
     @ViewBuilder private var options: some View
     {
         if let check = draft.check, !check.isEmpty
         {
-            Divider()
             if let known = check.known
             {
                 MenuSetting(
@@ -90,6 +115,7 @@ struct ImportScreen: View
                         : "Works out where the pictures were taken from the pictures alone.",
                     "Another tool, or Gossamer before, worked out these cameras. Using them saves time, and the splat then fits what else was made with them. Gossamer checks some of them against the pictures."
                 ) { $0 ? "From \(known.tool)" : "Find Again" }
+                Divider()
             }
             if draft.kind == .moving
             {
@@ -106,22 +132,27 @@ struct ImportScreen: View
         }
     }
 
-    @ViewBuilder private var footer: some View
+    private var footer: some View
+    {
+        HStack {
+            Spacer()
+            Button("Cancel") { cancel() }.keyboardShortcut(.cancelAction)
+            Button("Continue") { session.continueImport() }.keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).tint(.blue)
+                .disabled(!draft.canContinue || session.isReading)
+        }
+        .controlSize(.large)
+    }
+
+    /// First only stops reading, if it does that.
+    private func cancel()
     {
         if session.isReading
         {
-            ReadingBar(session: session).frame(maxWidth: .infinity, alignment: .trailing)
+            session.stopReading()
         }
         else
         {
-            HStack {
-                Button("Add…", systemImage: "plus") { session.choosePhotos() }
-                Spacer()
-                Button("Cancel") { session.cancelImport() }.keyboardShortcut(.cancelAction)
-                Button("Continue") { session.continueImport() }.keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).tint(.blue)
-                    .disabled(!draft.canContinue)
-            }
-            .controlSize(.large)
+            session.cancelImport()
         }
     }
 }

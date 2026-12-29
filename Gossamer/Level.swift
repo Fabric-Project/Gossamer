@@ -5,5 +5,5 @@ struct Level
 {
     /// From 0 to 1, or nil if it is not known yet
     var height: Double?
-    var color = Color.accentColor
+    var color = Color.blue
 }

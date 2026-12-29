@@ -106,6 +106,7 @@ memory would not have helped, since the pixels being blended already stay in reg
 | | What it does | What it could do for Gossamer | Catch | Status |
 |---|---|---|---|---|
 | [SuGaR](https://github.com/Anttwo/SuGaR) ([paper](https://arxiv.org/abs/2311.12775), CVPR 2024, noncommercial license) | Pulls splats onto the surfaces of the scene while training, makes a mesh from them (Poisson reconstruction), then can tie splats to the mesh and train both together. | Export a mesh, or splats that can be posed, animated and edited through one. | Starts from 7,000 steps of ordinary training, where we take 1,000. Its README says a mesh takes 30 minutes on average on one GPU, before tying splats to it. | README read |
+| [NeuMatEx](https://nvlabs.github.io/neumatex/) ([paper](https://arxiv.org/abs/2606.26715), ICLR 2027, no code linked) | Finds what a thing is made of from photos of it, given its mesh. A network predicts base color and a 6-number code per surface point, which covers clearcoat, dust, haze and fuzz, then path tracing refines them against the photos. | Relight a scanned object. Relit PSNR on 40 rendered objects: 33.1 dB, against 27.5 for ordinary (PBR) materials refined alike. | Works on a mesh, not splats, so a mesh export comes first. Needs the light around the object as a known HDR panorama. Single objects only, 15 minutes each on an A100 after a 1.3B-parameter network. On real photos its lead is small, and shiny parts can turn red. | Project page and parts of the paper read |
 
 ## Our own ideas
 

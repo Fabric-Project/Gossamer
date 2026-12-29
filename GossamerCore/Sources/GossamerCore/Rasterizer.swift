@@ -62,13 +62,15 @@ public final class Rasterizer {
 
     public convenience init(device: MTLDevice) throws { try self.init(gpu: GPU(device: device)) }
 
-    init(gpu: GPU) throws {
+    /// `classic` draws as the original 3DGS does, for splats of other trainers. It is for rendering only, not for gradients.
+    init(gpu: GPU, classic: Bool = false) throws {
         self.gpu = gpu
         primitives = try Primitives(gpu: gpu)
         func make(_ name: String, statistics: Bool = false) throws -> MTLComputePipelineState {
             let values = MTLFunctionConstantValues()
-            var statistics = statistics
+            var statistics = statistics, classic = classic
             values.setConstantValue(&statistics, type: .bool, index: 0)
+            values.setConstantValue(&classic, type: .bool, index: 1)
             return try gpu.pipeline(name, in: "Rasterizer", constants: values)
         }
         project = try make("projectSplats")

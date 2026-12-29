@@ -196,13 +196,20 @@ public final class Trainer {
 
     public func render(_ camera: Camera) throws -> Photo {
         let (_, image) = try rasterizer.render(state.model, camera: camera, degree: 3, settings: options.renderSettings)
+        return Photo(image, width: camera.width, height: camera.height)
+    }
+}
+
+extension Photo {
+    /// Rounds a render to 8 bits.
+    init(_ image: MTLBuffer, width: Int, height: Int) {
         let pixels = image.contents().assumingMemoryBound(to: SIMD4<Float>.self)
-        var bytes = [UInt8](repeating: 255, count: camera.width * camera.height * 4)
-        for i in 0..<camera.width * camera.height {
+        var bytes = [UInt8](repeating: 255, count: width * height * 4)
+        for i in 0..<width * height {
             let color = simd_clamp(pixels[i], SIMD4(repeating: 0), SIMD4(repeating: 1)) * 255
             for c in 0..<3 { bytes[i * 4 + c] = UInt8(color[c].rounded(.toNearestOrEven)) }
         }
-        return Photo(width: camera.width, height: camera.height, rgba: bytes)
+        self.init(width: width, height: height, rgba: bytes)
     }
 }
 

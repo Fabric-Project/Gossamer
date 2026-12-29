@@ -91,7 +91,7 @@ static bool projectSplat(constant Uniforms& u, Splat s, device const Rest& rest,
     float c01 = cross2(a[0], a[1]), c02 = cross2(a[0], a[2]), c12 = cross2(a[1], a[2]);
     float unfiltered = max(1e-6f, c01 * c01 + c02 * c02 + c12 * c12);
     Projected p;
-    p.opacity = min(sqrt(unfiltered / determinant) / (1 + exp(-s.opacityLogit)), kMaxAlpha);
+    p.opacity = min((kClassic ? 1.0f : sqrt(unfiltered / determinant)) / (1 + exp(-s.opacityLogit)), kMaxAlpha);
     p.mean = u.focal * v.t.xy / v.t.z + u.center;
     p.conic = float3(covariance.z, -covariance.y, covariance.x) / determinant;
     Footprint f;

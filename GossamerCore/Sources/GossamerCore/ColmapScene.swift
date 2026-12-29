@@ -50,9 +50,9 @@ public struct ColmapScene: Sendable {
         return Float(1.1 * centers.map { simd_distance($0, mean) }.max()!)
     }
 
-    private struct Lens { var focal, size: SIMD2<Double> }
+    struct Lens { var focal, size: SIMD2<Double> }
 
-    private static func readIntrinsics(_ url: URL) throws -> [UInt32: Lens] {
+    static func readIntrinsics(_ url: URL) throws -> [UInt32: Lens] {
         var reader = try Reader(url)
         var lenses: [UInt32: Lens] = [:]
         for _ in 0..<(try reader.read(UInt64.self)) {
@@ -70,14 +70,14 @@ public struct ColmapScene: Sendable {
         return lenses
     }
 
-    private struct Pose {
+    struct Pose {
         var name: String
         var camera: UInt32
         var rotation: (SIMD3<Float>, SIMD3<Float>, SIMD3<Float>)
         var translation: SIMD3<Float>
     }
 
-    private static func readPoses(_ url: URL) throws -> [Pose] {
+    static func readPoses(_ url: URL) throws -> [Pose] {
         var reader = try Reader(url)
         return try (0..<(try reader.read(UInt64.self))).map { _ in
             try reader.skip(4)
@@ -141,9 +141,9 @@ extension ColmapScene {
 
 /// Little-endian binary reader that fails instead of running past the end.
 struct Reader {
-    private let data: Data
+    let data: Data
     private let path: String
-    private var offset = 0
+    private(set) var offset = 0
 
     init(_ url: URL) throws {
         data = try Data(contentsOf: url, options: .alwaysMapped)

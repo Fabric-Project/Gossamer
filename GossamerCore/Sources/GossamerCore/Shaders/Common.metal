@@ -5,7 +5,10 @@ using namespace metal;
 
 constant uint2 kTile = uint2(16, 8);
 constant float kNear = 0.2f;
-constant float kFilterVariance = 0.1f;   // Pixel low-pass added to every projected covariance.
+// Splats of trainers without an antialiasing filter are drawn as the original 3DGS does: widened by 0.3, and not dimmed.
+constant bool kClassicValue [[function_constant(1)]];
+constant bool kClassic = is_function_constant_defined(kClassicValue) && kClassicValue;
+constant float kFilterVariance = kClassic ? 0.3f : 0.1f; // Pixel low-pass added to every projected covariance.
 constant float kMaxAlpha = 255.0f / 256; // Keeps 1 / (1 - alpha) bounded in the backward pass.
 constant float kSH0 = 0.28209479177387814f;
 constant uint kSplatFloats = 14, kRestCoefficients = 15, kSumFloats = 12;

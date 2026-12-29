@@ -4,8 +4,10 @@
   },
   "groups" : [
     {
+      "hidden" : false,
       "layers" : [
         {
+          "fill" : "none",
           "glass" : false,
           "image-name" : "Gossamer Icon.png",
           "name" : "Gossamer Icon",
@@ -18,6 +20,7 @@
           }
         }
       ],
+      "lighting" : "individual",
       "shadow" : {
         "kind" : "neutral",
         "opacity" : 0.5

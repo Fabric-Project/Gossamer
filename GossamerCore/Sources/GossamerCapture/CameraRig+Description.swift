@@ -8,6 +8,8 @@
         public struct Description: Sendable, Equatable
         {
             public var lenses: [CaptureInfo.Lens]
+            /// The sizes that each lens could record at this frame rate, largest first
+            public var offered: [[PictureSize]] = []
             public var depthWidth: Int32 = 0, depthHeight: Int32 = 0
             public var frameRate: Int
             public var hasSound: Bool

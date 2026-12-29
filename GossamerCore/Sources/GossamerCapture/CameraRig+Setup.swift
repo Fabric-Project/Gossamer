@@ -9,6 +9,8 @@
         func configure(_ settings: RigSettings) throws -> Description
         {
             let (plan, chosen) = try choose(settings)
+            session.stopRunning() // While they run, a change of two cameras to 60 frames a second took 10 s and left them at 30.
+            useSession(forSeveral: plan.second != nil)
             session.beginConfiguration()
             do
             {
@@ -36,7 +38,7 @@
         {
             let search = AVCaptureDevice.DiscoverySession(deviceTypes: Self.types.map(\.1), mediaType: .video, position: .back)
             let together =
-                session is AVCaptureMultiCamSession ? search.supportedMultiCamDeviceSets.map { Set($0.compactMap(Self.kind)) } : []
+                AVCaptureMultiCamSession.isMultiCamSupported ? search.supportedMultiCamDeviceSets.map { Set($0.compactMap(Self.kind)) } : []
             let available = Set(search.devices.compactMap(Self.kind))
             guard let plan = CameraPlan.choose(second: settings.second, available: available, together: together) else
             {
@@ -68,7 +70,7 @@
                 connectDepth(inputs[0])
             }
             addMicrophone()
-            try chooseFormats(inputs, rate: settings.frameRate)
+            try chooseFormats(inputs, settings)
             for (output, device) in zip(videoOutputs, chosen)
             {
                 output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: Self.pixelFormat(output)]
@@ -76,7 +78,7 @@
             }
         }
 
-        private func disconnect()
+        func disconnect()
         {
             session.connections.forEach(session.removeConnection)
             session.inputs.forEach(session.removeInput)

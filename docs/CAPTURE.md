@@ -247,6 +247,16 @@ Only sharp frames, spread along the way, are used rather than all. At 30 frames 
 - Formats must fit `hardwareCost`. If they don't, the next smaller ones are tried. An iPhone 14 Pro runs both cameras at 1920 x 1440 and
   30 frames a second with LiDAR at a cost of 0.5, and a pressure of 0.22. `systemPressureCost` may go up to 2: takes are short, and
   at 1, a phone that can't film forever would drop to small pictures. How long that lasts has yet to be measured on a phone.
+- The camera settings have a resolution for each camera. `RigSettings` carries the wish to all phones; each takes the nearest size it has, and
+  `SizePlan` says what to try if that is too much: the camera with the larger pictures gives way, the second one before the main one. A wish
+  is only limited by `hardwareCost`, not by `systemPressureCost`. Automatic never goes above 1920 x 1440.
+- A camera on its own runs in an ordinary `AVCaptureSession`, for one with several cameras offers fewer sizes.
+- An iPhone 14 Pro with LiDAR, 15 s each, without a lost video frame: wide and ultra wide both at 3840 x 2160 and 30 frames a second (cost 0.5,
+  pressure 0.73, 196 Mbit/s), wide alone at 4032 x 3024 and 30 (146 Mbit/s), and wide alone at 3840 x 2160 and 60. Above 1920 x 1440, one to
+  three LiDAR frames a second are missing. Two cameras at 60 don't go above 1920 x 1440. 3840 x 2160 is 16:9: a little wider than the whole
+  sensor's 4:3, but less high. How long the phone stays cool enough is not measured.
+- To measure another phone, start a debug build with `GOSSAMER_FORMATS=1`: `FormatProbe` prints every size and what each pair costs.
+  `GOSSAMER_CAMERAS="3840x2160 3840x2160 30" GOSSAMER_RECORD=15` records with those sizes.
 - Stabilization is off, for it bends the picture. Focus, exposure and white balance are locked while recording.
 - The longest exposure can be 1/24 to 1/500 s, but never longer than a frame lasts.
 - Depth that comes before the writer is ready waits, instead of being dropped. A take from before that lacked 14% of its depth, one from after 2%.

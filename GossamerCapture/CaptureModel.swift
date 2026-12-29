@@ -125,6 +125,10 @@ import UIKit
             {
                 await Task.detached { DepthProbe.run() }.value
             }
+            if ProcessInfo.processInfo.environment["GOSSAMER_FORMATS"] != nil // Which picture sizes it can record, see `FormatProbe`
+            {
+                await Task.detached { FormatProbe.run() }.value
+            }
         #endif
         recorder.report = { [weak self] event in Task { @MainActor in self?.heard(event) } }
         recorder.sawDepth = { [weak self] image in
@@ -143,6 +147,9 @@ import UIKit
             }
         }
         await recorder.warmUp()
+        #if DEBUG
+            settings = RigSettings.tests.first ?? settings
+        #endif
         connect()
         await startCameras()
         #if DEBUG // To test on a phone from a Mac: makes a splat of the latest take
@@ -151,6 +158,15 @@ import UIKit
                 showsCameraRoll = true
                 opened = takes.first
                 print("[splat] \(takes.first?.url.lastPathComponent ?? "no take")")
+            }
+        #endif
+        #if DEBUG
+            Task {
+                for next in RigSettings.tests.dropFirst()
+                {
+                    try? await Task.sleep(for: .seconds(6))
+                    change(next)
+                }
             }
         #endif
         #if DEBUG // Records for as many seconds, then prints what happened.

@@ -17,7 +17,7 @@ struct CaptureView: View
     {
         ZStack {
             Color.black.ignoresSafeArea()
-            CameraPreview(layer: model.camera.previews[0]).ignoresSafeArea().accessibilityLabel("Wide camera")
+            CameraPreview(layers: model.camera.layers(isMain: true)).ignoresSafeArea().accessibilityLabel("Wide camera")
             if model.showsDepth
             {
                 DepthOverlay(live: model.live)
@@ -91,7 +91,7 @@ struct CaptureView: View
             if let lens = model.cameras?.lenses.dropFirst().first
             {
                 PictureInPicture(title: lens.name.title, width: Int(lens.width), height: Int(lens.height)) {
-                    CameraPreview(layer: model.camera.previews[1])
+                    CameraPreview(layers: model.camera.layers(isMain: false))
                 }
             }
             if let depth = model.cameras?.depth

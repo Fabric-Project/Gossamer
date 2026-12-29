@@ -10,7 +10,13 @@ struct CameraSettingsView: View
     var body: some View
     {
         NavigationStack {
-            Form { cameras }
+            Form {
+                cameras
+                if let cameras = model.cameras
+                {
+                    ResolutionSection(model: model, cameras: cameras)
+                }
+            }
                 .disabled(model.isBusy)
                 .navigationTitle("Camera")
                 .navigationBarTitleDisplayMode(.inline)
@@ -21,13 +27,13 @@ struct CameraSettingsView: View
     private var cameras: some View
     {
         Section {
-            Picker("Second camera", selection: setting(\.second)) {
+            Picker("Second camera", selection: model.setting(\.second)) {
                 Text("Ultra wide").tag(RigSettings.Second.ultraWide)
                 Text("Telephoto").tag(RigSettings.Second.telephoto)
                 Text("None").tag(RigSettings.Second.none)
             }
-            Picker("Frames per second", selection: setting(\.frameRate)) { ForEach([24, 30, 60], id: \.self) { Text("\($0)").tag($0) } }
-            Picker("Longest exposure", selection: setting(\.shutter)) {
+            Picker("Frames per second", selection: model.setting(\.frameRate)) { ForEach([24, 30, 60], id: \.self) { Text("\($0)").tag($0) } }
+            Picker("Longest exposure", selection: model.setting(\.shutter)) {
                 ForEach([24, 30, 60, 120, 250, 500], id: \.self) { Text("1/\($0) s").tag($0) }
             }
         } footer: {
@@ -37,16 +43,5 @@ struct CameraSettingsView: View
                     : "Shorter exposures blur less, but need more light. None is longer than a frame: 1/24 s takes 24 frames per second.")
         }
         .disabled(model.part == .following)
-    }
-
-    private func setting<T>(_ key: WritableKeyPath<RigSettings, T>) -> Binding<T>
-    {
-        Binding(
-            get: { model.settings[keyPath: key] },
-            set: {
-                var new = model.settings
-                new[keyPath: key] = $0
-                model.change(new)
-            })
     }
 }

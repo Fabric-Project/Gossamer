@@ -25,12 +25,12 @@ extension ImportDraft
         {
             let isKnown = check.movies.allSatisfy { $0.hasTurned == false }
             notes.append(
-                isKnown ? ImportNote(.good, "All cameras stood still.") : ImportNote(.info, "The cameras must stand still while they film."))
+                isKnown ? ImportNote(.good, "All cameras stood still.") : ImportNote(.info, "If the cameras moved, turn on Cameras Moved in the next step."))
         }
         else
         {
             notes.append(
-                ImportNote(.warning, "\(check.turned.formatted(.list(type: .and))) moved. A moving splat needs cameras that stand still."))
+                ImportNote(.good, "The cameras moved, so where they were is found for every frame."))
         }
         if check.movies.count < 4
         {

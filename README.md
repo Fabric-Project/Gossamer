@@ -14,7 +14,7 @@ Gossamer is a native app written in Swift and Metal.
 
 - **Photos or a movie.** JPEG, HEIC and everything else macOS reads, in any mix of sizes and lenses. From a movie, Gossamer picks
   60 to 250 sharp frames.
-- **Splats that move (experimental).** From 3 or more movies of the same moment, filmed by cameras that stand still. Gossamer lines
+- **Splats that move (experimental).** From 3 or more movies of the same moment, filmed by cameras on stands or in hands. Gossamer lines
   them up by their sound, timecode or first frames, and plays the result.
 - **iPhone capture (experimental).** Gossamer Capture films with two cameras and LiDAR at once, and in step with other iPhones.
 - **Automatic cameras.** Finds where each photo was taken, and corrects lens distortion.

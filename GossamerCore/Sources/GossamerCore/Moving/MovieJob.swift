@@ -46,8 +46,9 @@
         {
             let photos = Double(frames(movies, settings).count * movies.movies.count)
             let count = Double(movies.movies.count)
+            let placing = min(photos / 2, 240)
             return Estimate(planned: [
-                1.5 * count + (isPlaced ? 0 : 1.9 * count * (count - 1)), 8 + 0.06 * photos,
+                settings.camerasMove ? 5 + 0.12 * placing : 1.5 * count + (isPlaced ? 0 : 1.9 * count * (count - 1)), 8 + 0.06 * photos,
                 24 * Double(settings.training.steps) / 1000 * Estimate.splatTime(settings.training)
             ]) // Each camera is compared with each other one
         }
@@ -82,6 +83,10 @@
         public func findCameras(_ report: (MovieProgress) throws -> Void = { _ in }) throws -> Reconstruction
         {
             try self.report(.findingCameras, 0, to: report)
+            if settings.camerasMove
+            {
+                return try findPaths(report)
+            }
             let start = Date()
             if rooms.isEmpty
             {
@@ -94,6 +99,22 @@
             }
             let found = try finder.find(movies, rooms: rooms) { try self.report(.findingCameras, 0.15 + 0.85 * $0, to: report) }
             timings += finder.timings
+            log = finder.log
+            return found
+        }
+
+        /// Where each camera was at each frame
+        private func findPaths(_ report: (MovieProgress) throws -> Void) throws -> Reconstruction
+        {
+            if let known, !known.paths.isEmpty
+            {
+                return known
+            }
+            let seconds = (0..<frameCount).map { settings.start + Double($0) / frameRate }
+            let found = try withoutActuallyEscaping(report) { report in
+                try finder.findPaths(movies, at: seconds) { try self.report(.findingCameras, $0, to: report) }
+            }
+            timings = finder.timings
             log = finder.log
             return found
         }
@@ -120,13 +141,14 @@
             -> (trainer: Trainer, held: [HeldOutFrame])
         {
             try self.report(.preparing, 0, to: report)
-            if rooms.isEmpty
+            if rooms.isEmpty, all.paths.isEmpty
             {
                 rooms = try movies.emptyRooms(people: people, moving)
             }
+            let infos = try rooms.isEmpty ? movies.stills(at: settings.start) : rooms.map(\.info)
             let tools = MoviePreparation.Tools(gpu: gpu, processor: processor, people: people, moving: moving)
             let preparation = try MoviePreparation(
-                movies, all, rooms, holdOut: holdOut, settings: settings, frameCount: frameCount, frameRate: frameRate, tools: tools)
+                movies, all, infos, rooms, holdOut: holdOut, settings: settings, frameCount: frameCount, frameRate: frameRate, tools: tools)
             rooms = []
             defer {
                 timings += preparation.timings

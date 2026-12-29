@@ -24,7 +24,7 @@
         }
 
         /// The network knows shapes, and LiDAR how far away they are.
-        private func findCaptures() throws -> [CaptureFile?]
+        func findCaptures() throws -> [CaptureFile?]
         {
             guard settings.usesLidar else
             {

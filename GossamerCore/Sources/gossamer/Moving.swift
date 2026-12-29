@@ -5,8 +5,9 @@ import Metal
 private let movingUsage = """
     usage: gossamer moving <movies> --model model [--start 0] [--length 2] [--rate 30] [--size 1920|full] [--output splats.trigsbin]
                 [--steps 3000] [--density 0.5] [--degree 0-3] [--fade 0.997] [--depth 0.5] [--lidar off] [--seed 0] [--colors off] [--cameras folder] [--use-cameras folder] [--hold-out n,...] [--score clip folder] [--train off]
-                [--sync auto|sound|timecode|start] [--nudge 0,0,2,...]
-    Makes a moving splat of at least 3 movies of the same moment, whose cameras stand still. --start and --length are in seconds, from when
+                [--sync auto|sound|timecode|start] [--nudge 0,0,2,...] [--moving-cameras on]
+    Makes a moving splat of at least 3 movies of the same moment, whose cameras stand still. With
+    --moving-cameras on, they may have moved, as phones in hands do. --start and --length are in seconds, from when
     the last movie starts. --cameras saves the cameras, and
     --use-cameras takes them from a folder of COLMAP or Gossamer instead of looking for them. --hold-out leaves the nth movies out of training and compares them with renders;
     they still help to find the cameras. --lidar off leaves out the depth
@@ -17,7 +18,7 @@ private let movingUsage = """
 
 private let movingOptions: Set<String> = [
     "--model", "--depth", "--lidar", "--start", "--length", "--rate", "--size", "--output", "--steps", "--density", "--degree", "--fade",
-    "--seed", "--colors", "--cameras", "--hold-out", "--score", "--train", "--sync", "--nudge", "--use-cameras"
+    "--seed", "--colors", "--cameras", "--hold-out", "--score", "--train", "--sync", "--nudge", "--use-cameras", "--moving-cameras"
 ]
 
 func makeMovingSplat(_ arguments: [String]) throws
@@ -127,6 +128,7 @@ private func movieSettings(_ values: [String: String]) -> MovieSettings
     settings.training.fade = values["--fade"].flatMap(Float.init) ?? settings.training.fade
     settings.training.depth = values["--depth"].flatMap(Float.init) ?? settings.training.depth
     settings.training.seed = values["--seed"].flatMap(UInt64.init) ?? settings.training.seed
+    settings.camerasMove = values["--moving-cameras"] == "on"
     if values["--lidar"] == "off"
     {
         settings.usesLidar = false

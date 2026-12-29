@@ -11,6 +11,10 @@
         /// Movies of Gossamer Capture bring LiDAR's depth along, which is more exact than what a network sees.
         public var usesLidar = true
 
+        /// Whether the cameras moved while they filmed, such as phones in hands. Then each frame's camera is found on its own. Cameras on stands are found
+        /// more exactly if this is off, and may be farther apart.
+        public var camerasMove = false
+
         public init()
         {
             training.steps = 3000

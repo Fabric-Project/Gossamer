@@ -8,6 +8,8 @@ public struct Reconstruction: Sendable
 {
     public var shots: [Shot]
     public var points: [ColmapScene.Point]
+    /// Of a moving splat whose cameras moved too, how each did. Otherwise empty.
+    public var paths: [CameraPath] = []
     /// Photos whose place could not be found.
     public var leftOut: [LeftOut]
     /// Median distance in pixels between a detail and where its point projects, in photos of at most 1600 pixels.

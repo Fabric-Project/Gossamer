@@ -10,10 +10,7 @@
         /// Reads all frames, and finds silhouettes and depth in some of them.
         func readFrames(_ report: (Double) throws -> Void) throws
         {
-            let smallRooms = try shots.indices.map {
-                try corrected($0, [rooms[shots[$0].photo].photo], size($0, VisualHull.longestSide), filter: .triangle)[0]
-            }
-            logRooms()
+            let smallRooms = try paths.isEmpty ? shrinkRooms() : []
             let queues = try startQueues()
             let starts = Array(stride(from: 0, to: frameCount, by: Self.atOnce))
             for (done, start) in starts.enumerated()
@@ -22,6 +19,14 @@
                 try autoreleasepool {
                     try add(next(start..<min(start + Self.atOnce, frameCount), queues), smallRooms)
                 }
+            }
+        }
+
+        private func shrinkRooms() throws -> [PixelImage]
+        {
+            logRooms()
+            return try shots.indices.map {
+                try corrected($0, [rooms[shots[$0].photo].photo], size($0, VisualHull.longestSide), filter: .triangle)[0]
             }
         }
 
@@ -38,7 +43,7 @@
         private func startQueues() throws -> [FrameQueue]
         {
             let queues = try shots.map { shot in
-                let info = rooms[shot.photo].info
+                let info = infos[shot.photo]
                 let room = 1 << 30 / (shots.count * info.width * info.height * 4)
                 let times = (0..<frameCount).map { movies.frameTime(shot.photo, settings.start + Double($0) / frameRate) }
                 return try FrameQueue(info, at: times, capacity: min(max(room, 4), 2 * Self.atOnce), device: tools.gpu.device)
@@ -67,14 +72,31 @@
         private func add(_ batch: Batch, _ smallRooms: [PixelImage]) throws
         {
             let unused = try addPhotos(batch)
+            guard paths.isEmpty else
+            {
+                try addDepth(batch, of: shots.count)
+                keep(unused, batch)
+                return
+            }
             let small = try shots.indices.map { i in
                 try corrected(i, batch.chosenPhotos(i), size(i, VisualHull.longestSide), filter: .triangle)
             }
             if settings.training.depth > 0
             {
-                try addDepth(batch)
+                try addDepth(batch, of: used)
             }
             try addSilhouettes(batch, small, smallRooms, unused)
+        }
+
+        /// Those that are shown are only known once all frames were read. Kept by shot, then moment
+        private func keep(_ unused: [(image: PixelImage, camera: Camera)], _ batch: Batch)
+        {
+            let before = framePictures.count - batch.chosen.count
+            for i in 0..<shots.count - used
+            {
+                let own = batch.chosen.map { unused[i * batch.range.count + $0 - batch.range.lowerBound] }
+                unusedFrames.insert(contentsOf: own, at: i * (before + batch.chosen.count) + before)
+            }
         }
 
         /// When a frame was taken, counted from the start of the splat
@@ -90,13 +112,14 @@
             for i in shots.indices
             {
                 let size = size(i, settings.longestSide)
-                for (k, image) in try corrected(i, batch.read[i].map(\.photo), size).enumerated()
+                for (k, image) in try corrected(i, batch.read[i].map(\.photo), size, frames: Array(batch.range)).enumerated()
                 {
-                    var camera = camera(i, size)
+                    let frame = batch.range.lowerBound + k
+                    var camera = camera(i, size, frame: frame)
                     camera.time = time(batch, i, k)
                     if i < used
                     {
-                        photos.append(TrainingPhoto(image: image, camera: camera, lens: i, gain: shots[i].gain))
+                        photos.append(TrainingPhoto(image: image, camera: camera, lens: i, gain: place(i, frame)?.gain ?? shots[i].gain))
                     }
                     else
                     {
@@ -107,19 +130,23 @@
             return unused
         }
 
-        private func addDepth(_ batch: Batch) throws
+        private func addDepth(_ batch: Batch, of count: Int) throws
         {
-            let pictures = try (0..<used).map { try corrected($0, batch.chosenPhotos($0), inputs[$0]) }
+            let pictures = try (0..<count).map { try corrected($0, batch.chosenPhotos($0), inputs[$0], frames: batch.chosen) }
             for (k, frame) in batch.chosen.enumerated()
             {
                 let place = frame - batch.range.lowerBound
-                let views = (0..<used).map { i in
-                    var camera = camera(i, inputs[i])
+                let views = (0..<count).map { i in
+                    var camera = camera(i, inputs[i], frame: frame)
                     camera.time = time(batch, i, place)
                     return (picture: pictures[i][k], camera: camera)
                 }
                 frameTimes.append((0..<used).map { batch.read[$0][place].start })
                 frameMaps.append(try depth(views))
+                if !paths.isEmpty
+                {
+                    framePictures.append(views.map(\.picture))
+                }
             }
         }
 

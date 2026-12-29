@@ -74,6 +74,8 @@ import UniformTypeIdentifiers
         }
     }
     var clipLength = 2.0
+    /// Whether the cameras moved while they filmed. Movies of Gossamer Capture tell, others don't.
+    var camerasMove = false
     /// Whether there is a moving splat to play, and whether it plays.
     private(set) var hasClip = false
     var isPlaying = true { didSet { viewport.play(isPlaying) } }
@@ -161,6 +163,7 @@ import UniformTypeIdentifiers
         var settings = MovieSettings()
         settings.start = clipStart
         settings.length = clipLength
+        settings.camerasMove = camerasMove
         settings.longestSide = size.longestSide
         settings.training.steps = steps
         settings.training.degree = degree
@@ -583,6 +586,7 @@ import UniformTypeIdentifiers
         unreadable = []
         clipStart = 0
         clipLength = min(2, max(set.length, 0.1))
+        camerasMove = draft.check?.turned.isEmpty == false
         accept()
         reopen()
     }

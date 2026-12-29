@@ -9,11 +9,17 @@
         /// Points on whoever moves are looked for this often, and there are at most this many each time and in all.
         private static let pointInterval = 0.1, pointsEach = 20_000, pointsInAll = 400_000
 
-        let movies: MovieSet, settings: MovieSettings, rooms: [MovieSet.Room], tools: Tools
+        let movies: MovieSet, settings: MovieSettings, tools: Tools
+        /// Any frame of each movie
+        let infos: [PhotoInfo]
+        /// None if the cameras moved
+        let rooms: [MovieSet.Room]
         /// Those that are held out come last. The first `used` ones take part in training.
         let shots: [Reconstruction.Shot], used: Int
         /// The camera of each shot, as if its lens was perfect
         let ideal: [Camera]
+        /// How the camera of each shot moved. Empty if all stood still.
+        let paths: [CameraPath]
         /// Points that photos show in common
         let matched: [ColmapScene.Point]
         let frameCount: Int, frameRate: Double
@@ -28,6 +34,8 @@
         var photos: [TrainingPhoto] = [], held: [HeldOutFrame] = []
         /// Per moment, those of the cameras that are used
         var silhouettes: [[VisualHull.Silhouette]]
+        /// What `frameMaps` belong to, and all frames of shots that are held out at these moments. Only kept if the cameras moved.
+        var framePictures: [[PixelImage]] = [], unusedFrames: [(image: PixelImage, camera: Camera)] = []
         /// Depth at the moments that also have silhouettes
         var frameMaps: [[DepthMap]] = []
         /// When each camera took them, in seconds of its movie
@@ -37,13 +45,14 @@
         private var clock = Date()
 
         init(
-            _ movies: MovieSet, _ found: Reconstruction, _ rooms: [MovieSet.Room], holdOut: Set<Int>, settings: MovieSettings,
+            _ movies: MovieSet, _ found: Reconstruction, _ infos: [PhotoInfo], _ rooms: [MovieSet.Room], holdOut: Set<Int>, settings: MovieSettings,
             frameCount: Int,
             frameRate: Double, tools: Tools
         ) throws
         {
             self.movies = movies
             self.settings = settings
+            self.infos = infos
             self.rooms = rooms
             self.tools = tools
             self.frameCount = frameCount
@@ -53,7 +62,8 @@
             self.shots = shots
             let used = shots.count { !holdOut.contains($0.photo) }
             self.used = used
-            guard used >= 3 else
+            paths = found.paths.isEmpty ? [] : shots.map { found.paths[$0.photo] }
+            guard used >= (paths.isEmpty ? 3 : 1) else
             {
                 throw GossamerError.scene("Gossamer needs at least 3 movies")
             }
@@ -65,7 +75,7 @@
             findsPeople = rooms.count { $0.hasPeople } * 2 > rooms.count
             let network = try RoomDepth(device: tools.gpu.device)
             self.network = network
-            inputs = (0..<used).map { network.inputSize(width: ideal[$0].width, height: ideal[$0].height) }
+            inputs = shots.indices.map { network.inputSize(width: ideal[$0].width, height: ideal[$0].height) }
         }
 
         /// `report` gets the share that is done.
@@ -74,15 +84,25 @@
             try readFrames(report)
             lap("read frames")
             try report(0.85)
-            let room = try measureDepth()
-            lap("depth")
-            let points = try movingPoints() + (matched + room).map { .init(position: $0.position, color: $0.color, time: nil) }
+            let points = try paths.isEmpty ? compareRooms() : comparePaths()
+            if !paths.isEmpty
+            {
+                lap("what moves")
+            }
             let scene = MovingScene(
                 points: points, pointInterval: Float(Double(every) / frameRate), frameCount: frameCount, frameRate: frameRate)
             let trainer = try Trainer(
                 gpu: tools.gpu, scene: scene, photos: photos, depths: frameMaps.flatMap { $0 }, options: settings.training)
             lap("start training")
             return (trainer, held)
+        }
+
+        /// Points on everything, with cameras that stood still
+        private func compareRooms() throws -> [MovingScene.Point]
+        {
+            let room = try measureDepth()
+            lap("depth")
+            return try movingPoints() + (matched + room).map { .init(position: $0.position, color: $0.color, time: nil) }
         }
 
         private func lap(_ part: String)
@@ -107,7 +127,7 @@
             }
         }
 
-        private func logSilhouettes()
+        func logSilhouettes()
         {
             let shares = (0..<used).map { i in
                 silhouettes.map { 100 * Double($0[i].mask.count { $0 == 1 }) / Double($0[i].mask.count) }.sorted()[silhouettes.count / 2]
@@ -117,13 +137,30 @@
 
         // MARK: Cameras
 
-        /// Pictures of the camera of one shot, as if its lens was perfect
+        /// Pictures of the camera of one shot, as if its lens was perfect. If it shifts, so does the middle of the result.
         func corrected(
-            _ i: Int, _ pictures: [DecodedPhoto], _ size: (width: Int, height: Int), filter: ImageProcessor.Filter = .bicubic
+            _ i: Int, _ pictures: [DecodedPhoto], _ size: (width: Int, height: Int), frames: [Int] = [], filter: ImageProcessor.Filter = .bicubic
         ) throws -> [PixelImage]
         {
-            let view = ImageProcessor.View.corrected(camera: shots[i].camera, distortion: shots[i].distortion, ideal: ideal[i])
-            return try tools.processor.process(pictures.map { ($0, view, size.width, size.height) }, filter: filter)
+            try tools.processor.process(
+                pictures.indices.map { k in
+                    let frame = frames.isEmpty ? nil : frames[k]
+                    let view = ImageProcessor.View.corrected(
+                        camera: shot(i, frame: frame).camera, distortion: shots[i].distortion,
+                        ideal: frame.map { camera(i, (ideal[i].width, ideal[i].height), frame: $0) } ?? ideal[i])
+                    return (pictures[k], view, size.width, size.height)
+                }, filter: filter)
+        }
+
+        /// As it was at one of the frames, if it moved
+        func shot(_ i: Int, frame: Int?) -> Reconstruction.Shot
+        {
+            var shot = shots[i]
+            if let frame, let place = place(i, frame)
+            {
+                shot.camera = place.applied(to: shot.camera)
+            }
+            return shot
         }
 
         func size(_ i: Int, _ longestSide: Int?) -> (width: Int, height: Int)
@@ -136,6 +173,17 @@
         func camera(_ i: Int, _ size: (width: Int, height: Int)) -> Camera
         {
             ideal[i].resized(width: size.width, height: size.height)
+        }
+
+        /// The same at one of the frames, for cameras that may have moved
+        func camera(_ i: Int, _ size: (width: Int, height: Int), frame: Int) -> Camera
+        {
+            place(i, frame)?.applied(to: camera(i, size)) ?? camera(i, size)
+        }
+
+        func place(_ i: Int, _ frame: Int) -> CameraPath.Place?
+        {
+            paths.isEmpty ? nil : paths[i].place(at: settings.start + Double(frame) / frameRate)
         }
 
         func depth(_ views: [(picture: PixelImage, camera: Camera)]) throws -> [DepthMap]

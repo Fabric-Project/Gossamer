@@ -3,7 +3,7 @@
     import Metal
     import simd
 
-    /// Movies of the same moment, from cameras that stand still.
+    /// Movies of the same moment
     public struct MovieSet: Sendable
     {
         public let movies: [URL]

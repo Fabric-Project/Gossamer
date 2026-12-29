@@ -134,3 +134,52 @@ kernel void markContradictions(constant DepthCamera &own [[buffer(0)]], constant
         atomic_store_explicit(otherBad + seen, 1, memory_order_relaxed);
     }
 }
+
+// What moves, seen by cameras that move too
+
+/// Counts how often another picture, from another moment, shows the same where a pixel's surface was, and how often something else. What it can't see doesn't
+/// count. Colors are compared after `gain`, with the most similar one nearby, for cameras and depth are never exact.
+kernel void compareMoments(constant DepthCamera &own [[buffer(0)]], constant DepthCamera &other [[buffer(1)]], device const float *depth [[buffer(2)]],
+                           device const float *otherDepth [[buffer(3)]], device const uchar4 *picture [[buffer(4)]], device const uchar4 *otherPicture [[buffer(5)]],
+                           device ushort2 *votes [[buffer(6)]], constant float4 *gains [[buffer(7)]], uint2 id [[thread_position_in_grid]]) {
+    const int reach = 2;
+    const float near = 0.08f, unlike = 26.0f;
+    uint k = id.y * own.size.x + id.x;
+    float d = depth[k];
+    if (!(d < 1e30f)) { return; }
+    float3 ray = float3((float2(id) + 0.5f - own.center) / own.focal, 1) * d - own.translation.xyz;
+    float3 p = own.rotation[0].xyz * ray.x + own.rotation[1].xyz * ray.y + own.rotation[2].xyz * ray.z;
+    float3 at = float3(dot(other.rotation[0].xyz, p), dot(other.rotation[1].xyz, p), dot(other.rotation[2].xyz, p)) + other.translation.xyz;
+    if (at.z <= 0.1f) { return; }
+    float2 place = other.focal * at.xy / at.z + other.center;
+    if (any(place < reach + 1) || any(place >= float2(other.size) - reach - 1)) { return; }
+    int2 seen = int2(place);
+    float farther = otherDepth[seen.y * int(other.size.x) + seen.x] / at.z;
+    if (farther < 1 - near) { return; } // Hidden there
+    float3 color = float3(picture[k].rgb) * gains[0].rgb;
+    bool isSame = farther < 1 + near;
+    if (isSame) { // Phones brighten parts of a picture as they see fit. Only what differs from its surroundings tells then.
+        float3 change = 0;
+        for (int y = -2; y <= 2; y++) {
+            for (int x = -2; x <= 2; x++) {
+                int2 mine = clamp(int2(id) + 4 * int2(x, y), 0, int2(own.size) - 1), theirs = clamp(seen + 4 * int2(x, y), 0, int2(other.size) - 1);
+                change += float3(otherPicture[theirs.y * int(other.size.x) + theirs.x].rgb) * gains[1].rgb - float3(picture[mine.y * int(own.size.x) + mine.x].rgb) * gains[0].rgb;
+            }
+        }
+        color += clamp(change / 25, -40.0f, 40.0f);
+    }
+    float best = 1e9f;
+    for (int y = -reach; y <= reach; y++) {
+        for (int x = -reach; x <= reach; x++) {
+            float3 off = abs(float3(otherPicture[(seen.y + y) * int(other.size.x) + seen.x + x].rgb) * gains[1].rgb - color);
+            best = min(best, max3(off.x, off.y, off.z));
+        }
+    }
+    votes[k] += best > unlike ? ushort2(0, 1) : isSame ? ushort2(1, 0) : ushort2(0);
+}
+
+/// 1 where enough other pictures show something else
+kernel void judgeMoments(device const ushort2 *votes [[buffer(0)]], device uchar *mask [[buffer(1)]], constant float &share [[buffer(2)]], uint id [[thread_position_in_grid]]) {
+    float2 v = float2(votes[id]);
+    mask[id] = v.y >= 2 && v.y > share * (v.x + v.y);
+}

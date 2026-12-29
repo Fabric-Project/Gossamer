@@ -5,7 +5,7 @@ import simd
 final class MovingGPU
 {
     let gpu: GPU
-    private let emptyRoom, differs, spread, carve, carved, surface, contradictions: MTLComputePipelineState
+    private let emptyRoom, differs, spread, carve, carved, surface, contradictions, compare, judge: MTLComputePipelineState
 
     init(gpu: GPU) throws
     {
@@ -21,7 +21,12 @@ final class MovingGPU
         carved = try pipeline("carved")
         surface = try pipeline("carvedSurface")
         contradictions = try pipeline("markContradictions")
+        compare = try pipeline("compareMoments")
+        judge = try pipeline("judgeMoments")
     }
+
+    /// How many of the pictures from other moments must show something else. An arm that moves only near the end is where it was in most of them.
+    private static let leastShare: Float = 0.2
 
     private func makeBuffer(_ length: Int) throws -> MTLBuffer
     {
@@ -69,7 +74,8 @@ final class MovingGPU
     }
 
     /// See `VisualHull.Silhouette`. `people` as `People` finds them. Without them, it's where a picture differs from the empty room, without specks and holes.
-    func silhouettes(_ pictures: [(picture: PixelImage, room: PixelImage, people: MTLBuffer?)], findsPeople: Bool) throws -> [VisualHull
+    /// `cleans` takes those out of `people` too.
+    func silhouettes(_ pictures: [(picture: PixelImage, room: PixelImage?, people: MTLBuffer?)], findsPeople: Bool, cleans: Bool = false) throws -> [VisualHull
         .Silhouette]
     {
         let largest = pictures.map { $0.picture.width * $0.picture.height }.max() ?? 0
@@ -81,7 +87,7 @@ final class MovingGPU
             {
                 let w = picture.width
                 let h = picture.height
-                precondition(room.width == w && room.height == h)
+                precondition(findsPeople || room.map { $0.width == w && $0.height == h } == true)
                 let mask = try makeBuffer(w * h)
                 let core = try makeBuffer(w * h)
                 if findsPeople, people == nil
@@ -109,15 +115,19 @@ final class MovingGPU
                         if !findsPeople
                         {
                             var size = SIMD2(UInt32(w), UInt32(h))
-                            encoder.set(differs, [0: picture.pixels, 1: room.pixels, 2: working])
+                            encoder.set(differs, [0: picture.pixels, 1: room!.pixels, 2: working])
                             encoder.setBytes(&size, length: 8, index: 3)
                             Self.dispatch(encoder, w, h)
-                            for (size, grows) in [(3, false), (3, true), (15, true), (15, false)]
+                        }
+                        if !findsPeople || cleans
+                        {
+                            let speck = cleans ? 7 : 3
+                            for (k, (size, grows)) in [(speck, false), (speck, true), (15, true), (15, false)].enumerated()
                             {
-                                encode(working, working, size, grows: grows)
+                                encode(k == 0 && findsPeople ? people! : working, working, size, grows: grows)
                             }
                         }
-                        let found = findsPeople ? people! : working
+                        let found = findsPeople && !cleans ? people! : working
                         encode(found, core, 5, grows: false)
                         encode(found, mask, 5, grows: true)
                     }
@@ -253,5 +263,52 @@ final class MovingGPU
                 return results[next].lost
             }
         }
+    }
+
+    /// For each view, 1 where something moves: where pictures from other moments show something else in the same place, no matter who or what it is. No camera
+    /// needs to stand still. Without specks and holes.
+    func moves(_ views: [MomentView]) throws -> [MTLBuffer]
+    {
+        let depths = try views.map { view in
+            let buffer = try makeBuffer(view.map.values.count * 4)
+            view.map.values.withUnsafeBytes { buffer.contents().copyMemory(from: $0.baseAddress!, byteCount: $0.count) }
+            return buffer
+        }
+        return try views.indices.map { i in
+            let own = views[i]
+            let count = own.picture.width * own.picture.height
+            let votes = try gpu.buffer("moments.votes", length: count * 4)
+            let mask = try makeBuffer(count)
+            let others = Self.partners(of: i, among: views)
+            try gpu.run("moments") { commands in
+                try commands.clear(votes, length: count * 4)
+                try commands.compute { encoder in
+                    for j in others
+                    {
+                        let other = views[j]
+                        var cameras = (DepthCamera(own.map.camera), DepthCamera(other.map.camera))
+                        var gains = (SIMD4(own.gain, 1), SIMD4(other.gain, 1))
+                        encoder.set(
+                            compare, [2: depths[i], 3: depths[j], 4: own.picture.pixels, 5: other.picture.pixels, 6: votes])
+                        encoder.setBytes(&cameras.0, length: MemoryLayout<DepthCamera>.stride, index: 0)
+                        encoder.setBytes(&cameras.1, length: MemoryLayout<DepthCamera>.stride, index: 1)
+                        encoder.setBytes(&gains, length: 32, index: 7)
+                        Self.dispatch(encoder, own.picture.width, own.picture.height)
+                    }
+                    encoder.set(judge, [0: votes, 1: mask])
+                    encoder.setConstant(Self.leastShare, index: 2)
+                    encoder.dispatch(threads: count)
+                }
+            }
+            return mask
+        }
+    }
+
+    /// Up to 32 views of the same camera from other moments, spread evenly. Other cameras have colors of their own, and see other reflections.
+    private static func partners(of view: Int, among views: [MomentView]) -> [Int]
+    {
+        let others = views.indices.filter { $0 != view && views[$0].camera == views[view].camera }
+        let count = min(others.count, 32)
+        return (0..<count).map { others[$0 * others.count / count] }
     }
 }

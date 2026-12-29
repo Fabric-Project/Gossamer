@@ -114,6 +114,11 @@ struct Sidebar: View, SettingControls
                     "Of the \(Self.seconds(movies.length)) that all movies share.",
                     "How long the moving splat plays. All its frames are in memory while it trains, so time and memory grow with the length. 2 seconds are a good first try."
                 )
+                check(
+                    "Cameras Moved", $session.camerasMove,
+                    session.camerasMove ? "Finds where each camera was at every frame." : "Takes each camera to stand still.",
+                    "Turn this on if someone held the cameras, even if they tried to stand still. Leave it off for cameras on stands, which are found more exactly that way and may be farther apart. Movies of Gossamer Capture tell by themselves."
+                )
                 Divider()
                 imageSize
                 steps(

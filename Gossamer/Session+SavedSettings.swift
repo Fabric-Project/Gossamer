@@ -8,7 +8,8 @@ extension Session
         [
             "size": Double(TrainingSize.allCases.firstIndex(of: size)!), "stepsPerPhoto": stepsPerPhoto, "stepsPerFrame": stepsPerFrame,
             "degree": Double(degree), "density": density, "retries": Double(retries),
-            "matches": Double(MatchCount.allCases.firstIndex(of: matches)!), "holdsOut": holdsOut ? 1 : 0, "clipStart": clipStart, "clipLength": clipLength
+            "matches": Double(MatchCount.allCases.firstIndex(of: matches)!), "holdsOut": holdsOut ? 1 : 0, "clipStart": clipStart, "clipLength": clipLength,
+            "camerasMove": camerasMove ? 1 : 0
         ]
     }
 
@@ -27,6 +28,7 @@ extension Session
         density = value("density", 0...1) ?? density
         retries = value("retries", 0...2).map { Int($0) } ?? retries
         holdsOut = value("holdsOut", 0...1).map { $0 == 1 } ?? holdsOut
+        camerasMove = value("camerasMove", 0...1).map { $0 == 1 } ?? camerasMove
         if let movies
         {
             clipLength = value("clipLength", 0.1...max(movies.length, 0.1)) ?? clipLength

@@ -32,25 +32,24 @@
 				"Reconstruction+PhotoStatus.swift",
 				SettingControls.swift,
 				SmallPictures.swift,
+				SplatEngine.swift,
 				"SplatEngine+Event.swift",
 				"SplatEngine+Progress.swift",
 				"SplatEngine+Stopped.swift",
 				"SplatEngine+Teller.swift",
 				"SplatEngine+Work.swift",
-				SplatEngine.swift,
 				Thumbnail.swift,
+				Viewport.swift,
 				"Viewport+Flight.swift",
 				"Viewport+Playback.swift",
 				"Viewport+State.swift",
 				"Viewport+Surface.swift",
-				Viewport.swift,
 			);
 			target = 4B0000000000000000000108 /* Gossamer Capture */;
 		};
 		4B0000000000000000000107 /* Exceptions for "GossamerCapture" folder in "Gossamer Capture" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
-				GossamerCapture.entitlements,
 				Info.plist,
 			);
 			target = 4B0000000000000000000108 /* Gossamer Capture */;
@@ -68,8 +67,8 @@
 		4B0000000000000000000004 /* Gossamer */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			exceptions = (
-				4B0000000000000000000106 /* Exceptions for "Gossamer" folder in "Gossamer Capture" target */,
 				4B00000000000000000001F1 /* Exceptions for "Gossamer" folder in "Gossamer" target */,
+				4B0000000000000000000106 /* Exceptions for "Gossamer" folder in "Gossamer Capture" target */,
 			);
 			path = Gossamer;
 			sourceTree = "<group>";

@@ -6,6 +6,7 @@ import SwiftUI
 struct StatusPanel: View
 {
     let lens: CaptureInfo.Lens?
+    let frameRate: Int?
     /// What this phone lacks
     let notes: [String]
     let session: SessionSummary?
@@ -16,7 +17,7 @@ struct StatusPanel: View
         VStack(alignment: .leading, spacing: 4) {
             if let lens
             {
-                Text("\(lens.name.title) \(String(lens.width)) × \(String(lens.height))")
+                camera(lens)
             }
             ForEach(notes, id: \.self) { Text($0) }
             if let session
@@ -32,6 +33,19 @@ struct StatusPanel: View
         .fixedSize(horizontal: true, vertical: false)
         .padding(8)
         .background(.black.opacity(0.5), in: .rect(cornerRadius: 8))
+    }
+
+    private func camera(_ lens: CaptureInfo.Lens) -> some View
+    {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(lens.name.title).bold()
+            Text("\(String(lens.width))×\(String(lens.height))")
+            if let frameRate
+            {
+                Text("\(frameRate) Hz")
+            }
+        }
+        .font(.caption.monospaced())
     }
 
     @ViewBuilder private func together(_ session: SessionSummary) -> some View

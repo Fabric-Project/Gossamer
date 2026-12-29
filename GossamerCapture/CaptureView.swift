@@ -71,7 +71,9 @@ struct CaptureView: View
     private var status: some View
     {
         Button(action: openSession) {
-            StatusPanel(lens: model.cameras?.lenses.first, notes: notes, session: model.summary, phones: model.phones)
+            StatusPanel(
+                lens: model.cameras?.lenses.first, frameRate: model.cameras?.frameRate, notes: notes, session: model.summary,
+                phones: model.phones)
         }
         .buttonStyle(.plain).accessibilityHint("Opens the session")
     }
@@ -88,15 +90,15 @@ struct CaptureView: View
     private var otherCameras: some View
     {
         VStack(alignment: .trailing, spacing: 8) {
-            if let lens = model.cameras?.lenses.dropFirst().first
+            if let cameras = model.cameras, let lens = cameras.lenses.dropFirst().first
             {
-                PictureInPicture(title: lens.name.title, width: Int(lens.width), height: Int(lens.height)) {
+                PictureInPicture(title: lens.name.title, width: lens.width, height: lens.height, frameRate: cameras.frameRate) {
                     CameraPreview(layers: model.camera.layers(isMain: false))
                 }
             }
-            if let depth = model.cameras?.depth
+            if let cameras = model.cameras, let depth = cameras.depth
             {
-                lidar(depth)
+                lidar(depth, cameras.depthRate)
             }
             if model.isBusy
             {
@@ -105,12 +107,14 @@ struct CaptureView: View
         }
     }
 
-    private func lidar(_ size: CMVideoDimensions) -> some View
+    private func lidar(_ size: CMVideoDimensions, _ frameRate: Int) -> some View
     {
         Button {
             model.showsDepth.toggle()
         } label: {
-            PictureInPicture(title: "LiDAR", width: Int(size.width), height: Int(size.height), isHighlighted: model.showsDepth) {
+            PictureInPicture(
+                title: "LiDAR", width: Int(size.width), height: Int(size.height), frameRate: frameRate, isHighlighted: model.showsDepth
+            ) {
                 DepthView(live: model.live)
             }
         }

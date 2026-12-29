@@ -12,6 +12,9 @@ import UIKit
 
     @Published private(set) var part = Part.alone
     @Published private(set) var activity = Activity.starting
+    {
+        didSet { updateScreenLock() }
+    }
     @Published private(set) var cameras: CameraRig.Description?
     @Published private(set) var settings = RigSettings()
     /// Something to know, such as that the phone is hot
@@ -41,8 +44,14 @@ import UIKit
             if showsCameraRoll != oldValue
             {
                 pauseCameras(showsCameraRoll)
+                updateScreenLock()
             }
         }
+    }
+    /// Whether a splat is being made, which stops when the phone locks
+    @Published var isMakingSplat = false
+    {
+        didSet { updateScreenLock() }
     }
     /// What is open in the Camera Roll
     @Published var opened: Saved?
@@ -275,7 +284,6 @@ import UIKit
         attendance = Attendance()
         clockError = nil
         hasTake = false
-        UIApplication.shared.isIdleTimerDisabled = part != .alone // It may stand on a tripod until someone else starts.
         let link = MultipeerLink(role: part == .leading ? .main : .follower, name: name, phone: id, session: session)
         link.found = { [weak self, weak link] found in
             Task { @MainActor in
@@ -468,7 +476,6 @@ import UIKit
             activity = .armed
             currentTake = followed
             live.forgetWay()
-            UIApplication.shared.isIdleTimerDisabled = true
         case .recording: activity = .recording(since: Date())
         case .saved(_, let dropped):
             activity = .ready
@@ -492,7 +499,6 @@ import UIKit
     private func endedHere()
     {
         currentTake = nil
-        UIApplication.shared.isIdleTimerDisabled = part != .alone
         if part != .following
         {
             rig?.endTake()

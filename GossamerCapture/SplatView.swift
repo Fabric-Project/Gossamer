@@ -72,7 +72,11 @@ import SwiftUI
         .onChange(of: model.splatOptions.frames) { maker.pick(take.url, frames: model.splatOptions.frames) }
         .onChange(of: maker.exported) { model.refresh() }
         .onChange(of: phase) { maker.pause(phase != .active) }
-        .onDisappear { maker.stop() }
+        .onChange(of: maker.isBusy, initial: true) { model.isMakingSplat = maker.isBusy }
+        .onDisappear {
+            maker.stop()
+            model.isMakingSplat = false
+        }
     }
 
     // MARK: Above

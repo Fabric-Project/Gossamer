@@ -72,6 +72,8 @@ import os
         statuses.indices.contains(photo) ? statuses[photo] : .waiting
     }
     var isWorking: Bool { if case .working = step { true } else { false } }
+    /// Whether it picks frames or makes the splat, rather than waits for a choice or shows the result
+    var isBusy: Bool { if case .picking = step { true } else { isWorking } }
 
     /// Selects a frame, and looks through its camera if it has one.
     func select(_ photo: Int?)
@@ -89,7 +91,6 @@ import os
         }
         picking?.cancel()
         picked = (movie, frames)
-        UIApplication.shared.isIdleTimerDisabled = true
         step = .picking(0)
         photos = []
         statuses = []
@@ -142,7 +143,6 @@ import os
         {
             return
         }
-        UIApplication.shared.isIdleTimerDisabled = true
         recording?.cancel()
         let refines = isRecorded
         step = .working(refines ? "Refining cameras" : "Finding cameras", 0, remaining: 0)
@@ -187,7 +187,6 @@ import os
     {
         engine?.stop()
         engine = nil
-        UIApplication.shared.isIdleTimerDisabled = false
         viewport.clear(keepsRecorded: true)
         viewport.showCameras(showsCameras)
         statuses = []
@@ -205,7 +204,6 @@ import os
     private func finish(_ step: Step)
     {
         self.step = step
-        UIApplication.shared.isIdleTimerDisabled = false
     }
 
     /// Next to the movie, so that it can be shared and is not lost
@@ -239,6 +237,5 @@ import os
         recording?.cancel()
         engine?.stop()
         engine = nil
-        UIApplication.shared.isIdleTimerDisabled = false
     }
 }

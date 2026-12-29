@@ -222,7 +222,7 @@ struct Sidebar: View, SettingControls
         {
             hint
         }
-        wide(session.isRefining ? "Stop Here" : "Cancel") { session.cancel() }.controlSize(.large).keyboardShortcut(.cancelAction)
+        wide(session.isRefining ? "Stop Here" : "Cancel") { session.askToCancel() }.controlSize(.large).keyboardShortcut(.cancelAction)
     }
 
     @ViewBuilder private var finished: some View

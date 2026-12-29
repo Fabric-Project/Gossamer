@@ -841,6 +841,20 @@ import UniformTypeIdentifiers
         viewport.mark(Set(found.shots.filter { found.doubt($0) != nil }.map(\.photo)))
     }
 
+    /// Asks first if something would be lost. A finished splat that was trained more keeps what it learned.
+    func askToCancel()
+    {
+        guard isWorking, isRefining || isOpening || confirmLosingWork(action: "Stop") else
+        {
+            return
+        }
+        // It may have finished while the question was there.
+        if isWorking
+        {
+            cancel()
+        }
+    }
+
     /// Keeps the photos, so that other settings can be tried.
     func cancel()
     {

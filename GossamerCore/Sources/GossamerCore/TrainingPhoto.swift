@@ -6,7 +6,8 @@ import simd
 /// A photo to learn from, with the camera that took it. Both have the same size, and the photo no lens distortion.
 struct TrainingPhoto: Sendable
 {
-    var image: PixelImage
+    /// Nil if it is `stored`
+    var image: PixelImage?
     var camera: Camera
     /// Photos of the same lens have the same number.
     var lens = 0
@@ -18,4 +19,6 @@ struct TrainingPhoto: Sendable
     var source: Int?
     /// Which part it is, if that photo was taken with a fisheye lens
     var fisheye: (side: Panorama.Side, lens: Fisheye)?
+    /// At 1/1, 1/2 and 1/4 size, if there are too many photos to keep in memory
+    var stored: [StoredPicture] = []
 }

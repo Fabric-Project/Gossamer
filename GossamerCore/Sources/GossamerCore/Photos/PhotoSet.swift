@@ -68,23 +68,26 @@ public final class PhotoSet
         let atOnce = atOnce
         for start in stride(from: 0, to: photos.count, by: atOnce)
         {
-            let batch = Array(photos[start..<min(start + atOnce, photos.count)])
-            let decoded = try decode(batch)
-            let images = try processor.process(
-                zip(batch, decoded).map { i, photo in
-                    let r = request(i)
-                    guard let cut = self.infos[i].cut, case .crop(let origin, let size) = r.view else
-                    {
-                        return (photo, r.view, r.width, r.height)
-                    }
-                    let scale = SIMD2(Float(r.width), Float(r.height)) / size
-                    return (
-                        photo,
-                        .side(cut.side, focal: cut.focal * scale, center: (cut.center - origin) * scale, lens: lens(i) ?? cut.fisheye),
-                        r.width, r.height
-                    )
-                })
-            try body(Array(zip(batch, images)))
+            // Or finished GPU work would keep all pictures until the caller is done.
+            try autoreleasepool {
+                let batch = Array(photos[start..<min(start + atOnce, photos.count)])
+                let decoded = try decode(batch)
+                let images = try processor.process(
+                    zip(batch, decoded).map { i, photo in
+                        let r = request(i)
+                        guard let cut = self.infos[i].cut, case .crop(let origin, let size) = r.view else
+                        {
+                            return (photo, r.view, r.width, r.height)
+                        }
+                        let scale = SIMD2(Float(r.width), Float(r.height)) / size
+                        return (
+                            photo,
+                            .side(cut.side, focal: cut.focal * scale, center: (cut.center - origin) * scale, lens: lens(i) ?? cut.fisheye),
+                            r.width, r.height
+                        )
+                    })
+                try body(Array(zip(batch, images)))
+            }
         }
     }
 

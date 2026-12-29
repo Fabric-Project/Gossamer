@@ -23,6 +23,9 @@ final class MemoryWatch: Sendable
         }
     }
 
+    /// Bytes taken at this moment
+    var now: Int { Self.footprint() - start }
+
     /// The most bytes taken
     func finish() -> Int
     {

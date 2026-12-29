@@ -13,8 +13,11 @@ public final class SplatJob
     public private(set) var reconstruction: Reconstruction?
     /// Seconds per part so far, and what was found along the way.
     public private(set) var timings: [(part: String, seconds: Double)] = []
-    public var log: [String] { finder.log + lidarLog }
+    public var log: [String] { finder.log + lidarLog + pictureLog }
     private var lidarLog: [String] = []
+    private var pictureLog: [String] = []
+    /// Bytes of photos to train on that may stay in memory. More go to the disk, but never on phones, which train on few and small ones.
+    var mostPictureMemory = SplatJob.usualPictureMemory
     public var guesses: [(photo: Int, camera: Camera)] { finder.guesses }
 
     /// With `known` cameras, those are used instead of looking for them.
@@ -39,6 +42,15 @@ public final class SplatJob
         finding.usesPoses = settings.usesMotion && settings.usesPoses
         finder = try CameraFinder(device: device, model: model, settings: finding, photos: photos, isNeeded: known == nil)
         estimate = Estimate(photos: photos, longestSide: settings.longestSide, matches: settings.matches, training: settings.training, isPlaced: known != nil)
+    }
+
+    private static var usualPictureMemory: Int
+    {
+        #if os(macOS)
+        Int(ProcessInfo.processInfo.physicalMemory / 8)
+        #else
+        .max
+        #endif
     }
 
     private let known: Reconstruction?
@@ -110,6 +122,7 @@ public final class SplatJob
         let ideal = shots.mapValues(\.straightCamera)
         let lidar = settings.usesLidar ? try Lidar(photos.infos, found, ideal: ideal) : nil
         var pictures: [Int: PixelImage] = [:] // Of those with depth
+        let file = lidar == nil ? try pictureFile(ready: shots.values.filter { !holdOut.contains($0.photo) }) : nil
         // In order, so that a saved splat finds each photo where it was.
         try photos.process(found.shots.map(\.photo).sorted(), lens: { shots[$0]!.fisheye }, { self.view(shots[$0]!) }) { batch in
             for (i, image) in batch
@@ -130,10 +143,11 @@ public final class SplatJob
                 {
                     pictures[i] = image
                 }
+                let stored = try file.map { try store(image, in: $0) }
                 ready.append(
                     TrainingPhoto(
-                        image: image, camera: camera, lens: lenses[i], exposure: exposures[i] ?? 0, gain: shot.gain, source: source,
-                        fisheye: fisheye))
+                        image: stored == nil ? image : nil, camera: camera, lens: lenses[i], exposure: exposures[i] ?? 0, gain: shot.gain, source: source,
+                        fisheye: fisheye, stored: stored ?? []))
             }
         }
         photos.forget()
@@ -146,6 +160,36 @@ public final class SplatJob
         trainer.origin = found.origin
         timings.append(("prepare photos", Date().timeIntervalSince(start)))
         return (trainer, held)
+    }
+
+    /// Where to keep the photos to train on if they would take too much memory. Nil if they fit, or if the disk is full as well.
+    private func pictureFile(ready shots: [Reconstruction.Shot]) throws -> PictureFile?
+    {
+        let pixels = shots.reduce(0) { sum, shot in
+            let size = photos.size(shot.photo, longestSide: settings.longestSide)
+            return sum + size.width * size.height
+        }
+        let bytes = pixels * 4 * 21 / 16 // With 1/2 and 1/4 size
+        guard bytes > mostPictureMemory else
+        {
+            return nil
+        }
+        let gigabytes = String(format: "%.1f GB", Double(bytes) / 1e9)
+        guard PictureFile.hasRoom(for: bytes) else
+        {
+            pictureLog = ["photos take \(gigabytes) of memory, for the disk is too full to keep them there"]
+            return nil
+        }
+        pictureLog = ["keeps \(gigabytes) of photos on the disk while training"]
+        return try PictureFile(device: gpu.device)
+    }
+
+    /// At 1/1, 1/2 and 1/4 size
+    private func store(_ image: PixelImage, in file: PictureFile) throws -> [StoredPicture]
+    {
+        try autoreleasepool {
+            try [image] + [2, 4].map { try photos.processor.shrink([image], by: $0)[0] }
+        }.map { try file.store($0) }
     }
 
     /// Adds what LiDAR measured, if anything.

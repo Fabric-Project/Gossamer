@@ -24,7 +24,7 @@ public final class Trainer
     var origin: Placement?
     private let radius: Float
     /// Every photo at 1/1, 1/2 and 1/4 size.
-    private let targets: [[Target]]
+    let targets: [[Target]]
     /// Nearness that some cameras should see, see `Loss.encodeDepthGradient`, and what it is multiplied by
     private let depths: [(target: Target, nearness: Float)]
     /// How many splats to aim for, once known
@@ -79,14 +79,12 @@ public final class Trainer
         detail = try Detail(gpu: gpu)
         radius = photos.isEmpty ? 1 : ColmapScene.radius(of: photos.map(\.camera))
         random = SeededRandom(state: options.seed)
-        let images = photos.map(\.image)
-        let levels = [images, try processor.shrink(images, by: 2), try processor.shrink(images, by: 4)]
-        targets = photos.indices.map { i in
-            levels.map { level in
-                let camera = photos[i].camera.resized(width: level[i].width, height: level[i].height)
+        targets = zip(photos.indices, try Self.pictures(photos, processor)).map { i, levels in
+            levels.map { picture in
+                let camera = photos[i].camera.resized(width: picture.width, height: picture.height)
                 return Target(
                     photo: photos[i].source ?? i, lens: photos[i].lens, exposure: photos[i].exposure, camera: camera,
-                    pixels: level[i].pixels,
+                    pixels: picture.pixels,
                     part: photos[i].fisheye.map { PPISP.Part(camera, $0.side, of: $0.lens) } ?? PPISP.Part())
             }
         }
@@ -112,9 +110,24 @@ public final class Trainer
                 {
                     throw GossamerError.gpu("no memory for depth")
                 }
-                return (Target(photo: 0, lens: 0, exposure: 0, camera: map.camera, pixels: buffer), nearness)
+                return (Target(photo: 0, lens: 0, exposure: 0, camera: map.camera, pixels: .memory(buffer)), nearness)
             } : []
         state = try TrainingState(device: gpu.device, geometry: splats.flatMap(\.floats), rest: nil, motion: motion, step: 0)
+    }
+
+    /// Each photo at 1/1, 1/2 and 1/4 size
+    private static func pictures(_ photos: [TrainingPhoto], _ processor: ImageProcessor) throws -> [[StoredPicture]]
+    {
+        let images = photos.compactMap(\.image)
+        guard images.count == photos.count else
+        {
+            precondition(images.isEmpty && photos.allSatisfy { $0.stored.count == 3 })
+            return photos.map(\.stored)
+        }
+        let levels = [images, try processor.shrink(images, by: 2), try processor.shrink(images, by: 4)]
+        return photos.indices.map { i in
+            levels.map { StoredPicture(pixels: .memory($0[i].pixels), width: $0[i].width, height: $0[i].height) }
+        }
     }
 
     public var splatCount: Int { state.model.count }
@@ -186,7 +199,8 @@ public final class Trainer
     private func step(_ i: Int) throws
     {
         let level = schedule.downscale(i).trailingZeroBitCount
-        let batch = nextBatch(schedule.batch(i)).map { targets[$0][level] }
+        let batch = try nextBatch(schedule.batch(i)).map { try targets[$0][level].loaded() }
+        readAhead(i + 1)
         let depth = depths.randomElement(using: &random)
         let slots = batch.count + (depth == nil ? 0 : 1)
         var passes = try batch.enumerated().map { slot, target in
@@ -255,7 +269,7 @@ public final class Trainer
                     image, $0.settings(photo: target.photo, lens: target.lens), width: width, height: height, part: target.part)
             } ?? image
         let gradient = try loss.encodeGradient(
-            image: photo, target: target.pixels, width: width, height: height, weights: options.loss, slot: slot)
+            image: photo, target: target.pixels.buffer(), width: width, height: height, weights: options.loss, slot: slot)
         try cameras?.encodeGradient(
             image, gradient, photo: target.photo, lens: target.lens, width: width, height: height, part: target.part)
         return gradient
@@ -264,7 +278,7 @@ public final class Trainer
     /// Finds out which splats are too coarse or too fine for the photo.
     private func encodeDetail(_ pass: Rasterizer.Pass, _ target: Target, imageGradient: MTLBuffer) throws
     {
-        let map = try detail.encodeMap(target.pixels, width: target.camera.width, height: target.camera.height)
+        let map = try detail.encodeMap(target.pixels.buffer(), width: target.camera.width, height: target.camera.height)
         try detail.encodeStatistics(
             state, pass: pass, rasterizer: rasterizer, map: map, imageGradient: imageGradient,
             seed: UInt32.random(in: 0...UInt32.max, using: &random))
@@ -283,7 +297,7 @@ public final class Trainer
     private func encodeDepthLoss(of image: MTLBuffer, _ target: Target, slot: Int) throws -> MTLBuffer
     {
         try loss.encodeDepthGradient(
-            image: image, target: target.pixels, pixels: target.camera.width * target.camera.height, weight: options.depth, slot: slot)
+            image: image, target: target.pixels.buffer(), pixels: target.camera.width * target.camera.height, weight: options.depth, slot: slot)
     }
 
     /// Changes the number of splats. The GPU must be idle.
@@ -342,6 +356,17 @@ public final class Trainer
         averages = nil
     }
 
+    /// Lets the disk work on the photos of step `i` while the GPU is busy with the one before. Most of the time, `nextBatch` takes the last ones.
+    private func readAhead(_ i: Int)
+    {
+        guard i < schedule.iterations, let first = targets.first?.first, case .file(let file, _) = first.pixels else
+        {
+            return
+        }
+        let level = schedule.downscale(i).trailingZeroBitCount
+        file.readAhead(stack.suffix(schedule.batch(i)).map { targets[$0][level].pixels })
+    }
+
     /// Draws photos without repeats until all have been used, then starts over.
     private func nextBatch(_ size: Int) -> [Int]
     {
@@ -387,7 +412,7 @@ public final class Trainer
             let target = targets[i * targets.count / count][0]
             return try sum
                 + autoreleasepool {
-                    try psnr(target.pixels, target.camera, cameras?.settings(photo: target.photo, lens: target.lens), target.part)
+                    try psnr(target.pixels.buffer(), target.camera, cameras?.settings(photo: target.photo, lens: target.lens), target.part)
                 }
         } / Double(count)
     }
@@ -462,7 +487,8 @@ public final class Trainer
         {
             let examples = try targets.map { target in
                 try autoreleasepool {
-                    let photo = target.pixels.contents().assumingMemoryBound(to: SIMD4<UInt8>.self)
+                    let pixels = try target.pixels.buffer()
+                    let photo = pixels.contents().assumingMemoryBound(to: SIMD4<UInt8>.self)
                     let (w, h) = (target.camera.width, target.camera.height)
                     return PPISPController.Example(
                         image: try squeezed(target.camera),

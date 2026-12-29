@@ -10,7 +10,15 @@ extension Trainer
         var photo, lens: Int
         var exposure: Float
         var camera: Camera
-        var pixels: MTLBuffer
+        var pixels: TargetPixels
         var part = PPISP.Part()
+
+        /// The same with its pixels in memory
+        func loaded() throws -> Target
+        {
+            var target = self
+            target.pixels = .memory(try pixels.buffer())
+            return target
+        }
     }
 }

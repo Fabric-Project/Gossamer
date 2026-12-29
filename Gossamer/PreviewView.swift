@@ -6,6 +6,7 @@ import SwiftUI
 struct PreviewView: NSViewRepresentable
 {
     let viewport: Viewport
+    var margins = Margins()
     let onSelect: (Int) -> Void
 
     func makeNSView(context: Context) -> SplatView
@@ -15,6 +16,7 @@ struct PreviewView: NSViewRepresentable
     func updateNSView(_ view: SplatView, context: Context)
     {
         view.onSelect = onSelect
+        view.margins = margins
     }
     static func dismantleNSView(_ view: SplatView, coordinator: ())
     {

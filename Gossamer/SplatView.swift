@@ -7,6 +7,17 @@ final class SplatView: NSView
     private let viewport: Viewport
     private let metal = CAMetalLayer()
     var onSelect: (Int) -> Void = { _ in }
+    /// In points, around the part that nothing covers
+    var margins = Margins()
+    {
+        didSet
+        {
+            if margins != oldValue
+            {
+                resize()
+            }
+        }
+    }
     private var pressed: NSPoint?
 
     init(viewport: Viewport)
@@ -80,14 +91,16 @@ final class SplatView: NSView
         let scale = window?.backingScaleFactor ?? 2
         metal.contentsScale = scale
         metal.drawableSize = CGSize(width: (bounds.width * scale).rounded(), height: (bounds.height * scale).rounded())
-        viewport.invalidate()
+        viewport.setMargins(margins.scaled(by: scale))
     }
 
-    private var aspect: Float { Float(bounds.width / max(bounds.height, 1)) }
+    /// Of the part that nothing covers
+    private var openHeight: Double { max(bounds.height - margins.top - margins.bottom, 1) }
+    private var aspect: Float { Float(max(bounds.width - margins.left - margins.right, 1) / openHeight) }
 
     private func share(_ x: CGFloat, _ y: CGFloat) -> SIMD2<Float>
     {
-        SIMD2(Float(x), Float(y)) / Float(max(bounds.height, 1))
+        SIMD2(Float(x), Float(y)) / Float(openHeight)
     }
 
     override func mouseDown(with event: NSEvent)

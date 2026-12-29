@@ -12,6 +12,8 @@ import Synchronization
         var orbit: Orbit?
         var flight: Flight?
         var layer: CAMetalLayer?
+        /// In pixels, around the part of the layer that nothing covers
+        var margins = Margins()
         var isVisible = false
         /// Asks the engine to draw. Nil until there is a splat.
         var redraw: (@Sendable () -> Void)?

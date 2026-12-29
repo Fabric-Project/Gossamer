@@ -54,7 +54,6 @@ struct MovieTimeline: View
                 }
             }
         }
-        .background(Color(nsColor: .windowBackgroundColor))
         .task(id: movies.starts + [session.clipStart]) { if skimmer.place == nil { rest() } }
     }
 

@@ -29,7 +29,7 @@ struct PathBar: View
             }
         }
         .padding(.horizontal, 8).frame(height: 28)
-        .background(Color(nsColor: .controlBackgroundColor))
+        .background(Color(nsColor: .controlBackgroundColor).opacity(hasScene ? 0.5 : 1))
     }
 
     private var viewButtons: some View

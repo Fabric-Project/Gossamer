@@ -12,8 +12,8 @@ struct ImportSection<Content: View>: View
 
     var body: some View
     {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).accessibilityAddTraits(.isHeader)
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
             if isBoxed
             {
                 VStack(alignment: .leading, spacing: 12) { content }

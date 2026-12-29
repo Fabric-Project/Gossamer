@@ -16,15 +16,15 @@ struct ImportScreen: View
             // Only as high as it has to be, so that all of it sits in the middle of the window.
             ScrollView {
                 VStack(alignment: .leading, spacing: 30) {
-                    ImportSection(title: "What to Make", isBoxed: false) { kinds }
+                    ImportSection(title: "Create", isBoxed: false) { kinds }
                     ImportSection(title: "Your Media") { media }
                     if draft.check?.isEmpty == false
                     {
-                        ImportSection(title: "How to Read It") { options.disabled(session.isReading) }
+                        ImportSection(title: "Import") { options.disabled(session.isReading) }
                     }
                     if !draft.notes.isEmpty
                     {
-                        ImportSection(title: "Good to Know", isBoxed: false) { notes }
+                        ImportSection(title: "Info", isBoxed: false) { notes }
                     }
                 }
                 .frame(width: Self.width)
@@ -120,10 +120,10 @@ struct ImportScreen: View
             if draft.kind == .moving
             {
                 MenuSetting(
-                    "Line Up By", $draft.startedTogether, [false, true],
-                    draft.startedTogether ? "Takes the first frames of all movies as the same moment." : "Compares their sound, or their timecode.",
-                    "Gossamer has to know which frames show the same moment. Choose First Frames if the cameras were started together, but have no sound or timecode to tell. One frame off is enough to blur what moves fast."
-                ) { $0 ? "First Frames" : "Sound or Timecode" }
+                    "Synchronization", $draft.startedTogether, [false, true],
+                    draft.startedTogether ? "Assumes that all movies start at the same moment." : "Matches the movies by their timecode or sound.",
+                    "Gossamer has to know which frames show the same moment. Choose None if the cameras were started together, but have no sound or timecode to tell. One frame off is enough to blur what moves fast."
+                ) { $0 ? "None" : "Timecode or Sound" }
             }
             else
             {

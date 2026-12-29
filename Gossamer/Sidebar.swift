@@ -103,7 +103,7 @@ struct Sidebar: View, SettingControls
             VStack(alignment: .leading, spacing: 24) {
                 moment(
                     "Start", $session.clipStart, 0...max(movies.length - 0.5, 0.1), "Or drag the yellow part below.",
-                    "Where the moving splat begins, counted from when the last movie starts. The movies are lined up by \(movies.clock == .timecode ? "" : "their ")\(movies.clock.rawValue), and share \(Self.seconds(movies.length))."
+                    "Where the moving splat begins, counted from when the last movie starts. The movies have \(Self.seconds(movies.length)) in common."
                 )
                 moment(
                     "Length", $session.clipLength,
@@ -113,7 +113,7 @@ struct Sidebar: View, SettingControls
                 )
                 check(
                     "Cameras Moved", $session.camerasMove,
-                    session.camerasMove ? "Finds where each camera was at every frame." : "Takes each camera to stand still, and uses only the first lens of each.",
+                    session.camerasMove ? "Calculates the camera pose for every frame." : "Treats each camera as stationary, and uses only its first lens.",
                     "Turn this on if someone held the cameras, even if they tried to stand still. Leave it off for cameras on stands, which are found more exactly that way and may be farther apart. Movies of Gossamer Capture tell by themselves."
                 )
                 Divider()

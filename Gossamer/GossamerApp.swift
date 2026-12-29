@@ -13,7 +13,7 @@ struct GossamerApp: App
                 .onAppear { delegate.session = session }
         }
         .defaultSize(width: 1240, height: 860)
-        .windowToolbarStyle(.expanded)
+        .windowToolbarStyle(.unified(showsTitle: false))
         .commands {
             CommandGroup(replacing: .appInfo) { AboutButton() }
             CommandGroup(replacing: .help) { Link("Gossamer on GitHub", destination: About.repository) }

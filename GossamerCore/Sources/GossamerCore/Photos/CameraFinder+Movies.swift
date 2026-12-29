@@ -20,6 +20,21 @@
         /// `progress` runs from 0 to 1.
         func find(_ movies: MovieSet, rooms: [MovieSet.Room], _ progress: (Double) throws -> Void = { _ in }) throws -> Reconstruction
         {
+            // Lenses of one phone are too close to each other to tell how far away anything is, which this goes by.
+            let first = movies.movies.indices.filter { movies.tracks[$0] == nil }
+            var found = try findFirst(movies.only(first), rooms: first.map { rooms[$0] }, progress)
+            for i in found.shots.indices
+            {
+                found.shots[i].photo = first[found.shots[i].photo]
+            }
+            found.leftOut = found.leftOut.map { LeftOut(photo: first[$0.photo], reason: $0.reason) }
+            found.leftOut += movies.movies.indices.filter { movies.tracks[$0] != nil }.map { LeftOut(photo: $0, reason: .unclear) }
+            return found
+        }
+
+        /// The same, if each movie was filmed with one lens
+        private func findFirst(_ movies: MovieSet, rooms: [MovieSet.Room], _ progress: (Double) throws -> Void) throws -> Reconstruction
+        {
             guard movies.movies.count >= 3 else
             {
                 throw GossamerError.scene("Gossamer needs at least 3 movies")

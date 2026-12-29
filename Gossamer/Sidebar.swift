@@ -116,7 +116,7 @@ struct Sidebar: View, SettingControls
                 )
                 check(
                     "Cameras Moved", $session.camerasMove,
-                    session.camerasMove ? "Finds where each camera was at every frame." : "Takes each camera to stand still.",
+                    session.camerasMove ? "Finds where each camera was at every frame." : "Takes each camera to stand still, and uses only the first lens of each.",
                     "Turn this on if someone held the cameras, even if they tried to stand still. Leave it off for cameras on stands, which are found more exactly that way and may be farther apart. Movies of Gossamer Capture tell by themselves."
                 )
                 Divider()

@@ -24,6 +24,14 @@
             return (heard, .sound)
         }
 
+        /// Only some of the movies, by their numbers
+        func only(_ some: [Int]) throws -> MovieSet
+        {
+            try MovieSet(
+                some.map { movies[$0] }, tracks: some.map { tracks[$0] }, starts: some.map { starts[$0] }, lengths: some.map { lengths[$0] },
+                frameRates: some.map { frameRates[$0] }, clock: clock, nudges: some.map { nudges[$0] })
+        }
+
         /// Turns the time of day at which each started into seconds until the last one did.
         private static func fromLast(_ times: [Double]) -> [Double]
         {

@@ -1,7 +1,7 @@
 # 4D splats in Gossamer: design
 
 **Goal:** drop in 3 or more movies of the same moment, filmed by fixed cameras, and get a `.trigsbin` that plays. All in Swift and Metal, with
-no dependencies but our own MPS-RTMPose and MPS-EfficientTAM. What we measured, and why these parts, is in [4DGS.md](4DGS.md).
+no dependencies but our own MPS-RTMPose and MPS-EfficientTAM, and swift-timecode to show SMPTE timecode. What we measured, and why these parts, is in [4DGS.md](4DGS.md).
 
 Not in this version: moving cameras, views from sides that no camera films, and long takes. 4 cameras and 2 s at 1080p take about 2.6 GB of
 photos in memory, so a take of more than about 10 s needs to be trained in parts.

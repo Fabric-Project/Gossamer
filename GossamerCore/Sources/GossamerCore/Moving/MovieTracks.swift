@@ -5,9 +5,12 @@
     struct MovieTracks
     {
         let length, frameRate: Double
-        /// The time of day at which it starts, in seconds
-        let timecode: Double?
+        /// That of its start
+        let code: MovieTimecode?
         let sound: [Float]
+
+        /// The time of day at which it starts, in seconds
+        var timecode: Double? { code?.start }
 
         /// Reading the sound takes longest, so it can be left out.
         init(_ url: URL, hears: Bool = true) throws
@@ -30,15 +33,14 @@
             {
                 throw failure
             }
-            let code = codes.lazy.compactMap { Self.timecode(asset, $0) }.first
             length = video.length.seconds
             frameRate = Double(video.rate)
-            timecode = code
+            code = codes.lazy.compactMap { Self.timecode(asset, $0, Double(video.rate)) }.first
             sound = try (hears ? sounds : nil).map { try Self.sound(asset, $0) } ?? []
         }
 
-        /// The time of day at which the movie starts, from its timecode track. Sony's own kind isn't one that macOS reads.
-        private static func timecode(_ asset: AVAsset, _ track: AVAssetTrack) -> Double?
+        /// Where the movie starts, from its timecode track. Sony's own kind isn't one that macOS reads.
+        private static func timecode(_ asset: AVAsset, _ track: AVAssetTrack, _ videoRate: Double) -> MovieTimecode?
         {
             nonisolated(unsafe) var format: CMFormatDescription?
             try? Movie.wait { format = try await track.load(.formatDescriptions).first }
@@ -64,7 +66,10 @@
                     continue
                 }
                 let frames = bytes.prefix(4).reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
-                return Double(frames) * CMTimeCodeFormatDescriptionGetFrameDuration(format).seconds
+                let frameDuration = CMTimeCodeFormatDescriptionGetFrameDuration(format)
+                let isDrop = CMTimeCodeFormatDescriptionGetTimeCodeFlags(format) & kCMTimeCodeFlag_DropFrame != 0
+                return MovieTimecode(
+                    start: Double(frames) * frameDuration.seconds, frameDuration: frameDuration, isDrop: isDrop, videoRate: videoRate)
             }
             return nil
         }

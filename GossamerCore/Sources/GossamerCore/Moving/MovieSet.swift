@@ -18,6 +18,8 @@
         public let length: Double
         public let frameRates: [Double]
         public let clock: Clock
+        /// Where each movie starts, for those with timecode
+        let codes: [MovieTimecode?]
 
         /// How many frames later than thought each one started, as someone said who looked
         public let nudges: [Int]
@@ -34,10 +36,11 @@
             let own = movies.indices.flatMap { i in videos[i].map { _ in i } }
             try self.init(
                 own.map { movies[$0] }, tracks: videos.flatMap { $0 }, starts: own.map { starts[$0] }, lengths: own.map { read[$0].length },
-                frameRates: own.map { read[$0].frameRate }, clock: found, nudges: own.map { _ in 0 })
+                frameRates: own.map { read[$0].frameRate }, clock: found, codes: own.map { read[$0].code }, nudges: own.map { _ in 0 })
         }
 
-        init(_ movies: [URL], tracks: [CMPersistentTrackID?], starts: [Double], lengths: [Double], frameRates: [Double], clock: Clock, nudges: [Int]) throws
+        init(_ movies: [URL], tracks: [CMPersistentTrackID?], starts: [Double], lengths: [Double], frameRates: [Double], clock: Clock, codes: [MovieTimecode?],
+            nudges: [Int]) throws
         {
             let length = zip(lengths, starts).map { $0 - $1 }.min()!
             guard length > 0 else
@@ -51,11 +54,18 @@
             self.length = length
             self.frameRates = frameRates
             self.clock = clock
+            self.codes = codes
             self.nudges = nudges
         }
 
         /// How many files there are, for some may have been filmed with several lenses
         public var fileCount: Int { Set(movies).count }
+
+        /// That of the moment at which the last movie starts. If the cameras' clocks differ, by that of the first.
+        public var timecode: MovieTimecode?
+        {
+            movies.indices.lazy.compactMap { codes[$0]?.later(by: starts[$0]) }.first
+        }
 
         /// Only the video that is used, to show frames of it
         public func asset(_ movie: Int) async throws -> AVAsset

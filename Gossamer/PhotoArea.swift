@@ -8,7 +8,7 @@ struct PhotoArea: View
     @Bindable var session: Session
     @State private var columns = 1
     @FocusState private var isFocused: Bool
-    private static let smallest = 96.0, spacing = 6.0, margin = 10.0
+    private static let smallest = 96.0, spacing = 10.0, margin = 12.0
 
     var body: some View
     {
@@ -77,6 +77,7 @@ struct PhotoArea: View
                         columns = max(Int(($0 - 2 * Self.margin + Self.spacing) / (Self.smallest + Self.spacing)), 1)
                     }
                 }
+                .background(Color.mediaBackground)
                 .focusable().focusEffectDisabled().focused($isFocused)
                 .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow], phases: [.down, .repeat]) { press in
                     if [.leftArrow, .rightArrow].contains(press.key)

@@ -8,7 +8,9 @@ let package = Package(
     // Next to Gossamer's own folder
     dependencies: [
         .package(path: "../../../Fabric/MPS-RTMPose"), .package(path: "../../../Fabric/MPS-EfficientTAM"),
-        .package(path: "../../../Fabric/MPS-DepthAnything3")
+        .package(path: "../../../Fabric/MPS-DepthAnything3"),
+        // 3.1.5 needs a newer Swift.
+        .package(url: "https://github.com/orchetect/swift-timecode", "3.1.2"..<"3.1.5")
     ],
     targets: [
         // Shaders ship as source and compile at launch, because `swift build` does not compile .metal files.
@@ -18,7 +20,8 @@ let package = Package(
             dependencies: [
                 "GossamerTracking", .product(name: "MPSRTMPose", package: "MPS-RTMPose", condition: .when(platforms: [.macOS])),
                 .product(name: "MPSEfficientTAM", package: "MPS-EfficientTAM", condition: .when(platforms: [.macOS])),
-                .product(name: "MPSDepthAnything3", package: "MPS-DepthAnything3", condition: .when(platforms: [.macOS]))
+                .product(name: "MPSDepthAnything3", package: "MPS-DepthAnything3", condition: .when(platforms: [.macOS])),
+                .product(name: "SwiftTimecodeCore", package: "swift-timecode", condition: .when(platforms: [.macOS]))
             ],
             resources: [.copy("Shaders")]),
         // Where a phone is while it films. Optimized in debug builds too, for without that an iPhone follows only every fourth frame. All of

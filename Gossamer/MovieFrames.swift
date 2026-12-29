@@ -7,6 +7,8 @@ import SwiftUI
 {
     /// The frame at the pointer
     private(set) var current: CGImage?
+    /// How wide its pictures are for their height, once one is there
+    private(set) var shape: Double?
 
     /// How far into the movie moment 0 is
     private(set) var start: Double
@@ -87,9 +89,19 @@ import SwiftUI
                 if let image = await source?.frame(at: time(next))
                 {
                     current = image
+                    keepShape(of: image)
                 }
             }
             isBusy = false
+        }
+    }
+
+    private func keepShape(of image: CGImage)
+    {
+        let new = Double(image.width) / Double(max(image.height, 1))
+        if new != shape
+        {
+            shape = new
         }
     }
 }

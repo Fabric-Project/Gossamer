@@ -33,8 +33,9 @@ struct MainScreen: View
                     SceneArea(session: session)
                         .overlay(alignment: .bottomLeading) {
                             GeometryReader { area in
-                                Loupe(skimmer: skimmer, frames: session.movieFrames, width: area.size.width).frame(
-                                    maxHeight: .infinity, alignment: .bottomLeading)
+                                Loupe(
+                                    skimmer: skimmer, frames: session.movieFrames, width: area.size.width, timecode: session.movies?.timecode
+                                ).frame(maxHeight: .infinity, alignment: .bottomLeading)
                             }
                         }
                         .frame(maxWidth: .infinity, minHeight: 200, idealHeight: 560, maxHeight: .infinity)

@@ -29,7 +29,7 @@
         {
             try MovieSet(
                 some.map { movies[$0] }, tracks: some.map { tracks[$0] }, starts: some.map { starts[$0] }, lengths: some.map { lengths[$0] },
-                frameRates: some.map { frameRates[$0] }, clock: clock, nudges: some.map { nudges[$0] })
+                frameRates: some.map { frameRates[$0] }, clock: clock, codes: some.map { codes[$0] }, nudges: some.map { nudges[$0] })
         }
 
         /// Turns the time of day at which each started into seconds until the last one did.
@@ -51,7 +51,8 @@
             }
             let least = starts.min()!
             return try? MovieSet(
-                movies, tracks: tracks, starts: starts.map { $0 - least }, lengths: lengths, frameRates: frameRates, clock: clock, nudges: nudges)
+                movies, tracks: tracks, starts: starts.map { $0 - least }, lengths: lengths, frameRates: frameRates, clock: clock, codes: codes,
+                nudges: nudges)
         }
     }
 #endif

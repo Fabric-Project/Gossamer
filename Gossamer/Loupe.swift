@@ -7,6 +7,7 @@ struct Loupe: View
 {
     let skimmer: Skimmer, frames: [MovieFrames]
     let width: Double
+    let timecode: MovieTimecode?
 
     var body: some View
     {
@@ -17,7 +18,7 @@ struct Loupe: View
             let size = CGSize(width: min(side, side * 0.75 * shape), height: min(side / shape, side * 0.75))
             Image(decorative: image, scale: 1).resizable().frame(width: size.width, height: size.height)
                 .overlay(alignment: .bottomTrailing) {
-                    Text(String(format: "%.2f s", place.moment)).font(.caption).monospacedDigit().padding(.horizontal, 6).padding(
+                    Text(timecode?.text(at: place.moment) ?? String(format: "%.2f s", place.moment)).font(.caption).monospacedDigit().padding(.horizontal, 6).padding(
                         .vertical, 2
                     ).background(.regularMaterial, in: Capsule()).padding(6)
                 }

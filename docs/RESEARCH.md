@@ -24,6 +24,7 @@ we measured them. How Gossamer works today is in [Development](DEVELOPMENT.md). 
 | [MVDG](https://arxiv.org/abs/2610.01098) | Tells look-alike sides of a thing apart from VGGT's features, for all photos at once. | Truck's two sides looked alike to us too. | Needs features of VGGT-1B, which we no longer have. Our own checks now place all of Truck. | Abstract read |
 | [ZIPP](https://github.com/xth430/zipp) ([paper](https://arxiv.org/abs/2612.33552), code MIT, weights CC BY-NC 4.0) | Refines a network's cameras to pixel precision. A small CNN runs once per photo, sampled points are aligned around where they should appear, then bundle adjustment. | Replace finding and matching details. ETH3D, pose AUC at 1°: 23.3 to 87.1 from VGGT-Ω. | Starts from a camera and depth for every photo, or from a COLMAP model with points. VGGT-μ gives only cameras. Noncommercial weights, though training takes the authors 74 minutes on one GPU. | README and file formats read |
 | [DMap](https://github.com/cvg/dmap) ([paper](https://arxiv.org/abs/2612.35478), code Apache-2.0, weights noncommercial) | Matches every pixel to 8 to 16 other photos, then solves for cameras and depth together. | Better cameras where there is little texture, and dense points to start training from. | Its matchers are trained on VGGT-Ω, Pi4 or LoopMap, not VGGT-μ. Several networks to port. | README and paper summary read |
+| [dmap-mlx](https://github.com/vanch007/dmap-mlx) (code Apache-2.0, [weights](https://huggingface.co/vanch007/DMap-Pi4-MLX) CC BY-NC 4.0) | DMap on Apple silicon, with MLX and Metal and no PyTorch, starting from Pi4. | Shows what DMap costs on a Mac, and is a reference to check a port of our own against. Its Metal kernels for matching could be a start. | On an M3 Max, 24 photos take 43 to 56 s and 32 take 92 to 94 s, mostly in Pi4 and the matcher's last step, in 3.7 GB. We place all 251 of Truck in 34 s on an M1 Max. Written in Python, with one focal length per camera and no lens distortion. | README and file list read, not run |
 | [Depth Anything 3](https://github.com/ByteDance-Seed/Depth-Anything-3), [MDA](https://github.com/biansy000/MDA) | Cameras and depth from any number of pictures. MDA adds clean edges. | Depth for [splats that move](4DGS.md#better-depth), where they come first. Also the depth that ZIPP needs. | See there. | READMEs read |
 | [VGGT-Ω](https://github.com/facebookresearch/vggt-omega) (noncommercial research license) | Successor of VGGT-1B, with depth. | What ZIPP and DMap start from. | VGGT-μ's authors report better cameras than its, for far less work. Its license rules out commercial use, and its weights need an access request. | License read |
 
@@ -99,6 +100,12 @@ memory would not have helped, since the pixels being blended already stay in reg
 | [LightFuse](https://arxiv.org/abs/2608.29269) | Joins scans taken under different light. | Mixing two shoots of one thing. Less pressing now: much of what we lost there came from the [centers](#the-center-of-each-photo), not the light. | Splits material from light with ray tracing: a research project of its own. | Abstract read |
 | [CoherentGS](https://arxiv.org/abs/2512.10369) | Repairs few and blurry photos with generative networks. | Shaky movies. | Invents detail, and needs two large networks. | Abstract read |
 | [S2D](https://arxiv.org/abs/2603.10893) | One-step diffusion that cleans up renders from few photos. | Sets of 20 to 30 photos. | Invents detail. | Abstract read |
+
+## Surfaces
+
+| | What it does | What it could do for Gossamer | Catch | Status |
+|---|---|---|---|---|
+| [SuGaR](https://github.com/Anttwo/SuGaR) ([paper](https://arxiv.org/abs/2311.12775), CVPR 2024, noncommercial license) | Pulls splats onto the surfaces of the scene while training, makes a mesh from them (Poisson reconstruction), then can tie splats to the mesh and train both together. | Export a mesh, or splats that can be posed, animated and edited through one. | Starts from 7,000 steps of ordinary training, where we take 1,000. Its README says a mesh takes 30 minutes on average on one GPU, before tying splats to it. | README read |
 
 ## Our own ideas
 

@@ -25,6 +25,8 @@ struct GossamerApp: App
                 Button("Save Cameras…") { session.saveCameras() }.disabled(!session.canSaveCameras)
                 Button("Export Splat…") { session.export() }.keyboardShortcut("e").disabled(!session.isFinished || session.draft != nil)
             }
+            SidebarCommands()
+            InspectorCommands()
             CommandMenu("Splat") {
                 RunButton(session: session).keyboardShortcut("r")
                 CancelButton(session: session).keyboardShortcut(".")

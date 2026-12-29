@@ -18,7 +18,7 @@ struct ContentView: View
                 }
                 .toolbar {
                     StatusToolbar(session: session, room: width - 300)
-                    RunToolbar(session: session)
+                    RunToolbar(session: session, placement: .navigation)
                 }
             }
             else

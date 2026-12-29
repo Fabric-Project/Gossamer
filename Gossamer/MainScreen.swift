@@ -7,13 +7,25 @@ struct MainScreen: View
 {
     let session: Session
     @State private var skimmer = Skimmer()
-    /// Of the column in the middle
-    @State private var width = 0.0
+    /// For the status, above the column in the middle
+    @State private var statusRoom = 0.0
+    @State private var columns = NavigationSplitViewVisibility.all
+    @AppStorage("showsInspector") private var showsInspector = true
+
+    private var showsProject: Bool { columns != .detailOnly }
 
     var body: some View
     {
-        NavigationSplitView {
-            ProjectSidebar(session: session).navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 320)
+        NavigationSplitView(columnVisibility: $columns) {
+            ProjectSidebar(session: session).navigationSplitViewColumnWidth(min: 220, ideal: 240, max: 320)
+                .toolbar {
+                    // Pushes the buttons to the edge of the sidebar.
+                    if showsProject
+                    {
+                        ToolbarItem(placement: .primaryAction) { Spacer() }
+                    }
+                    RunToolbar(session: session)
+                }
         } detail: {
             VStack(spacing: 0) {
                 PathBar(session: session)
@@ -39,17 +51,26 @@ struct MainScreen: View
                     .frame(maxWidth: .infinity, minHeight: 150, idealHeight: 330, maxHeight: .infinity)
                 }
             }
-            .onGeometryChange(for: Double.self) { $0.size.width } action: { width = $0 }
-            .toolbar { StatusToolbar(session: session, room: width) }
+            .onGeometryChange(for: Double.self) { $0.size.width } action: { statusRoom = room(above: $0) }
+            .toolbar { StatusToolbar(session: session, room: statusRoom) }
         }
         // Out here it reaches up into the toolbar, which keeps the status centered above the scene.
-        .inspector(isPresented: .constant(true)) {
+        .inspector(isPresented: $showsInspector) {
             // Without this, its texts ask for a height as if they had next to no width, and push the rest out of the window.
             GeometryReader { area in
                 Sidebar(session: session).frame(width: area.size.width, height: area.size.height)
             }
             .inspectorColumnWidth(min: 260, ideal: 270, max: 360)
-            .toolbar { RunToolbar(session: session) }
+            .toolbar { InspectorToolbar(isShown: $showsInspector) }
         }
+    }
+
+    /// Without the project sidebar, its buttons move next to the status. As much stays free on the other side, so that it is centered.
+    /// A closed inspector keeps its room: a status that is too wide while it opens is moved out of sight, and stays there.
+    private func room(above width: Double) -> Double
+    {
+        let buttons = showsProject ? 0.0 : 420
+        let inspector = showsInspector ? 0.0 : 270
+        return width - 40 - buttons - inspector
     }
 }

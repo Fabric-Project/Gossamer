@@ -5,7 +5,11 @@ extension CameraRefiner
 {
     /// Pairs each photo with the ones whose embeddings point in the most similar direction. Photos in `core`, which start
     /// with a camera, are also paired with the most similar ones among themselves. Those with the same number in `apart` never are.
-    public static func similar(_ embeddings: [[Float]], core: [Int] = [], neighbors: Int = 24, apart: [Int?]? = nil) -> [(Int, Int)]
+    /// If `videos` numbers the video that each is from, each also gets its `bridges` best ones of every other video. Else frames of a wide lens may only
+    /// find each other alike, and nothing would tell where that lens was.
+    public static func similar(
+        _ embeddings: [[Float]], core: [Int] = [], neighbors: Int = 24, apart: [Int?]? = nil, videos: [Int]? = nil, bridges: Int = 3
+    ) -> [(Int, Int)]
     {
         let unit = embeddings.map { e -> [Float] in
             let length = e.reduce(0) { $0 + $1 * $1 }.squareRoot()
@@ -23,7 +27,11 @@ extension CameraRefiner
                 return sum
             }
             let ranked = (0..<n).filter { $0 != i && (apart?[i] == nil || apart![i] != apart![$0]) }.sorted { scores[$0] > scores[$1] }
+            let others = videos.map { videos in
+                Set(videos).subtracting([videos[i]]).flatMap { video in ranked.filter { videos[$0] == video }.prefix(bridges) }
+            }
             return Array(ranked.prefix(neighbors)) + (inCore.contains(i) ? ranked.filter(inCore.contains).prefix(neighbors) : [])
+                + (others ?? [])
         }
         return pairs(chosen)
     }

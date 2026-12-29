@@ -119,7 +119,7 @@
                     let some = times[decoded..<min(decoded + capacity - held, times.count)]
                     let info = info
                     let device = device
-                    let new = try await Movie.read(info.url, Array(some)) { try DecodedPhoto($0, info, device: device) }
+                    let new = try await Movie.read(info.url, track: info.track, Array(some)) { try DecodedPhoto($0, info, device: device) }
                     images! += new.map { Frame(photo: $0.value, start: $0.start) }
                     decoded += new.count
                     wake()
@@ -164,7 +164,9 @@
         private func open() async throws -> Bool
         {
             let asset = AVURLAsset(url: info.url)
-            guard let first = times.first, let last = times.last, let track = try await asset.loadTracks(withMediaType: .video).first,
+            guard let first = times.first, let last = times.last, let track = try await asset.loadTracks(withMediaType: .video).first(where: { [info] in
+                    info.track == nil || $0.trackID == info.track
+                }),
                 try await track.load(.preferredTransform).isIdentity, let format = try await track.load(.formatDescriptions).first
             else
             {

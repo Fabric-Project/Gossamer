@@ -30,9 +30,10 @@
             {
                 return []
             }
-            let urls = (0..<used).map { movies.movies[shots[$0].photo] }
+            // LiDAR sits next to the first lens, and matches only its pictures.
+            let urls = (0..<used).map { movies.tracks[shots[$0].photo] == nil ? movies.movies[shots[$0].photo] : nil }
             return try concurrentMap(used) { i in
-                try CaptureFile(urls[i]).flatMap { $0.depth == nil ? nil : $0 }
+                try urls[i].flatMap { CaptureFile($0) }.flatMap { $0.depth == nil ? nil : $0 }
             }
         }
 

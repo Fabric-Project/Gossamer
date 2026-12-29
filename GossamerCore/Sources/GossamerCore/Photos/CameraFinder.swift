@@ -17,6 +17,8 @@ public final class CameraFinder
     public internal(set) var timings: [(part: String, seconds: Double)] = [], log: [String] = []
     /// The network's cameras of the last call, in pixels of the full photos.
     public private(set) var guesses: [(photo: Int, camera: Camera)] = []
+    /// Which video each photo is from, if each has to be tied to all others
+    var videos: [Int]?
 
     /// Starts reading the model in the background, if `photos` need it. Without `isNeeded`, only once it is.
     public init(device: MTLDevice, model: URL, settings: Settings = Settings(), size: Int = 256, photos: [PhotoInfo] = [], isNeeded: Bool = true) throws
@@ -140,7 +142,7 @@ public final class CameraFinder
         else
         {
             let (chosen, embeddings) = try guess(photos, guessing)
-            pairs = CameraRefiner.similar(embeddings, core: chosen, neighbors: settings.neighbors, apart: rigs)
+            pairs = CameraRefiner.similar(embeddings, core: chosen, neighbors: settings.neighbors, apart: rigs, videos: videos)
         }
         let show = { (cameras: [(photo: Int, camera: Camera)], points: [ColmapScene.Point]) in
             guard let watch, poses == nil || !points.isEmpty else

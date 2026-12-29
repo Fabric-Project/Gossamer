@@ -31,16 +31,19 @@
             return times.map { last - $0 }
         }
 
-        /// The same movies, but one of them started `frames` of its frames later than thought. Nil if they then show nothing in common.
+        /// The same movies, but one of them started `frames` of its frames later than thought, with all its lenses. Nil if they then show nothing in common.
         public func nudging(_ movie: Int, by frames: Int) -> MovieSet?
         {
             var starts = starts
-            starts[movie] -= Double(frames) / frameRates[movie]
             var nudges = nudges
-            nudges[movie] += frames
+            for i in movies.indices where movies[i] == movies[movie]
+            {
+                starts[i] -= Double(frames) / frameRates[i]
+                nudges[i] += frames
+            }
             let least = starts.min()!
             return try? MovieSet(
-                movies, starts: starts.map { $0 - least }, lengths: lengths, frameRates: frameRates, clock: clock, nudges: nudges)
+                movies, tracks: tracks, starts: starts.map { $0 - least }, lengths: lengths, frameRates: frameRates, clock: clock, nudges: nudges)
         }
     }
 #endif

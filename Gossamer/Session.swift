@@ -48,11 +48,11 @@ import UniformTypeIdentifiers
             movieFrames =
                 movies.map { set in
                     // Nudging keeps the movies, and only moves some.
-                    let known = set.movies == oldValue?.movies ? movieFrames : []
+                    let known = set.movies == oldValue?.movies && set.tracks == oldValue?.tracks ? movieFrames : []
                     return set.movies.indices.map { i in
                         guard known.indices.contains(i) else
                         {
-                            return MovieFrames(set.movies[i], start: set.starts[i], length: set.lengths[i])
+                            return MovieFrames(set, i)
                         }
                         known[i].move(to: set.starts[i])
                         return known[i]
@@ -222,7 +222,8 @@ import UniformTypeIdentifiers
         {
             return photo.name
         }
-        let isUnique = photos.count { $0.url.lastPathComponent == photo.url.lastPathComponent } == 1
+        // Several lenses of one movie share its name.
+        let isUnique = Set(photos.map(\.url).filter { $0.lastPathComponent == photo.url.lastPathComponent }).count == 1
         return isUnique
             ? photo.url.lastPathComponent : photo.url.deletingLastPathComponent().lastPathComponent + "/" + photo.url.lastPathComponent
     }
@@ -364,6 +365,11 @@ import UniformTypeIdentifiers
         }
         for (movie, frames) in (use.nudges ?? []).enumerated() where frames != 0 && movie < movies?.movies.count ?? 0
         {
+            // All lenses of a movie are nudged together, and only the first has no track.
+            guard movies?.tracks[movie] == nil else
+            {
+                continue
+            }
             movies = movies?.nudging(movie, by: frames) ?? movies
         }
         useSettings(use.settings)

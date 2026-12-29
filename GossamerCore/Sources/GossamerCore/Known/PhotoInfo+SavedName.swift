@@ -10,10 +10,13 @@ extension PhotoInfo
         return url.standardizedFileURL.path + (time.map { String(format: "\(camera)@%.4f.jpg", $0.seconds) } ?? "")
     }
 
+    /// The movie it is from, and which lens
+    var savedMoviePath: String { url.standardizedFileURL.path + (track == nil ? "" : "-second") }
+
     /// The shortest names that still tell all files apart: without the folders that they share
     static func savedNames(_ photos: [PhotoInfo], isMoving: Bool) -> [String]
     {
-        shortNames(photos.map { isMoving ? $0.url.standardizedFileURL.path : $0.savedPath })
+        shortNames(photos.map { isMoving ? $0.savedMoviePath : $0.savedPath })
     }
 
     static func shortNames(_ paths: [String]) -> [String]

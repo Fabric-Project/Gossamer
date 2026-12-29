@@ -28,6 +28,8 @@
             let moments = chosen.map { seconds[$0] } + around
             let infos = chosen.flatMap { all[$0] } + around.flatMap { movies.stills(at: $0, like: stills) }
             let photos = PhotoSet(infos, processor: try ImageProcessor(gpu: refiner.gpu))
+            videos = infos.indices.map { $0 % stills.count }
+            defer { videos = nil }
             let found = Self.resized(
                 try find(photos, guessing: { try progress(0.4 * $0) }, placing: { try progress(0.4 + 0.6 * $0) }))
             return try paths(found, movies.movies.count, moments, used: chosen.count, stills, tracks)
@@ -47,7 +49,9 @@
             frames[0].indices.map { movie in
                 // Frames are asked for by their middle, but the phone's clock counts from when they begin.
                 let half = CMTime(seconds: 0.5 / rates[movie], preferredTimescale: 600_000)
-                let own = frames.map { PhotoInfo(movie: $0[movie].url, time: $0[movie].time! - half, width: $0[movie].width, height: $0[movie].height) }
+                let own = frames.map { $0[movie] }.map {
+                    PhotoInfo(movie: $0.url, track: $0.track, time: $0.time! - half, width: $0.width, height: $0.height)
+                }
                 let poses = Sensed.read(own, poses: true).compactMap { $0?.pose }
                 guard poses.count == frames.count, Set(poses.map(\.way)).count == 1 else
                 {
@@ -97,7 +101,14 @@
                 let own = found.shots.filter { $0.photo % count == movie && $0.photo / count < used }
                 guard own.count * 2 >= used else
                 {
-                    let name = stills[movie].url.lastPathComponent
+                    let name = stills[movie].movieName
+                    if stills[movie].track != nil
+                    { // The phone's first lens does without it.
+                        log.append("\(name): left out, only \(own.count) of \(used) frames placed")
+                        result.leftOut.append(LeftOut(photo: movie, reason: .unclear))
+                        result.paths.append(CameraPath([]))
+                        continue
+                    }
                     throw GossamerError.scene("Gossamer couldn't work out how the camera of \(name) moved")
                 }
                 var shot = own[own.count / 2]
@@ -108,7 +119,7 @@
                 if let track = tracks[movie]
                 {
                     let scale = path.scale(of: track)
-                    log.append(Self.describe(path, track, scale, stills[movie].url.lastPathComponent))
+                    log.append(Self.describe(path, track, scale, stills[movie].movieName))
                     path = path.following(track, scale: scale, reach: Self.reach(path))
                 }
                 result.shots.append(shot)

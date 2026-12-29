@@ -2,7 +2,7 @@ import AVFoundation
 import GossamerCore
 import SwiftUI
 
-/// Small pictures of one movie. Keeps the movie open, and those pictures that were made.
+/// Small pictures of one movie, as one of its lenses saw it. Keeps the movie open, and those pictures that were made.
 @MainActor @Observable final class MovieFrames
 {
     /// The frame at the pointer
@@ -10,26 +10,17 @@ import SwiftUI
 
     /// How far into the movie moment 0 is
     private(set) var start: Double
-    private let strip: AVAssetImageGenerator, single: AVAssetImageGenerator, length: Double
+    private let generators: Task<Generators?, Never>, length: Double
     private let made = NSCache<NSNumber, CGImage>()
     @ObservationIgnored private var wanted: Double?
     @ObservationIgnored private var isBusy = false
 
-    init(_ url: URL, start: Double, length: Double)
+    /// `movie` is its number in `movies`.
+    init(_ movies: MovieSet, _ movie: Int)
     {
-        self.start = start
-        self.length = length
-        let asset = AVURLAsset(url: url)
-        func generator(_ side: Double) -> AVAssetImageGenerator
-        {
-            let new = AVAssetImageGenerator(asset: asset)
-            new.appliesPreferredTrackTransform = true
-            new.dynamicRangePolicy = .forceSDR
-            new.maximumSize = CGSize(width: side, height: side)
-            return new
-        }
-        strip = generator(240)
-        single = generator(900)
+        start = movies.starts[movie]
+        length = movies.lengths[movie]
+        generators = Task.detached { (try? await movies.asset(movie)).map { Generators($0) } }
         made.countLimit = 1500
     }
 
@@ -59,11 +50,14 @@ import SwiftUI
         {
             return known
         }
+        guard let generators = await generators.value else
+        {
+            return nil
+        }
         let tolerance = CMTime(seconds: slack, preferredTimescale: 600_000)
-        strip.requestedTimeToleranceBefore = tolerance
-        strip.requestedTimeToleranceAfter = tolerance
-        nonisolated(unsafe) let generator = strip // It may be used from anywhere
-        guard let image = try? await generator.image(at: time(moment)).image else
+        generators.strip.requestedTimeToleranceBefore = tolerance
+        generators.strip.requestedTimeToleranceAfter = tolerance
+        guard let image = try? await generators.strip.image(at: time(moment)).image else
         {
             return nil
         }
@@ -80,14 +74,14 @@ import SwiftUI
             return
         }
         isBusy = true
-        single.requestedTimeToleranceBefore = .zero
-        single.requestedTimeToleranceAfter = .zero
-        nonisolated(unsafe) let generator = single
         Task {
+            let single = await generators.value?.single
+            single?.requestedTimeToleranceBefore = .zero
+            single?.requestedTimeToleranceAfter = .zero
             while let next = wanted
             {
                 wanted = nil
-                if let image = try? await generator.image(at: time(next)).image
+                if let image = try? await single?.image(at: time(next)).image
                 {
                     current = image
                 }

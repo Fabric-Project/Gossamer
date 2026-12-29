@@ -447,7 +447,7 @@ enum Movie
     }
 
     /// The movie, or only one video of it, for image generators always take the first.
-    private static func asset(_ url: URL, _ id: CMPersistentTrackID?) async throws -> AVAsset
+    static func asset(_ url: URL, _ id: CMPersistentTrackID?) async throws -> AVAsset
     {
         let whole = AVURLAsset(url: url)
         guard let id else

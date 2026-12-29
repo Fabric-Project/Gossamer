@@ -15,7 +15,7 @@ struct CameraKey: Hashable
     {
         let movies = session.movies
         // Of movies, only their start counts, not which part is used.
-        pictures = movies?.movies.map(\.path) ?? session.photos.map(\.id)
+        pictures = movies.map { set in zip(set.movies, set.tracks).map { $0.path + ($1.map { "/\($0)" } ?? "") } } ?? session.photos.map(\.id)
         changed = Set(movies?.movies ?? session.photos.map(\.url)).sorted { $0.path < $1.path }.map {
             (try? FileManager.default.attributesOfItem(atPath: $0.path)[.modificationDate]) as? Date
         }

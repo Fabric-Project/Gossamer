@@ -106,10 +106,15 @@ struct MovieTimeline: View
                 Image(systemName: "plus.magnifyingglass")
             }
             .foregroundStyle(.secondary).help("Zoom in time. Pinching works too.")
-            Text(session.count(movies.movies.count)).foregroundStyle(.secondary).monospacedDigit()
+            Text(count).foregroundStyle(.secondary).monospacedDigit()
         }
         .frame(minHeight: 22)
         .font(.callout).padding(.horizontal, 12).padding(.vertical, 7)
+    }
+
+    private var count: String
+    {
+        session.count(movies.fileCount) + (movies.fileCount < movies.movies.count ? ", \(movies.movies.count) lenses" : "")
     }
 
     private func name(_ i: Int, _ height: Double) -> some View
@@ -127,6 +132,13 @@ struct MovieTimeline: View
                     (Text(photo?.capture == nil ? "" : "\(Image(systemName: CaptureLabel.symbol)) ") + Text(photo.map(session.name) ?? ""))
                         .font(.caption2).lineLimit(1).truncationMode(.head)
                         .padding(.horizontal, 5).padding(.vertical, 1).background(.regularMaterial, in: Capsule()).padding(3)
+                }
+                .overlay(alignment: .topLeading) {
+                    if let lens = session.photos.indices.contains(i) ? session.photos[i].lensName : nil
+                    {
+                        Text(lens.title).font(.caption2.weight(.semibold)).padding(.horizontal, 5).padding(.vertical, 1)
+                            .background(.regularMaterial, in: Capsule()).padding(3)
+                    }
                 }
                 .overlay(alignment: .topTrailing) {
                     if let symbol = status.symbol

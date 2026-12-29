@@ -5,12 +5,12 @@ import Metal
 private let movingUsage = """
     usage: gossamer moving <movies> --model model [--start 0] [--length 2] [--rate 30] [--size 1920|full] [--output splats.trigsbin]
                 [--steps 3000] [--density 0.5] [--degree 0-3] [--fade 0.997] [--depth 0.5] [--lidar off] [--seed 0] [--colors off] [--cameras folder] [--use-cameras folder] [--hold-out n,...] [--score clip folder] [--train off]
-                [--sync auto|sound|timecode|start] [--nudge 0,0,2,...] [--moving-cameras on]
+                [--sync auto|sound|timecode|start] [--nudge 0,0,2,...] [--moving-cameras on] [--lenses all|first]
     Makes a moving splat of at least 3 movies of the same moment, whose cameras stand still. With
     --moving-cameras on, they may have moved, as phones in hands do. --start and --length are in seconds, from when
     the last movie starts. --cameras saves the cameras, and
     --use-cameras takes them from a folder of COLMAP or Gossamer instead of looking for them. --hold-out leaves the nth movies out of training and compares them with renders;
-    they still help to find the cameras. --lidar off leaves out the depth
+    all lenses of a phone. They still help to find the cameras. --lidar off leaves out the depth
     that Gossamer Capture recorded. --score compares renders with cameras that were held out.
     --sync start takes the first frames of all movies as the same moment. --nudge tells for each movie how many frames later than thought it
     started.
@@ -18,7 +18,7 @@ private let movingUsage = """
 
 private let movingOptions: Set<String> = [
     "--model", "--depth", "--lidar", "--start", "--length", "--rate", "--size", "--output", "--steps", "--density", "--degree", "--fade",
-    "--seed", "--colors", "--cameras", "--hold-out", "--score", "--train", "--sync", "--nudge", "--use-cameras", "--moving-cameras"
+    "--seed", "--colors", "--cameras", "--hold-out", "--score", "--train", "--sync", "--nudge", "--use-cameras", "--moving-cameras", "--lenses"
 ]
 
 func makeMovingSplat(_ arguments: [String]) throws
@@ -32,7 +32,7 @@ func makeMovingSplat(_ arguments: [String]) throws
     let start = Date()
     let movies = try lineUp(inputs, values)
     let starts = movies.starts.map { String(format: "%.4f", $0) }.joined(separator: " ")
-    let lined = "\(movies.movies.count) movies share %.1f s, lined up by \(movies.clock.rawValue) in %.1f s: "
+    let lined = "\(movies.fileCount) movies with \(movies.movies.count) lenses share %.1f s, lined up by \(movies.clock.rawValue) in %.1f s: "
     print(String(format: lined, movies.length, Date().timeIntervalSince(start)) + starts)
     let settings = movieSettings(values)
     let known = try values["--use-cameras"].map { try readCameras(URL(fileURLWithPath: $0), movies) }
@@ -40,7 +40,7 @@ func makeMovingSplat(_ arguments: [String]) throws
     let seconds = MovieJob.estimate(movies: movies, settings: settings)
     print(String(format: "%d frames at %.2f per second, estimated %.0f s", job.frameCount, job.frameRate, seconds))
     let found = try job.findCameras()
-    printCameras(found, inputs, Date().timeIntervalSince(start))
+    printCameras(found, try movies.stills(at: 0), Date().timeIntervalSince(start))
     if let path = values["--cameras"]
     {
         var use = SavedCameras.Use()
@@ -100,7 +100,7 @@ private func lineUp(_ inputs: [URL], _ values: [String: String]) throws -> Movie
     {
         fail(movingUsage)
     }
-    var movies = try MovieSet(inputs, by: clock)
+    var movies = try MovieSet(inputs, by: clock, usesAllLenses: values["--lenses"] != "first")
     for (movie, frames) in nudges.enumerated() where frames != 0
     {
         guard let nudged = movies.nudging(movie, by: frames!) else
@@ -140,14 +140,14 @@ private func movieSettings(_ values: [String: String]) -> MovieSettings
     return settings
 }
 
-private func printCameras(_ found: Reconstruction, _ inputs: [URL], _ seconds: Double)
+private func printCameras(_ found: Reconstruction, _ stills: [PhotoInfo], _ seconds: Double)
 {
     print(String(format: "cameras after %.1f s: %d points, median error %.2f px", seconds, found.points.count, found.medianError))
     for shot in found.shots
     {
         let doubt = found.doubt(shot) == nil ? "" : ", may be in the wrong place"
         let colors = String(format: "; colors times %.3f %.3f %.3f", shot.gain.x, shot.gain.y, shot.gain.z)
-        print("  \(inputs[shot.photo].path): \(shot.support) matches" + doubt + colors)
+        print("  \(stills[shot.photo].movieName): \(shot.support) matches" + doubt + colors)
     }
 }
 
@@ -155,7 +155,13 @@ private func trainMovingSplat(
     _ job: MovieJob, _ found: Reconstruction, _ values: [String: String], _ device: MTLDevice, _ start: Date
 ) throws
 {
-    let out = Set((values["--hold-out"] ?? "").split(separator: ",").compactMap { Int($0) }.map { $0 - 1 })
+    var files: [URL] = []
+    for url in job.movies.movies where !files.contains(url)
+    {
+        files.append(url)
+    }
+    let chosen = Set((values["--hold-out"] ?? "").split(separator: ",").compactMap { Int($0) }.map { $0 - 1 })
+    let out = Set(job.movies.movies.indices.filter { chosen.contains(files.firstIndex(of: job.movies.movies[$0])!) })
     let (trainer, held) = try job.makeTrainer(found, holdOut: out)
     let ready = Date().timeIntervalSince(start)
     print(String(format: "ready to train after %.1f s: %d splats, %d of them moving", ready, trainer.splatCount, trainer.movingCount))

@@ -16,7 +16,7 @@ extension KnownCameras
         {
             throw GossamerError.scene("saved cameras can't be used for 360° or fisheye pictures yet")
         }
-        let paths = photos.map { isMoving ? $0.url.standardizedFileURL.path : $0.savedPath }
+        let paths = photos.map { isMoving ? $0.savedMoviePath : $0.savedPath }
         let (places, isGuess) = NameMatcher.match(paths, to: shots.map(\.name))
         guard places.count >= Self.fewest, !isMoving || places.count == photos.count else
         {

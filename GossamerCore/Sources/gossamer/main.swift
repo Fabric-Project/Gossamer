@@ -13,13 +13,18 @@ let usage = """
     usage: gossamer <photos, movies or folders> --model model [--size 1600|full] [--output splats.ply] [--limit photos]
                 [--hold-out 8] [--dssim 1] [--coverage 0.7] [--colmap scene folder] [--images images] [--cameras folder] [--colors off]
                 [--matches fast|balanced|high] [--retries 0|1|2] [--steps count] [--train off] [--lens automatic|normal|fisheye|360]
-                [--frames count] [--degree 0|1|2|3] [--splats count] [--density 0.5]
+                [--frames count] [--degree 0|1|2|3] [--splats count] [--density 0.5] [--lidar off] [--motion off] [--poses off] [--phone on]
+                [--use-cameras folder] [--refine steps]
     --hold-out leaves every nth photo out of training and compares it with a render. --colmap compares the cameras with COLMAP's.
-    --cameras saves the cameras in COLMAP's format. --matches is how many details are compared to find the cameras, and
+    --cameras saves the cameras in COLMAP's format, and --use-cameras takes them from such a folder instead of looking for them. --refine goes
+    on with the finished splat for some more steps. --matches is how many details are compared to find the cameras, and
     --retries how often photos that could not be tied to the rest are placed again. --steps is how long to train, 4 per photo if not given.
     --frames is how many to take of a movie, --degree how much colors may depend on the direction, --splats how many to aim for,
     and --density 0 to 1 a quarter to four times as many as the photos ask for.
+    --lidar off leaves out the depth that Gossamer Capture recorded. --motion off does the same for how the phone moved,
+    and --poses off for where it was, which asks the network instead. --phone on uses the settings of the iPhone app.
     --lens tells what took the photos, if Gossamer doesn't see it itself. --colors off doesn't correct exposure, white balance, vignetting and tone curve.
+    "gossamer moving" makes a moving splat from a few movies of the same moment.
     """
 var arguments = Array(CommandLine.arguments.dropFirst())
 if arguments.first == "dump-network"
@@ -42,6 +47,18 @@ if arguments.first == "dump-network"
     }
     exit(0)
 }
+if arguments.first == "moving"
+{
+    do
+    {
+        try makeMovingSplat(Array(arguments.dropFirst()))
+    }
+    catch
+    {
+        fail("\(error)")
+    }
+    exit(0)
+}
 var values: [String: String] = [:]
 var inputs: [URL] = []
 while let argument = arguments.first
@@ -52,7 +69,8 @@ while let argument = arguments.first
         guard
             [
                 "--model", "--size", "--output", "--limit", "--hold-out", "--dssim", "--coverage", "--colmap", "--images", "--cameras",
-                "--colors", "--matches", "--retries", "--steps", "--density", "--train", "--lens", "--frames", "--degree", "--splats"
+                "--colors", "--matches", "--retries", "--steps", "--density", "--train", "--lens", "--frames", "--degree", "--splats",
+                "--lidar", "--motion", "--poses", "--phone", "--use-cameras", "--refine"
             ].contains(argument),
             let value = arguments.first
         else
@@ -98,12 +116,19 @@ do
     {
         photos = (0..<limit).map { photos[$0 * photos.count / limit] }
     }
-    var settings = SplatSettings()
+    guard [nil, "on"].contains(values["--phone"]) else
+    {
+        fail(usage)
+    }
+    var settings = values["--phone"] == nil ? SplatSettings() : .phone
     if let degree = count("--degree", 0...3)
     {
         settings.training.degree = degree
     }
-    settings.training.splats = count("--splats", 1...)
+    if let splats = count("--splats", 1...)
+    {
+        settings.training.splats = splats
+    }
     let holdOutInterval = count("--hold-out", 2...)
     if let size = values["--size"]
     {
@@ -125,6 +150,30 @@ do
             fail(usage)
         }
         settings.training.learnsCameras = false
+    }
+    if let name = values["--lidar"]
+    {
+        guard name == "off" else
+        {
+            fail(usage)
+        }
+        settings.usesLidar = false
+    }
+    if let name = values["--motion"]
+    {
+        guard name == "off" else
+        {
+            fail(usage)
+        }
+        settings.usesMotion = false
+    }
+    if let name = values["--poses"]
+    {
+        guard name == "off" else
+        {
+            fail(usage)
+        }
+        settings.usesPoses = false
     }
     if let name = values["--matches"]
     {
@@ -153,7 +202,17 @@ do
     }
     print(String(format: "%d photos, estimated %.0f s", photos.count, SplatJob.estimate(photos: photos, settings: settings)))
 
-    let job = try SplatJob(device: device, photos: photos, model: URL(fileURLWithPath: model), settings: settings)
+    let fit = try values["--use-cameras"].flatMap { try KnownCameras.read(in: [URL(fileURLWithPath: $0)])?.fit(photos) }
+    if let fit
+    {
+        print("\(fit.matched) of \(fit.total) photos have a camera in the file" + (fit.isGuess ? ", going by parts of their names" : ""))
+    }
+    else if let path = values["--use-cameras"]
+    {
+        fail("\(path) has no cameras in it")
+    }
+    let job = try SplatJob(
+        device: device, photos: photos, model: URL(fileURLWithPath: model), settings: settings, known: fit?.reconstruction)
     let found = try job.findCameras()
     print(
         job.timings.map { String(format: "\($0.part) %.1f s", $0.seconds) }.joined(separator: ", ")
@@ -201,9 +260,7 @@ do
     }
     if let path = values["--cameras"]
     {
-        try ColmapScene.write(
-            views: found.shots.map { .init(url: photos[$0.photo].url, camera: $0.camera) }, points: found.points,
-            to: URL(fileURLWithPath: path))
+        try found.save(to: URL(fileURLWithPath: path), photos: photos)
     }
     if values["--train"] == "off"
     {
@@ -212,28 +269,41 @@ do
     let wholePhotos = PhotoInfo.wholePhotos(photos, among: Array(photos.indices))
     let heldOut = holdOutInterval.map { interval in stride(from: 0, to: wholePhotos.count, by: interval).flatMap { wholePhotos[$0] } } ?? []
     let (trainer, held) = try job.makeTrainer(found, holdOut: Set(heldOut))
-    try job.train(trainer)
-    print(
-        job.timings.suffix(2).map { String(format: "\($0.part) %.1f s", $0.seconds) }.joined(separator: ", ")
-            + String(format: ", %d splats, GPU memory %.1f GB", trainer.splatCount, Double(device.currentAllocatedSize) / 1e9))
-    if let path = values["--output"]
+    func compare(_ when: String) throws
     {
-        try trainer.write(to: URL(fileURLWithPath: path))
-    }
-    print(String(format: "done after %.1f s", Date().timeIntervalSince(start)))
-    let measuring = Date()
-    let match = try trainer.photoMatch()
-    print(String(format: "photos used for training: PSNR %.2f dB, measured in %.1f s", match, Date().timeIntervalSince(measuring)))
-    if !held.isEmpty
-    {
+        let measuring = Date()
+        let match = try trainer.photoMatch()
+        print(String(format: "\(when): photos used for training: PSNR %.2f dB, measured in %.1f s", match, Date().timeIntervalSince(measuring)))
+        guard !held.isEmpty else
+        {
+            return
+        }
         try trainer.learnControllers()
         let quality = try held.map { ImageQuality(try trainer.render($0), $0.image.photo) }
         let count = Double(quality.count)
         print(
             String(
-                format: "%d held-out photos: PSNR %.2f dB, SSIM %.3f", quality.count, quality.reduce(0) { $0 + $1.psnr } / count,
+                format: "\(when): %d held-out photos: PSNR %.2f dB, SSIM %.3f", quality.count, quality.reduce(0) { $0 + $1.psnr } / count,
                 quality.reduce(0) { $0 + $1.ssim } / count))
     }
+    job.log.filter { $0.hasPrefix("LiDAR") }.forEach { print("  " + $0) }
+    try job.train(trainer)
+    print(
+        job.timings.suffix(2).map { String(format: "\($0.part) %.1f s", $0.seconds) }.joined(separator: ", ")
+            + String(format: ", %d splats, GPU memory %.1f GB", trainer.splatCount, Double(device.currentAllocatedSize) / 1e9))
+    if let steps = count("--refine", 100...)
+    {
+        try compare("before refining")
+        let start = Date()
+        try trainer.refine(steps: steps)
+        print(String(format: "refined for %.1f s", Date().timeIntervalSince(start)))
+    }
+    if let path = values["--output"]
+    {
+        try trainer.write(to: URL(fileURLWithPath: path))
+    }
+    print(String(format: "done after %.1f s", Date().timeIntervalSince(start)))
+    try compare("done")
 }
 catch
 {

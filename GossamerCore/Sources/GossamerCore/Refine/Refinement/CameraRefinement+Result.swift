@@ -5,6 +5,7 @@ extension CameraRefinement
 {
     func makeResult() throws -> CameraRefiner.Result
     {
+        logTurnsFromPhone()
         let solved = try CameraRefiner.triangulate(tracks, cameras, limit: 2).compactMap { $0 }
         let placed = cameras.indices.filter { cameras[$0] != nil }
         let gains = photoGains(solved.map(\.0))
@@ -28,6 +29,20 @@ extension CameraRefinement
             leftOut: CameraRefiner.explain(
                 cameras.indices.filter { cameras[$0] == nil }, details: features.map(\.count), pairs: pairs,
                 matches: candidates.map(\.count)))
+    }
+
+    private func logTurnsFromPhone()
+    {
+        let guide = TurnGuide(layout.shots.map(\.sensed), cameras)
+        let off = cameras.indices.compactMap { i in cameras[i].flatMap { guide.error(of: i, $0) } }.sorted()
+        guard let most = off.last else
+        {
+            return
+        }
+        log.append(
+            String(
+                format: "turned otherwise than the phone says: %.2f median, %.2f at 90%%, %.1f max degrees, of %d photos",
+                off[off.count / 2], off[off.count * 9 / 10], most, off.count))
     }
 
     private func distortion(_ photo: Int) -> Distortion

@@ -42,10 +42,11 @@ final class Builder
         x.dataType == .float32 ? x : graph.cast(x, to: .float32, name: nil)
     }
 
-    func linear(_ x: MPSGraphTensor, _ name: String, _ from: Int, _ to: Int) -> MPSGraphTensor
+    func linear(_ x: MPSGraphTensor, _ name: String, _ from: Int, _ to: Int, bias: Bool = true) -> MPSGraphTensor
     {
         let matrix = graph.transpose(weight(name + ".weight", [to, from]), permutation: [1, 0], name: nil)
-        return graph.addition(graph.matrixMultiplication(primary: x, secondary: matrix, name: nil), weight(name + ".bias", [to]), name: nil)
+        let product = graph.matrixMultiplication(primary: x, secondary: matrix, name: nil)
+        return bias ? graph.addition(product, weight(name + ".bias", [to]), name: nil) : product
     }
 
     /// Exact GELU, x * (1 + erf(x / sqrt 2)) / 2, not the tanh approximation.
@@ -183,6 +184,15 @@ final class Builder
         return gated(add(y, linear(hidden, prefix + "mlp.fc2", 4 * dim, dim), "ls2", 1), 2)
     }
 
+    func attention(_ query: MPSGraphTensor, _ key: MPSGraphTensor, _ value: MPSGraphTensor, scale: Float) -> MPSGraphTensor
+    {
+        guard #available(iOS 18, *) else
+        {
+            preconditionFailure("SplatJob doesn't start on older systems")
+        }
+        return graph.scaledDotProductAttention(query: query, key: key, value: value, mask: nil, scale: scale, name: nil)
+    }
+
     /// A whole transformer block with attention inside each batch entry.
     func block(
         _ x: MPSGraphTensor, _ shape: [Int], prefix: String, epsilon: Float, heads: Int, normalized: Bool = false, turn: Turn? = nil,
@@ -190,8 +200,7 @@ final class Builder
     ) -> MPSGraphTensor
     {
         let (q, k, v) = queries(x, shape, prefix: prefix, epsilon: epsilon, heads: heads, normalized: normalized, turn: turn)
-        let mixed = graph.scaledDotProductAttention(
-            query: q, key: k, value: v, mask: nil, scale: 1 / Float(shape[2] / heads).squareRoot(), name: nil)
+        let mixed = attention(q, k, v, scale: 1 / Float(shape[2] / heads).squareRoot())
         let flat = graph.reshape(graph.transpose(mixed, permutation: [0, 2, 1, 3], name: nil), shape: shape.ns, name: nil)
         return finish(x, attention: flat, prefix: prefix, dim: shape[2], epsilon: epsilon, gates: gates)
     }

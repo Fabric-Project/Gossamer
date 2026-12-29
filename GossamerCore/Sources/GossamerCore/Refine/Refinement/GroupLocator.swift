@@ -14,6 +14,8 @@ struct GroupLocator: Sendable
     let positions: [[SIMD2<Float>]]
     /// Per photo and feature, its point if there is one
     let points: [[SIMD3<Float>?]]
+    /// What the phone knows of how it was turned
+    let guide: TurnGuide
 
     /// Nil if unknown, or clearly right already.
     func locate(_ group: Int) -> LocatedGroup?
@@ -77,7 +79,7 @@ struct GroupLocator: Sendable
         var best: (camera: Camera, inliers: [[Int]])?
         for view in views
         {
-            guard let placed = place(view) else
+            guard let placed = placeByPhone(view) else
             {
                 continue
             }
@@ -89,6 +91,21 @@ struct GroupLocator: Sendable
             }
         }
         return best
+    }
+
+    /// Things can look alike elsewhere too, but the phone knows which way it was turned.
+    private func placeByPhone(_ view: PlacementView) -> (camera: Camera, inliers: [Int])?
+    {
+        let found = place(view)
+        if let found, guide.error(of: view.photo, found.camera) ?? 0 <= 15
+        {
+            return found
+        }
+        guard isKnown[layout.lensOf[view.photo]], let turn = guide.turn(of: view.photo) else
+        {
+            return nil
+        }
+        return CameraPlacement.place(templates[view.photo], turned: turn, points: view.points, positions: view.positions)
     }
 
     private func place(_ view: PlacementView) -> (camera: Camera, inliers: [Int])?

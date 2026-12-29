@@ -1,0 +1,535 @@
+import AVFoundation
+import Combine
+import GossamerCapture
+import GossamerCore
+import UIKit
+
+/// What the window shows and what its buttons do.
+@MainActor final class CaptureModel: ObservableObject
+{
+    /// Whether this iPhone can. Older ones record for a Mac.
+    static let makesSplats = if #available(iOS 18, *) { true } else { false }
+
+    @Published var mode = makesSplats ? Mode.splat : .moving
+    {
+        didSet
+        {
+            if mode == .splat, part != .alone
+            {
+                leaveSession()
+            }
+        }
+    }
+    @Published private(set) var part = Part.alone
+    @Published private(set) var activity = Activity.starting
+    @Published private(set) var cameras: CameraRig.Description?
+    @Published private(set) var settings = RigSettings()
+    /// Something to know, such as that the phone is hot
+    @Published private(set) var note: String?
+    /// The last thing that went wrong
+    @Published var problem: String?
+    @Published private(set) var leaders: [MultipeerLink.Leader] = []
+    @Published private(set) var joined: MultipeerLink.Leader?
+    /// What this phone invites others to, if it leads
+    @Published private(set) var session: MultipeerLink.Session?
+    /// News of other phones, for a few seconds
+    @Published private(set) var notice: String?
+    @Published private(set) var phones: [(id: String, status: RigStatus)] = []
+    @Published private(set) var clockError: Int64?
+    /// See `Rig.State.hasTake`.
+    @Published private(set) var hasTake = false
+    @Published private(set) var takes: [Saved] = []
+    /// Made on this phone. They stay when their movie is deleted.
+    @Published private(set) var splats: [Saved] = []
+    /// What splats are made with. Stays the same from one to the next.
+    @Published var splatOptions = SplatOptions()
+    /// A movie that was just recorded in 3D mode, to make a splat of
+    @Published var fresh: Saved?
+
+    /// Whether LiDAR's distances are drawn over the picture
+    @Published var showsDepth = UserDefaults.standard.bool(forKey: "showsDepth")
+    {
+        didSet
+        {
+            UserDefaults.standard.set(showsDepth, forKey: "showsDepth")
+            recorder.showDepth(showsDepth)
+            if !showsDepth
+            {
+                live.depth = nil
+            }
+        }
+    }
+
+    /// How this phone is called for the others, and in the names of its movies
+    @Published var name: String
+    {
+        didSet
+        {
+            UserDefaults.standard.set(name, forKey: "name")
+            if part != .alone, name != oldValue
+            {
+                connect()
+            }
+        }
+    }
+
+    let live = LiveSight()
+    let camera = CameraRig()
+    private let id: UUID
+    private lazy var recorder = TakeRecorder(camera)
+    private var rig: Rig?
+    private var link: MultipeerLink?
+    private var pulse: Timer?
+    private var dropped = 0
+    private var lastTake: UUID?
+    private let counter = TakeCounter()
+    private var attendance = Attendance()
+    /// Sessions that this phone doesn't want to be asked about again
+    @Published private var declined: Set<String> = []
+
+    static let folder = URL.documentsDirectory.appending(path: "Takes")
+
+    init()
+    {
+        let store = UserDefaults.standard
+        id = store.string(forKey: "phone").flatMap(UUID.init) ?? UUID()
+        store.set(id.uuidString, forKey: "phone")
+        name = store.string(forKey: "name") ?? Self.ownName(id)
+        refresh()
+        UIDevice.current.isBatteryMonitoringEnabled = true
+    }
+
+    // MARK: Cameras
+
+    var isBusy: Bool
+    {
+        switch activity
+        {
+        case .armed, .recording, .saving: true
+        default: false
+        }
+    }
+    var canRecord: Bool { activity == .ready && part != .following && !hasTake }
+
+    func start() async
+    {
+        _ = await CameraRig.askForAccess()
+        #if DEBUG // To find out how near LiDAR can measure, see `DepthProbe`
+            if ProcessInfo.processInfo.environment["GOSSAMER_DEPTH"] != nil
+            {
+                await Task.detached { DepthProbe.run() }.value
+            }
+        #endif
+        recorder.report = { [weak self] event in Task { @MainActor in self?.heard(event) } }
+        recorder.sawDepth = { [weak self] image in
+            nonisolated(unsafe) let image = image
+            Task { @MainActor in if self?.showsDepth == true { self?.live.depth = image } }
+        }
+        recorder.moved = { [weak self] pose in Task { @MainActor in self?.live.moved(pose) } }
+        recorder.showDepth(showsDepth)
+        camera.trouble = { [weak self] text, isOver in
+            Task { @MainActor in
+                self?.note = text
+                if isOver
+                {
+                    self?.recorder.stop()
+                }
+            }
+        }
+        await recorder.warmUp()
+        connect()
+        await startCameras()
+        #if DEBUG // To test on a phone from a Mac: makes a splat of the latest take
+            if ProcessInfo.processInfo.environment["GOSSAMER_SPLAT"] != nil
+            {
+                fresh = takes.first
+                print("[splat] \(takes.first?.url.lastPathComponent ?? "no take")")
+            }
+        #endif
+        #if DEBUG // Records for as many seconds, then prints what happened.
+            if let seconds = ProcessInfo.processInfo.environment["GOSSAMER_RECORD"].flatMap(Double.init)
+            {
+                mode = .moving // Or it would make a splat right away
+                Task {
+                    try? await Task.sleep(for: .seconds(4))
+                    press()
+                    try? await Task.sleep(for: .seconds(seconds))
+                    press()
+                }
+            }
+        #endif
+        pulse = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in Task { @MainActor in self?.tellStatus() } }
+    }
+
+    private func startCameras() async
+    {
+        activity = .starting
+        do
+        {
+            cameras = try await camera.start(settings)
+            activity = .ready
+        }
+        catch
+        {
+            activity = .unavailable(error.localizedDescription)
+        }
+        tellStatus()
+    }
+
+    /// While a splat is made, the cameras would only take memory and heat.
+    func pauseCameras(_ isPaused: Bool)
+    {
+        if isPaused
+        {
+            camera.stop()
+        }
+        else
+        {
+            Task { await startCameras() }
+        }
+    }
+
+    func change(_ settings: RigSettings)
+    {
+        guard settings != self.settings, !isBusy, part != .following else
+        {
+            return
+        }
+        rig?.change(settings)
+    }
+
+    // MARK: Other phones
+
+    /// The session to ask about, unless this phone is in one already
+    var invitation: MultipeerLink.Leader?
+    {
+        guard !isBusy, part != .leading, phones.isEmpty, !leaders.contains(where: { $0.id == joined?.id }) else
+        {
+            return nil
+        }
+        return leaders.first { !declined.contains($0.session.id) }
+    }
+
+    /// What the next take of the session is called
+    var nextTake: Take.Label? { session.map { counter.next(in: $0.name) } }
+
+    /// Invites the phones nearby to record along with this one.
+    func lead(_ name: String)
+    {
+        SessionName.remember(name)
+        part = .leading
+        joined = nil
+        session = MultipeerLink.Session(name: name, id: UUID().uuidString)
+        connect()
+    }
+
+    func renameSession(_ name: String)
+    {
+        guard let old = session, old.name != name else
+        {
+            return
+        }
+        SessionName.remember(name)
+        let new = MultipeerLink.Session(name: name, id: old.id)
+        session = new
+        link?.rename(new)
+    }
+
+    func join(_ leader: MultipeerLink.Leader)
+    {
+        mode = .moving
+        part = .following
+        joined = leader
+        session = nil
+        connect()
+    }
+
+    func decline(_ leader: MultipeerLink.Leader)
+    {
+        declined.insert(leader.session.id)
+    }
+
+    func leaveSession()
+    {
+        joined.map(decline) // Or it would ask right away.
+        part = .alone
+        joined = nil
+        session = nil
+        connect()
+    }
+
+    /// Starts over with the other phones, as this one's part wants it. On its own, it still looks for sessions to join.
+    private func connect()
+    {
+        rig?.stop()
+        link?.stop()
+        leaders = []
+        phones = []
+        attendance = Attendance()
+        clockError = nil
+        hasTake = false
+        UIApplication.shared.isIdleTimerDisabled = part != .alone // It may stand on a tripod until someone else starts.
+        let link = MultipeerLink(role: part == .leading ? .main : .follower, name: name, phone: id, session: session)
+        link.found = { [weak self, weak link] found in
+            Task { @MainActor in
+                if let self, let link, self.link === link
+                {
+                    self.found(found)
+                }
+            }
+        }
+        self.link = link
+        let rig = makeRig(part == .alone ? NoLink() : link)
+        self.rig = rig
+        rig.start()
+        if part != .following
+        {
+            rig.change(settings)
+        }
+        link.start()
+        joined.map(link.join)
+    }
+
+    private func found(_ leaders: [MultipeerLink.Leader])
+    {
+        self.leaders = leaders
+        if let renamed = leaders.first(where: { $0.id == joined?.id })
+        {
+            joined = renamed
+        }
+    }
+
+    private func makeRig(_ link: any RigLink) -> Rig
+    {
+        let rig = Rig(role: part == .following ? .follower : .main, link: link, status: status)
+        rig.takeChanged = { [weak self, camera, recorder] take in
+            guard let take else
+            {
+                recorder.stop()
+                return
+            }
+            let turns = camera.quarterTurns // Waits for the cameras' setup, so not in the main thread
+            Task { @MainActor in self?.follow(take, turns) }
+        }
+        rig.settingsChanged = { [weak self] new in Task { @MainActor in await self?.use(new) } }
+        rig.stateChanged = { [weak self, weak rig] state in
+            Task { @MainActor in
+                if let self, let rig, self.rig === rig // Not from before the phone's part changed
+                {
+                    self.use(state)
+                }
+            }
+        }
+        return rig
+    }
+
+    private func use(_ state: Rig.State)
+    {
+        phones = state.phones.map { ($0.key, $0.value) }.sorted { $0.id < $1.id }
+        clockError = state.clockError
+        hasTake = state.hasTake
+        guard part == .leading else
+        {
+            return
+        }
+        for change in attendance.update(state.phones)
+        {
+            switch change
+            {
+            case .joined(let name): tell("\(name) joined and is in step.")
+            case .left(let name): tell("\(name) left.")
+            }
+        }
+    }
+
+    /// Shows it for a few seconds.
+    private func tell(_ text: String)
+    {
+        notice = text
+        UIAccessibility.post(notification: .announcement, argument: text)
+        if !isBusy // The tap would shake a phone that films.
+        {
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(4))
+            if notice == text
+            {
+                notice = nil
+            }
+        }
+    }
+
+    private func use(_ new: RigSettings) async
+    {
+        guard new != settings else
+        {
+            return
+        }
+        settings = new
+        if !isBusy
+        {
+            await startCameras()
+        }
+    }
+
+    private var status: RigStatus
+    {
+        var status = RigStatus(name: name)
+        status.activity =
+            switch activity
+            {
+            case .starting: .preparing
+            case .ready: .ready
+            case .armed: .armed
+            case .recording: .recording
+            case .saving: .saving
+            case .unavailable: .failed
+            }
+        status.take = lastTake
+        status.freeBytes =
+            (try? URL.documentsDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
+            .volumeAvailableCapacityForImportantUsage ?? 0
+        status.battery = UIDevice.current.batteryLevel >= 0 ? UIDevice.current.batteryLevel : nil
+        status.droppedFrames = dropped
+        if case .unavailable(let reason) = activity
+        {
+            status.note = reason
+        }
+        else
+        {
+            status.note = note
+        }
+        return status
+    }
+
+    private func tellStatus()
+    {
+        rig?.update(status)
+    }
+
+    // MARK: Takes
+
+    /// Starts or ends a take, on all phones if this one leads.
+    func press()
+    {
+        if case .recording = activity
+        {
+            if part == .following
+            {
+                recorder.stop()
+            }
+            else
+            {
+                rig?.endTake()
+            }
+        }
+        else if canRecord
+        {
+            problem = nil
+            rig?.record(as: nextTake)
+        }
+    }
+
+    private func follow(_ take: Rig.LocalTake, _ turns: Int)
+    {
+        guard let cameras, let rig else
+        {
+            return
+        }
+        lastTake = take.take.id
+        take.take.label.map(counter.heard)
+        let phone = TakeRecorder.Phone(
+            id: id, name: name, model: Self.model, isMain: part != .following, sharesName: phones.contains { $0.status.name == name })
+        recorder.follow(take, cameras, phone, quarterTurns: turns, to: Self.folder) { rig.shared(at: $0) }
+    }
+
+    private func heard(_ event: TakeRecorder.Event)
+    {
+        switch event
+        {
+        case .armed:
+            activity = .armed
+            live.forgetWay()
+            UIApplication.shared.isIdleTimerDisabled = true
+        case .recording: activity = .recording(since: Date())
+        case .saved(let url, let dropped):
+            activity = .ready
+            self.dropped = dropped
+            endedHere()
+            if dropped > 0
+            {
+                problem = "\(dropped) frames were lost, because this iPhone couldn't keep up."
+            }
+            refresh()
+            if mode == .splat
+            {
+                fresh = takes.first { $0.url.lastPathComponent == url.lastPathComponent }
+            }
+        case .failed(let reason):
+            activity = cameras == nil ? .unavailable(reason) : .ready
+            problem = reason
+            endedHere()
+        }
+        tellStatus()
+    }
+
+    /// This phone's recording is over, on purpose or not. If this phone leads, so is the take: nothing else would end it for the others,
+    /// and the next one could never start.
+    private func endedHere()
+    {
+        UIApplication.shared.isIdleTimerDisabled = part != .alone
+        if part != .following
+        {
+            rig?.endTake()
+        }
+    }
+
+    func refresh()
+    {
+        let files =
+            (try? FileManager.default.contentsOfDirectory(at: Self.folder, includingPropertiesForKeys: [.fileSizeKey, .creationDateKey]))
+            ?? []
+        let saved = files.filter { ["mov", "ply"].contains($0.pathExtension) }.compactMap { url -> Saved? in
+            guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .creationDateKey]) else
+            {
+                return nil
+            }
+            return Saved(url: url, date: values.creationDate ?? .distantPast, bytes: Int64(values.fileSize ?? 0))
+        }.sorted { $0.date > $1.date }
+        takes = saved.filter { !$0.isSplat }
+        splats = saved.filter(\.isSplat)
+    }
+
+    /// Where the picture of a splat is kept, out of sight of the Files app
+    static func picture(of splat: URL) -> URL
+    {
+        let folder = URL.applicationSupportDirectory.appending(path: "Pictures")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder.appending(path: splat.deletingPathExtension().lastPathComponent + ".png")
+    }
+
+    func delete(_ take: Saved)
+    {
+        try? FileManager.default.removeItem(at: take.url)
+        if take.isSplat
+        {
+            try? FileManager.default.removeItem(at: Self.picture(of: take.url))
+        }
+        refresh()
+    }
+
+    /// What people called the phone in its settings, if Apple lets this app know. Otherwise its model, with a number to tell two of a kind apart.
+    private static func ownName(_ id: UUID) -> String
+    {
+        let name = UIDevice.current.name
+        return name == "iPhone" ? "\(PhoneModel.title(model)) \(id.uuidString.prefix(4))" : name
+    }
+
+    /// Such as "iPhone17,1"
+    private static let model: String = {
+        var system = utsname()
+        uname(&system)
+        return withUnsafeBytes(of: &system.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+    }()
+}

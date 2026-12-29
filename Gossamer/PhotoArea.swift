@@ -1,4 +1,3 @@
-import Charts
 import GossamerCore
 import SwiftUI
 import simd
@@ -16,23 +15,20 @@ struct PhotoArea: View
         let aspect = Self.usualAspect(session.photos)
         let problems = session.problems
         let shown = session.showsProblems ? problems : Array(session.photos.indices)
+        let tiles = PhotoTile.all(shown, of: session.photos)
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                if case .choosing = session.phase
-                {
-                    HStack(spacing: 6) {
-                        Button("Add…", systemImage: "plus") { session.choosePhotos() }.help("Add photos or a movie (⌘O)")
-                        Button("Remove All", systemImage: "trash") { session.startOver() }.help("Remove all photos")
-                    }
-                    .controlSize(.small).disabled(session.isReading)
-                }
-                else if session.found != nil
+                if session.found != nil
                 {
                     Picker("Show", selection: $session.showsProblems) {
                         Text("All \(session.photos.count.formatted())").tag(false)
                         Text("Needs Attention \(problems.count.formatted())").tag(true)
                     }
                     .pickerStyle(.segmented).labelsHidden().fixedSize().disabled(problems.isEmpty && !session.showsProblems)
+                }
+                if let first = session.captures.first
+                {
+                    CaptureLabel(file: first).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer()
                 if session.isReading
@@ -42,18 +38,14 @@ struct PhotoArea: View
                 else if session.found != nil
                 {
                     tally(.used, session.statuses.count { $0 == .used }, "used")
+                    tally(.heldOut, session.heldCount, "held out")
                     tally(
                         .doubtful(.fewPoints), session.statuses.count { if case .doubtful = $0 { true } else { false } }, "used with doubts"
                     )
-                    tally(.heldOut, session.heldCount, "held out")
                     tally(.leftOut(.unclear), session.leftOutCount, "left out")
                 }
                 else
                 {
-                    if !session.unreadable.isEmpty
-                    {
-                        UnreadableButton(names: session.unreadable)
-                    }
                     Text(session.count(session.photos.count)).foregroundStyle(.secondary).monospacedDigit()
                 }
             }
@@ -65,18 +57,22 @@ struct PhotoArea: View
                     LazyVGrid(
                         columns: [GridItem(.adaptive(minimum: Self.smallest, maximum: 140), spacing: Self.spacing)], spacing: Self.spacing
                     ) {
-                        ForEach(shown, id: \.self) { i in
-                            if session.photos.indices.contains(i)
+                        ForEach(tiles, id: \.self) { tile in
+                            if session.photos.indices.contains(tile.photo)
                             { // SwiftUI may still draw photos that are gone.
-                                let photo = session.photos[i]
+                                let photo = session.photos[tile.photo]
                                 Button {
-                                    session.select(i)
+                                    session.select(tile.photo)
                                 } label: {
-                                    Color.clear.aspectRatio(aspect, contentMode: .fit).overlay {
-                                        Thumbnail(photo: photo, status: session.status(i), isSelected: session.selection == i).id(photo.id)
-                                    }.contentShape(Rectangle())
+                                    Color.clear.aspectRatio(aspect, contentMode: .fit)
+                                        .overlay {
+                                            Thumbnail(
+                                                photo: photo, status: session.status(tile.photo),
+                                                isSelected: session.selection == tile.photo, isDepth: tile.isDepth
+                                            ).id(photo.id)
+                                        }.contentShape(Rectangle())
                                 }
-                                .buttonStyle(.plain).id(i)
+                                .buttonStyle(.plain).id(tile)
                             }
                         }
                     }
@@ -89,7 +85,18 @@ struct PhotoArea: View
                 }
                 .focusable().focusEffectDisabled().focused($isFocused)
                 .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow], phases: [.down, .repeat]) { press in
-                    session.move(press.key == .leftArrow ? -1 : press.key == .rightArrow ? 1 : press.key == .upArrow ? -columns : columns)
+                    if [.leftArrow, .rightArrow].contains(press.key)
+                    {
+                        session.move(press.key == .leftArrow ? -1 : 1)
+                        return .handled
+                    }
+                    // To the photo in the row above or below
+                    let at = tiles.firstIndex { $0.photo == session.selection } ?? 0
+                    let next = at + (press.key == .upArrow ? -columns : columns)
+                    if tiles.indices.contains(next)
+                    {
+                        session.select(tiles[next].photo)
+                    }
                     return .handled
                 }
                 .onAppear { isFocused = true }
@@ -99,7 +106,7 @@ struct PhotoArea: View
                         return
                     }
                     isFocused = true
-                    withAnimation { reader.scrollTo(i) }
+                    withAnimation { reader.scrollTo(PhotoTile(photo: i)) }
                 }
             }
         }

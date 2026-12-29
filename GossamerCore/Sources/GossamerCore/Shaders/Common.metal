@@ -19,6 +19,8 @@ struct Uniforms {
     float coverage;          // Scales the squared radius of the ellipse that decides which tiles list a splat.
     uint splatCount, pairCount, degree;
     uint sliceLength;        // Longer tile lists are cut into slices of this many splats.
+    float time;              // Seconds into the clip at which the photo was taken.
+    float nearness;          // Above 0, a splat's color is (nearness / depth, 0, 0) instead of its own.
 };
 
 struct Splat {
@@ -30,6 +32,29 @@ struct Splat {
 static_assert(sizeof(Splat) == kSplatFloats * 4, "Splat must match Splat.floats in Swift");
 
 struct Rest { packed_float3 c[kRestCoefficients]; };
+
+/// How a splat moves and when it shows: position + velocity * (t - time), and a Gaussian fade around `time`.
+struct Motion {
+    packed_float3 velocity;
+    float time, logDuration;
+};
+constant uint kMotionFloats = 5;
+constant float kStill = 5; // Splats with a longer log duration never move or fade.
+
+struct Moved {
+    Splat splat;
+    float dt, inverseVariance; // 0 for still splats
+};
+
+/// The splat as it is at the view's time.
+static inline Moved moveSplat(constant Uniforms& u, Splat s, Motion m) {
+    if (m.logDuration > kStill) return { s, 0, 0 };
+    float dt = u.time - m.time, inverseVariance = exp(-2 * m.logDuration);
+    s.position = float3(s.position) + dt * float3(m.velocity);
+    float opacity = clamp(exp(-0.5f * dt * dt * inverseVariance) / (1 + exp(-s.opacityLogit)), 1e-12f, 1 - 1e-6f);
+    s.opacityLogit = log(opacity / (1 - opacity));
+    return { s, dt, inverseVariance };
+}
 
 struct Projected {
     packed_float2 mean;
@@ -196,6 +221,12 @@ static inline SplatGradient splatGradient(constant Uniforms& u, Splat s, device 
     g.opacityLogit = sums.e / flat.opacity * opacity * (1 - opacity);
 
     g.color = select(float3(0), float3(sums.color), float3(flat.color) > 0);
+    if (u.nearness > 0) {
+        g.position -= g.color.x * u.nearness / (v.t.z * v.t.z) * u.row2.xyz;
+        g.color = 0;
+        g.direction = float3(0, 0, 1);
+        return g;
+    }
     float3 offset = float3(s.position) - u.eye.xyz;
     float inverseDistance = 1 / length(offset);
     g.direction = offset * inverseDistance;
@@ -207,4 +238,15 @@ static inline SplatGradient splatGradient(constant Uniforms& u, Splat s, device 
         g.position += (dDirection - g.direction * dot(g.direction, dDirection)) * inverseDistance;
     }
     return g;
+}
+
+struct MotionGradient { float3 velocity; float time, logDuration; };
+
+/// Turns the gradient of a moved splat into that of the splat itself, and of its motion.
+static inline MotionGradient motionGradient(thread SplatGradient& g, Splat s, Motion m, Moved moved) {
+    if (moved.inverseVariance == 0) return { 0, 0, 0 };
+    float byLogOpacity = g.opacityLogit * (1 + exp(moved.splat.opacityLogit)); // Divided by 1 - opacity
+    g.opacityLogit = byLogOpacity / (1 + exp(s.opacityLogit));
+    float slope = moved.dt * moved.inverseVariance;
+    return { g.position * moved.dt, byLogOpacity * slope - dot(g.position, float3(m.velocity)), byLogOpacity * slope * moved.dt };
 }

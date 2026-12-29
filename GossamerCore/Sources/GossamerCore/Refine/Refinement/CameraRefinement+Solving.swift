@@ -13,17 +13,19 @@ extension CameraRefinement
         }
         try connect()
         log.append("\(features.map(\.count).reduce(0, +) / layout.shots.count) features per photo, \(pairs.count) pairs")
-        try solve(Self.approximateRounds, share: 0.6...0.62)
+        // With all photos in it, this is most of the work. What follows makes it exact.
+        let rough = isPosed && layout.shots.count > 30 ? 5 : 30
+        try solve(Self.approximateRounds, iterations: rough, share: 0.6...0.62)
         if bends
         {
             try dropSmallDistortions()
             try reconnect()
-            try solve([(12, 3), (5, 1.5)], share: 0.62...0.64)
+            try solve([(12, 3), (5, 1.5)], iterations: rough, share: 0.62...0.64)
         }
         let given = startCameras.count { $0 != nil }
-        let loose = try release(limit: 5, keepsGroups: true)
-        log.append("kept \(given - loose) of \(given) given cameras")
-        if loose > 0
+        looseCount = try release(limit: 5, keepsGroups: true)
+        log.append("kept \(given - looseCount) of \(given) given cameras")
+        if looseCount > 0
         {
             try connect()
             try solve([(5, 1.5)], share: 0.64...0.65)

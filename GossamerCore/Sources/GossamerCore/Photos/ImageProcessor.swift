@@ -58,6 +58,8 @@ final class ImageProcessor
                         u.circle = [lens.middle.x, lens.middle.y, min(lens.radius, 1e9), 0]
                     }
                 }
+                u.rowLength = UInt32(photo.rowLength)
+                u.isBlueFirst = photo.isBlueFirst ? 1 : 0
                 let colors = try photo.space.flatMap { try table(for: $0) }
                 if colors != nil
                 {

@@ -12,4 +12,5 @@ struct ResampleUniforms
     var isBicubic: UInt32, correctsLens: UInt32 = 0, tableSize: UInt32 = 0, keepsMask: UInt32 = 0
     var side = matrix_identity_float3x3
     var circle = SIMD4<Float>.zero
+    var rowLength: UInt32 = 0, isBlueFirst: UInt32 = 0 // A row is as long as `stored` if 0.
 }

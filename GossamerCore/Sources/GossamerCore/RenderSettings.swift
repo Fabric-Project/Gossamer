@@ -15,6 +15,8 @@ public struct RenderSettings: Sendable
 
     /// Tiles with more splats than this are worked on in parallel slices. Only affects speed.
     var sliceLength = 512
+    /// Above 0, shows this divided by depth in red, instead of colors.
+    var nearness: Float = 0
 
     public init() {}
 }

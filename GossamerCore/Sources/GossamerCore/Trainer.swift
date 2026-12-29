@@ -10,26 +10,33 @@ public final class Trainer
     let gpu: GPU
     let rasterizer: Rasterizer
     private let processor: ImageProcessor
-    let state: TrainingState
+    private(set) var state: TrainingState
     private let loss: Loss
     private let optimizer: Optimizer
     private let detail: Detail
     /// One per iteration so far, except the one the GPU works on
     private var losses: [Double] = []
     private var lastBatch = 0
-    private let schedule: Schedule
+    private var schedule: Schedule
+    /// Steps of earlier rounds
+    private var stepsDone = 0
+    /// See `Reconstruction.origin`.
+    var origin: Placement?
     private let radius: Float
     /// Every photo at 1/1, 1/2 and 1/4 size.
     private let targets: [[Target]]
+    /// Nearness that some cameras should see, see `Loss.encodeDepthGradient`, and what it is multiplied by
+    private let depths: [(target: Target, nearness: Float)]
     /// How many splats to aim for, once known
     private var goal: Int?
+    private let most: Int
     /// How many there were after the last restructuring
     private var restructured = 0
     private var random: SeededRandom
     private var stack: [Int] = []
     private var averages: MTLBuffer?
     /// If `learnsCameras`
-    let cameras: PPISP?
+    private(set) var cameras: PPISP?
     private let fisheyeLenses: Set<Int>
     private var controllers: [Int: PPISPController] = [:]
     private var lensNumbers: [PhotoInfo.Lens: Int] = [:]
@@ -52,10 +59,17 @@ public final class Trainer
         }
     }
 
-    init(gpu: GPU, photos: [TrainingPhoto], points: [ColmapScene.Point], options: TrainingOptions) throws
+    convenience init(gpu: GPU, photos: [TrainingPhoto], points: [ColmapScene.Point], options: TrainingOptions) throws
+    {
+        try self.init(gpu: gpu, photos: photos, splats: initialSplats(points), motion: nil, options: options)
+    }
+
+    init(gpu: GPU, photos: [TrainingPhoto], splats: [Splat], motion: [Motion]?, depths maps: [DepthMap] = [], options: TrainingOptions)
+        throws
     {
         self.options = options
-        goal = options.splats
+        goal = options.splats.map { min($0, options.mostSplats ?? .max) }
+        most = options.mostSplats ?? .max
         schedule = Schedule(iterations: max(options.steps, 1000), maxDegree: min(max(options.degree, 0), 3))
         self.gpu = gpu
         processor = try ImageProcessor(gpu: gpu)
@@ -63,7 +77,7 @@ public final class Trainer
         loss = try Loss(gpu: gpu)
         optimizer = try Optimizer(gpu: gpu)
         detail = try Detail(gpu: gpu)
-        radius = ColmapScene.radius(of: photos.map(\.camera))
+        radius = photos.isEmpty ? 1 : ColmapScene.radius(of: photos.map(\.camera))
         random = SeededRandom(state: options.seed)
         let images = photos.map(\.image)
         let levels = [images, try processor.shrink(images, by: 2), try processor.shrink(images, by: 4)]
@@ -87,10 +101,34 @@ public final class Trainer
             options.learnsCameras
             ? try PPISP(gpu: gpu, lenses: wholes.map(\.lens), start: wholes.flatMap { PPISP.photo(matching: $0.gain) }) : nil
         fisheyeLenses = Set(photos.filter { $0.fisheye != nil }.map(\.lens))
-        state = try TrainingState(device: gpu.device, geometry: initialSplats(points).flatMap(\.floats), rest: nil, step: 0)
+        depths =
+            try options.depth > 0
+            ? maps.compactMap { map in
+                guard let (values, nearness) = map.target() else
+                {
+                    return nil
+                }
+                guard let buffer = gpu.device.makeBuffer(bytes: values, length: values.count * 4) else
+                {
+                    throw GossamerError.gpu("no memory for depth")
+                }
+                return (Target(photo: 0, lens: 0, exposure: 0, camera: map.camera, pixels: buffer), nearness)
+            } : []
+        state = try TrainingState(device: gpu.device, geometry: splats.flatMap(\.floats), rest: nil, motion: motion, step: 0)
     }
 
     public var splatCount: Int { state.model.count }
+    var photoCount: Int { targets.count }
+
+    /// Goes on from other splats, as if there had been no steps yet.
+    func replace(_ state: TrainingState, cameras: PPISP?)
+    {
+        self.state = state
+        self.cameras = cameras
+        averages = nil
+        controllers = [:]
+        stepsDone = 0
+    }
 
     /// Milliseconds of GPU time per stage so far. Only recorded while training with `profile`.
     public var stageMilliseconds: [String: Double]
@@ -105,6 +143,7 @@ public final class Trainer
         gpu.isDeferred = !profile
         defer { gpu.isDeferred = false }
         let start = Date()
+        defer { stepsDone += schedule.iterations - 1 }
         for i in 1..<schedule.iterations
         {
             try autoreleasepool { try step(i) } // Or replaced buffers stay until training ends
@@ -116,6 +155,15 @@ public final class Trainer
         try gpu.commit(wait: true)
         noteLoss()
         applyAverages()
+    }
+
+    /// Goes on with a trained splat for some steps, at full size and in small moves. The number of splats stays as it is. If `progress` throws,
+    /// the splat is as good as it was by then.
+    public func refine(steps: Int, progress: (TrainingProgress) throws -> Void = { _ in }) throws
+    {
+        schedule = Schedule(iterations: max(steps, 100) + 1, maxDegree: schedule.maxDegree, refines: true)
+        averages = nil
+        try train(progress: progress)
     }
 
     /// Mean loss of the last `count` iterations.
@@ -139,10 +187,15 @@ public final class Trainer
     {
         let level = schedule.downscale(i).trailingZeroBitCount
         let batch = nextBatch(schedule.batch(i)).map { targets[$0][level] }
+        let depth = depths.randomElement(using: &random)
+        let slots = batch.count + (depth == nil ? 0 : 1)
         var passes = try batch.enumerated().map { slot, target in
             try rasterizer.encodeProjection(
-                state.model, camera: target.camera, degree: schedule.degree(i), settings: options.renderSettings, slot: slot,
-                slots: batch.count)
+                state.model, camera: target.camera, degree: schedule.degree(i), settings: options.renderSettings, slot: slot, slots: slots)
+        }
+        if let depth
+        {
+            passes.append(try encodeProjection(depth, slots: slots))
         }
         try gpu.commit(wait: true)
         noteLoss()
@@ -153,7 +206,11 @@ public final class Trainer
             passes[slot].collectsStatistics = schedule.collectsDensityStatistics(i)
         }
         let images = try rasterizer.encodeRender(&passes)
-        let gradients = try batch.indices.map { try encodeLoss(of: images[$0], batch[$0], slot: $0) }
+        var gradients = try batch.indices.map { try encodeLoss(of: images[$0], batch[$0], slot: $0) }
+        if let depth
+        {
+            gradients.append(try encodeDepthLoss(of: images[batch.count], depth.target, slot: batch.count))
+        }
         _ = try rasterizer.encodeBackward(passes, imageGradients: gradients)
         if schedule.collectsDetailStatistics(i)
         {
@@ -162,9 +219,14 @@ public final class Trainer
                 try encodeDetail(passes[slot], batch[slot], imageGradient: gradients[slot])
             }
         }
+        var penalties = schedule.penalties(i)
+        if schedule.fades(i)
+        {
+            penalties.fade = options.fade
+        }
         try optimizer.encodeStep(
-            state, passes: passes, rasterizer: rasterizer, step: i, rates: schedule.rates(i, radius: radius),
-            penalties: schedule.penalties(i), collectsStatistics: schedule.collectsDensityStatistics(i))
+            state, passes: passes, rasterizer: rasterizer, step: stepsDone + i, rates: schedule.rates(i, radius: radius),
+            penalties: penalties, collectsStatistics: schedule.collectsDensityStatistics(i))
         if let averages
         {
             try optimizer.encodeAverages(state.model, into: averages, decay: schedule.averagingDecay)
@@ -208,13 +270,29 @@ public final class Trainer
             seed: UInt32.random(in: 0...UInt32.max, using: &random))
     }
 
+    private func encodeProjection(_ depth: (target: Target, nearness: Float), slots: Int) throws -> Rasterizer.Pass
+    {
+        var settings = options.renderSettings
+        settings.background = .zero
+        settings.nearness = depth.nearness
+        return try rasterizer.encodeProjection(
+            state.model, camera: depth.target.camera, degree: 0, settings: settings, slot: slots - 1, slots: slots)
+    }
+
+    /// The same as `encodeLoss` for a depth map
+    private func encodeDepthLoss(of image: MTLBuffer, _ target: Target, slot: Int) throws -> MTLBuffer
+    {
+        try loss.encodeDepthGradient(
+            image: image, target: target.pixels, pixels: target.camera.width * target.camera.height, weight: options.depth, slot: slot)
+    }
+
     /// Changes the number of splats. The GPU must be idle.
     private func carryOut(_ event: Schedule.Event, step: Int) throws
     {
         switch event
         {
         case .structure:
-            try Densifier.restructure(state, step: step, radius: radius, removing: 0.25, atMost: goal ?? .max)
+            try Densifier.restructure(state, step: step, radius: radius, removing: 0.25, atMost: goal ?? most)
             restructured = splatCount
         case .longAxisSplit: try splitLongAxes(step: step)
         case .opacityDecay: Densifier.decayOpacity(state, step: step)
@@ -228,7 +306,7 @@ public final class Trainer
         let left = schedule.splitsLeft(step)
         let growth = goal.map { pow(max(Double($0) / Double(max(splatCount, 1)), 1), 1 / Double(left)) } ?? 1
         let atLeast = growth > 1 ? Int(Double(splatCount) * growth) : 0
-        try Densifier.splitLongAxes(state, step: step, atLeast: atLeast, atMost: goal ?? .max)
+        try Densifier.splitLongAxes(state, step: step, atLeast: atLeast, atMost: goal ?? most)
         if left == 5, options.splats == nil, options.density != 0.5
         {
             goal = goalForDensity()
@@ -242,8 +320,8 @@ public final class Trainer
         let usual = 1.2 * Double(splatCount) * Double(splatCount) / Double(max(restructured, 1))
         // Training takes about 2 KB per splat, and for a moment some more.
         let others = Double(gpu.device.currentAllocatedSize) - 2000 * Double(splatCount)
-        let most = (0.8 * Double(gpu.device.recommendedMaxWorkingSetSize) - others) / 2200
-        return Int(min(usual * TrainingOptions.splatShare(density: options.density), max(most, usual)))
+        let room = (0.8 * Double(gpu.device.recommendedMaxWorkingSetSize) - others) / 2200
+        return min(Int(min(usual * TrainingOptions.splatShare(density: options.density), max(room, usual))), most)
     }
 
     /// Uses the averaged scales and opacities, which are less noisy than the last ones.

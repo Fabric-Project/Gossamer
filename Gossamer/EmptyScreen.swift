@@ -1,4 +1,3 @@
-import Charts
 import GossamerCore
 import SwiftUI
 import simd
@@ -16,6 +15,8 @@ struct EmptyScreen: View
                 "Use 50 or more photos of one place or thing, taken from all around it, that overlap a lot. Or walk around it slowly with a movie camera."
             )
             .foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 380)
+            Text("For a splat that moves, drop 3 or more movies of the same moment, from cameras on stands or in hands. Leave their sound on, or start them all together.")
+                .foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 380)
             if session.isReading
             {
                 ReadingProgress(session: session).frame(width: 260)

@@ -1,16 +1,16 @@
-import Charts
 import GossamerCore
 import SwiftUI
 import simd
 
 extension SplatStep
 {
-    var title: String
+    /// `isKnown` if the cameras were there from the start, `refines` if the phone recorded the cameras already
+    func title(refines: Bool, isKnown: Bool = false) -> String
     {
         switch self
         {
-        case .findingCameras: "Finding cameras"
-        case .placingPhotos: "Placing photos"
+        case .findingCameras: isKnown ? "Checking cameras" : refines ? "Cameras from the iPhone" : "Finding cameras"
+        case .placingPhotos: isKnown ? "Preparing photos" : refines ? "Refining cameras" : "Placing photos"
         case .training: "Training"
         }
     }

@@ -1,9 +1,8 @@
-import Charts
 import GossamerCore
 import SwiftUI
 import simd
 
-/// The same in one line, for the bar above the photos.
+/// The same in one line, for the bar above the photos or movies.
 struct ReadingBar: View
 {
     let session: Session

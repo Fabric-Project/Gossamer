@@ -1,7 +1,6 @@
 import Charts
 import GossamerCore
 import SwiftUI
-import simd
 
 /// How the splat got closer to its photos.
 struct LossGraph: View

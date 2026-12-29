@@ -16,7 +16,8 @@ final class FeatureFinder
     private static let threadsPerGroup = 32, histogramSize = 128
 
     private let gpu: GPU
-    private let brightness, blur, halve, extrema, orientations, descriptors: MTLComputePipelineState
+    private let brightness, blur, halve, extrema, orientations, descriptors, shapes, slantedOrientations,
+        slantedDescriptors: MTLComputePipelineState
 
     init(gpu: GPU) throws
     {
@@ -31,18 +32,32 @@ final class FeatureFinder
         extrema = try pipeline("extrema")
         orientations = try pipeline("orientations")
         descriptors = try pipeline("descriptors")
+        shapes = try pipeline("shapes")
+        slantedOrientations = try pipeline("slantedOrientations")
+        slantedDescriptors = try pipeline("slantedDescriptors")
     }
 
     /// At most `limit` features per photo. Large ones are the most reliable, but the largest of a photo may all sit in one
     /// busy texture. So every part of the photo first gives its largest one, then its second largest, and so on.
-    func find(_ images: [PixelImage], limit: Int = 8192) throws -> [Features]
+    /// `contrast` is the least a feature must stand out, as a share of the brightest. `slanted` recognizes surfaces from other sides, but
+    /// takes several times as long. `keeps` may leave some out by where they are in which image.
+    func find(
+        _ images: [PixelImage], limit: Int = 8192, contrast: Float = 0.02 / 3, slanted: Bool = false,
+        where keeps: ((Int, SIMD2<Float>) -> Bool)? = nil
+    ) throws -> [Features]
     {
         try stride(from: 0, to: images.count, by: Self.atOnce).flatMap { start in
-            try autoreleasepool { try findTogether(Array(images[start..<min(start + Self.atOnce, images.count)]), limit) }
+            try autoreleasepool {
+                try findTogether(Array(images[start..<min(start + Self.atOnce, images.count)]), limit, contrast, slanted) { i, at in
+                    keeps?(start + i, at) ?? true
+                }
+            }
         }
     }
 
-    private func findTogether(_ images: [PixelImage], _ limit: Int) throws -> [Features]
+    private func findTogether(
+        _ images: [PixelImage], _ limit: Int, _ contrast: Float, _ slanted: Bool, _ keeps: (Int, SIMD2<Float>) -> Bool
+    ) throws -> [Features]
     {
         // Small photos are doubled first, which finds many more small features.
         let zooms = images.map { max($0.width, $0.height) <= 1600 ? 2 : 1 }
@@ -50,16 +65,40 @@ final class FeatureFinder
         let pyramids = try octaves.enumerated().map { slot, list in
             try buffer("pyramid", slot, list.reduce(0) { $0 + Int($1.width * $1.height) } * (Self.levels + 3) * 4)
         }
-        let all = try findKeypoints(images, zooms, octaves, pyramids)
+        let all = try findKeypoints(images, zooms, octaves, pyramids, contrast)
         var chosen = images.indices.map { index in
-            Self.choose(all[index], limit, longestSide: max(images[index].width, images[index].height) * zooms[index])
+            let kept = all[index].filter { keeps(index, Self.position($0) / Float(zooms[index])) }
+            return Self.choose(kept, limit, longestSide: max(images[index].width, images[index].height) * zooms[index])
         }
+        var forms = slanted ? try findShapes(chosen, octaves, pyramids) : []
         let angles = try chosen.indices.map { try buffer("angles", $0, chosen[$0].count * 8) }
-        try describe("orient features", orientations, chosen, octaves, pyramids, into: angles)
-        chosen = zip(chosen, angles).map { Array(Self.oriented($0, $1).prefix(limit)) }
+        try describe("orient features", slanted ? slantedOrientations : orientations, chosen, octaves, pyramids, forms, into: angles)
+        for i in chosen.indices
+        {
+            let oriented = Self.oriented(chosen[i], angles[i]).prefix(limit)
+            chosen[i] = oriented.map(\.keypoint)
+            if slanted
+            {
+                forms[i] = oriented.map { forms[i][$0.place] }
+            }
+        }
         let bytes = try chosen.indices.map { try buffer("descriptors", $0, chosen[$0].count * Features.descriptorSize) }
-        try describe("describe features", descriptors, chosen, octaves, pyramids, into: bytes)
+        try describe("describe features", slanted ? slantedDescriptors : descriptors, chosen, octaves, pyramids, forms, into: bytes)
         return images.indices.map { Self.features(images[$0], zoom: zooms[$0], chosen[$0], bytes[$0]) }
+    }
+
+    /// Per keypoint, how a round detail there would look from the side it is seen from
+    private func findShapes(_ keypoints: [[Keypoint]], _ octaves: [[Octave]], _ pyramids: [MTLBuffer]) throws -> [[SIMD4<Float>]]
+    {
+        let found = try keypoints.indices.map { try buffer("shapes", $0, keypoints[$0].count * 16) }
+        try describe("shape features", shapes, keypoints, octaves, pyramids, into: found)
+        return keypoints.indices.map { found[$0].array(of: SIMD4<Float>.self, count: keypoints[$0].count) }
+    }
+
+    /// In pixels of the photo, once divided by how much it was enlarged
+    private static func position(_ keypoint: Keypoint) -> SIMD2<Float>
+    {
+        SIMD2(keypoint.x, keypoint.y) * Float(1 << keypoint.octave) + 0.5
     }
 
     private func buffer(_ name: String, _ slot: Int, _ length: Int) throws -> MTLBuffer
@@ -68,8 +107,8 @@ final class FeatureFinder
     }
 
     /// All places that stand out, in any order
-    private func findKeypoints(_ images: [PixelImage], _ zooms: [Int], _ octaves: [[Octave]], _ pyramids: [MTLBuffer]) throws
-        -> [[Keypoint]]
+    private func findKeypoints(_ images: [PixelImage], _ zooms: [Int], _ octaves: [[Octave]], _ pyramids: [MTLBuffer], _ contrast: Float)
+        throws -> [[Keypoint]]
     {
         let counts = try gpu.buffer("features.counts", length: images.count * 4)
         let found = try images.indices.map { try buffer("found", $0, Self.candidates * MemoryLayout<Keypoint>.stride) }
@@ -81,6 +120,7 @@ final class FeatureFinder
                 try commands.compute { encoder in
                     encoder.set(extrema, [0: pyramids[i], 3: counts, 4: found[i]], offsets: [3: i * 4])
                     encoder.setValue(Self.candidates, index: 2)
+                    encoder.setConstant(contrast, index: 5)
                     for octave in octaves[i]
                     {
                         encoder.setConstant(octave, index: 1)
@@ -117,18 +157,18 @@ final class FeatureFinder
         return turns.sorted { $0 < $1 }.prefix(limit).map { sorted[$0.k] }
     }
 
-    /// One keypoint for each of the up to two directions that were found at every place
-    private static func oriented(_ keypoints: [Keypoint], _ angles: MTLBuffer) -> [Keypoint]
+    /// One keypoint for each of the up to two directions that were found at every place, with the number of that place
+    private static func oriented(_ keypoints: [Keypoint], _ angles: MTLBuffer) -> [(keypoint: Keypoint, place: Int)]
     {
         let angles = angles.contents().assumingMemoryBound(to: SIMD2<Float>.self)
-        var result: [Keypoint] = []
+        var result: [(keypoint: Keypoint, place: Int)] = []
         result.reserveCapacity(keypoints.count * 2)
         for (k, var keypoint) in keypoints.enumerated()
         {
             for n in 0..<2 where angles[k][n] > -50
             {
                 keypoint.angle = angles[k][n]
-                result.append(keypoint)
+                result.append((keypoint, k))
             }
         }
         return result
@@ -139,8 +179,7 @@ final class FeatureFinder
         var result = Features()
         for keypoint in keypoints
         {
-            let unit = Float(1 << keypoint.octave)
-            let at = SIMD2(keypoint.x * unit + 0.5, keypoint.y * unit + 0.5) / Float(zoom)
+            let at = position(keypoint) / Float(zoom)
             result.positions.append(at)
             result.scales.append(keypoint.size / Float(zoom))
             result.colors.append(color(image, Int(at.x), Int(at.y)))
@@ -249,7 +288,7 @@ final class FeatureFinder
     /// Runs `pipeline` for every keypoint of every photo.
     private func describe(
         _ stage: String, _ pipeline: MTLComputePipelineState, _ keypoints: [[Keypoint]], _ octaves: [[Octave]], _ pyramids: [MTLBuffer],
-        into output: [MTLBuffer]
+        _ shapes: [[SIMD4<Float>]] = [], into output: [MTLBuffer]
     ) throws
     {
         try gpu.run(stage) { commands in
@@ -258,6 +297,11 @@ final class FeatureFinder
                 {
                     encoder.set(pipeline, [0: pyramids[i], 2: try gpu.upload(keypoints[i], as: "features.keypoints.\(i)"), 3: output[i]])
                     encoder.setBytes(octaves[i], length: octaves[i].count * MemoryLayout<Octave>.stride, index: 1)
+                    encoder.setValue(octaves[i].count, index: 4)
+                    if !shapes.isEmpty
+                    {
+                        encoder.setBuffer(try gpu.upload(shapes[i], as: "features.forms.\(i)"), offset: 0, index: 5)
+                    }
                     encoder.setBuffer(try gpu.upload(Self.orderBySize(keypoints[i]), as: "features.order.\(i)"), offset: 0, index: 6)
                     encoder.setThreadgroupMemoryLength(Self.threadsPerGroup * Self.histogramSize * 4, index: 0)
                     encoder.dispatchThreads(

@@ -1,4 +1,5 @@
 import Foundation
+import GossamerTracking
 import simd
 
 /// Keeps the matches between two photos that fit one relative camera motion.

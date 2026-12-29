@@ -20,5 +20,7 @@ extension CameraRefiner
         var turn = matrix_identity_float3x3
         /// If the rig is a fisheye photo, a guess of its lens, for the photo at the scale of `guess`. The same for all of a rig and lens.
         var fisheye: Fisheye?
+        /// What the phone's sensors say, if one filmed it
+        var sensed: Sensed?
     }
 }

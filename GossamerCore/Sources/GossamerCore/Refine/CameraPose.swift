@@ -1,3 +1,4 @@
+import GossamerTracking
 import simd
 
 /// Where a camera is and how it is turned, in the precision that solving needs.

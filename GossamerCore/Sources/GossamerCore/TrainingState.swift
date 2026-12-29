@@ -9,16 +9,20 @@ final class TrainingState
     static let momentCount = 14, squareCount = 12, restSquareCount = 15
 
     let model: SplatModel
-    private(set) var moments, squares, restMoments, restSquares, statistics, detail, probes: MTLBuffer
+    private(set) var moments, squares, restMoments, restSquares, motionMoments, motionSquares, statistics, detail, probes: MTLBuffer
+    /// Limits of a moving splat's duration in seconds.
+    var durations: ClosedRange<Float> = 0.02...2
+    /// How far splats may reach along any of their axes (standard deviation)
+    var longestScale = Float.infinity
     /// Last step at which all moments were reset.
     var momentsZeroedStep = 0
 
     private let device: MTLDevice
 
-    init(device: MTLDevice, geometry: [Float], rest: [Float]?, step: Int) throws
+    init(device: MTLDevice, geometry: [Float], rest: [Float]?, motion: [Motion]? = nil, step: Int) throws
     {
         self.device = device
-        model = try SplatModel(device: device, geometry: geometry, rest: rest)
+        model = try SplatModel(device: device, geometry: geometry, rest: rest, motion: motion)
         let n = model.count
         func zeros(_ bytes: Int) throws -> MTLBuffer
         {
@@ -32,6 +36,8 @@ final class TrainingState
         squares = try zeros(Self.squareCount * 4)
         restMoments = try zeros(SplatModel.restCount * 4)
         restSquares = try zeros(Self.restSquareCount * 4)
+        motionMoments = try zeros(Motion.floatCount * 4)
+        motionSquares = try zeros(Motion.floatCount * 4)
         statistics = try zeros(MemoryLayout<DensityStatistics>.stride)
         detail = try zeros(MemoryLayout<DetailStatistics>.stride)
         probes = try zeros(MemoryLayout<DetailProbe>.stride * Detail.cellCount)
@@ -60,10 +66,15 @@ final class TrainingState
         try gather(&model.rest, plan, stride: SplatModel.restCount * 4) {
             $0.copyMemory(from: $2 + Int($1.parent) * SplatModel.restCount * 4, byteCount: SplatModel.restCount * 4)
         }
+        try gather(&model.motion, plan, stride: Motion.floatCount * 4) {
+            $0.copyMemory(from: $2 + Int($1.parent) * Motion.floatCount * 4, byteCount: Motion.floatCount * 4)
+        }
         try gatherHistory(&moments, plan, stride: Self.momentCount * 4)
         try gatherHistory(&squares, plan, stride: Self.squareCount * 4)
         try gatherHistory(&restMoments, plan, stride: SplatModel.restCount * 4)
         try gatherHistory(&restSquares, plan, stride: Self.restSquareCount * 4)
+        try gatherHistory(&motionMoments, plan, stride: Motion.floatCount * 4)
+        try gatherHistory(&motionSquares, plan, stride: Motion.floatCount * 4)
         try gather(&statistics, plan, stride: MemoryLayout<DensityStatistics>.stride) { output, _, _ in
             output.storeBytes(of: DensityStatistics(momentStart: Int32(step)), as: DensityStatistics.self)
         }
@@ -114,7 +125,7 @@ final class TrainingState
         momentsZeroedStep = step
         for (buffer, floats) in [
             (moments, Self.momentCount), (squares, Self.squareCount), (restMoments, SplatModel.restCount),
-            (restSquares, Self.restSquareCount)
+            (restSquares, Self.restSquareCount), (motionMoments, Motion.floatCount), (motionSquares, Motion.floatCount)
         ]
         {
             memset(buffer.contents(), 0, model.count * floats * 4)

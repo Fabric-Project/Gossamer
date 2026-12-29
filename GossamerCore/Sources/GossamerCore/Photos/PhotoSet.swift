@@ -35,6 +35,16 @@ public final class PhotoSet
         }
     }
 
+    /// Photos that are in no file.
+    init(_ infos: [PhotoInfo], decoded: [DecodedPhoto], processor: ImageProcessor)
+    {
+        self.infos = infos
+        self.processor = processor
+        room = 0
+        sources = Array(infos.indices)
+        kept = Dictionary(uniqueKeysWithValues: zip(infos.indices, decoded))
+    }
+
     /// The photo's size with its longest side at most `limit`. Never larger than the photo. All parts of one photo shrink alike.
     func size(_ i: Int, longestSide limit: Int?) -> (width: Int, height: Int)
     {
@@ -127,7 +137,7 @@ public final class PhotoSet
         var runs: [[Int]] = []
         for i in photos
         {
-            if let last = runs.last, last.count < 4, infos[last[0]].url == infos[i].url
+            if let last = runs.last, last.count < 4, infos[last[0]].url == infos[i].url, infos[last[0]].track == infos[i].track
             {
                 runs[runs.count - 1].append(i)
             }
@@ -139,9 +149,9 @@ public final class PhotoSet
         let groups = runs
         let decoded = try concurrentMap(groups.count) { k in
             try autoreleasepool {
-                try zip(groups[k], Movie.frames(infos[groups[k][0]].url, groups[k].map { infos[$0].time! })).map {
-                    try DecodedPhoto($1, infos[$0], device: device)
-                }
+                let first = infos[groups[k][0]]
+                let frames = try Movie.frames(first.url, track: first.track, groups[k].map { infos[$0].time! })
+                return try zip(groups[k], frames).map { try DecodedPhoto($1, infos[$0], device: device) }
             }
         }
         return Dictionary(uniqueKeysWithValues: zip(groups.joined(), decoded.joined()))

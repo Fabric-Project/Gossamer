@@ -8,7 +8,7 @@ public final class CameraRefiner
 {
     static let smallestAngle: Float = 1.5 * .pi / 180
 
-    private let gpu: GPU
+    let gpu: GPU
     /// Seconds per part of the last call.
     public private(set) var timings: [(part: String, seconds: Double)] = []
     /// What was found along the way, for diagnosis.
@@ -54,6 +54,11 @@ public final class CameraRefiner
         load: (([(photo: Int, image: PixelImage)]) throws -> Void) throws -> Void
     ) throws -> Result
     {
+        var shots = shots
+        for (index, start) in TurnGuide(shots.map(\.sensed), shots.map(\.start)).corrected(shots.map(\.start)).enumerated()
+        {
+            shots[index].start = start
+        }
         let refinement = CameraRefinement(PhotoLayout(shots), pairs: pairs, bends: bends, report: report, watch: watch)
         defer {
             timings = refinement.timings

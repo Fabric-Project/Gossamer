@@ -14,5 +14,7 @@ extension LeftOut
         case onlyMatchesLeftOut
         /// It has things in common with the rest, but they fit no single place, as when things look alike.
         case unclear
+        /// The cameras came from a file, which has none for it.
+        case notInFile
     }
 }

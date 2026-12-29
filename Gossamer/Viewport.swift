@@ -8,7 +8,7 @@ import Synchronization
 ///
 /// While cameras are being found it draws them on a queue of its own. Once there is a splat, the engine draws that, and the
 /// cameras go on top.
-final class Viewport: @unchecked Sendable
+@available(iOS 18, *) final class Viewport: @unchecked Sendable
 {
     private let state = Mutex(State())
     /// Held while drawing, which happens on two queues.
@@ -21,6 +21,8 @@ final class Viewport: @unchecked Sendable
 
     func show(_ scene: PreviewScene)
     {
+        let recorded = state.withLock { $0.recorded }
+        let scene = recorded.map(scene.adding) ?? scene
         state.withLock {
             $0.scene = scene
             $0.isNewScene = true
@@ -30,6 +32,12 @@ final class Viewport: @unchecked Sendable
             }
         }
         invalidate()
+    }
+
+    func showRecorded(_ scene: PreviewScene)
+    {
+        show(scene)
+        state.withLock { $0.recorded = scene }
     }
 
     func showSplat(from orbit: Orbit, redraw: @escaping @Sendable () -> Void)
@@ -44,17 +52,76 @@ final class Viewport: @unchecked Sendable
         invalidate()
     }
 
-    func clear()
+    /// Forgets the splat and its cameras. `keepsRecorded` goes back to what the phone recorded, seen from the same place.
+    func clear(keepsRecorded: Bool = false)
     {
         state.withLock {
+            if keepsRecorded, let recorded = $0.recorded
+            {
+                $0.redraw = nil
+                $0.selected = nil
+                $0.doubtful = []
+                $0.playback = nil
+                $0.scene = recorded
+                $0.isNewScene = true
+                return
+            }
+            $0.recorded = nil
             $0.orbit = nil
             $0.flight = nil
             $0.redraw = nil
             $0.isTouched = false
             $0.selected = nil
             $0.doubtful = []
+            $0.playback = nil
             $0.scene = PreviewScene(shots: [], points: [])
             $0.isNewScene = true
+        }
+        invalidate()
+    }
+
+    /// The splat moves, for `seconds`. Starts playing.
+    func setLength(_ seconds: Double)
+    {
+        state.withLock { $0.playback = Playback(length: seconds, began: CACurrentMediaTime()) }
+        invalidate()
+    }
+
+    /// Training is over, and all time is for drawing.
+    func playSmoothly()
+    {
+        state.withLock { $0.playback?.isSmooth = true }
+        invalidate()
+    }
+
+    /// Seconds into the clip
+    var moment: Double { state.withLock { $0.playback?.now ?? 0 } }
+
+    func play(_ plays: Bool)
+    {
+        state.withLock { state in
+            guard var playback = state.playback, plays != (playback.began != nil) else
+            {
+                return
+            }
+            playback.moment = playback.now
+            playback.began = plays ? CACurrentMediaTime() : nil
+            state.playback = playback
+        }
+        invalidate()
+    }
+
+    /// Goes to a moment, and plays on from there if it was playing.
+    func seek(_ seconds: Double)
+    {
+        state.withLock { state in
+            guard var playback = state.playback else
+            {
+                return
+            }
+            playback.moment = min(max(seconds, 0), playback.length)
+            playback.began = playback.began.map { _ in CACurrentMediaTime() }
+            state.playback = playback
         }
         invalidate()
     }
@@ -207,7 +274,8 @@ final class Viewport: @unchecked Sendable
                     return false
                 }
                 let texture = drawable.texture
-                let camera = (orbit ?? Self.somewhere).camera(width: texture.width, height: texture.height)
+                var camera = (orbit ?? Self.somewhere).camera(width: texture.width, height: texture.height)
+                camera.time = Float(now.playback?.now ?? 0)
                 if let trainer
                 {
                     try trainer.draw(camera, to: texture)
@@ -222,7 +290,9 @@ final class Viewport: @unchecked Sendable
                         ? [0.3, 0.65, 1, 1] : now.doubtful.contains(photo) ? [1, 0.62, 0.04, 0.9] : [0.3, 0.85, 0.4, 0.75]
                 }
                 drawable.present()
-                if let flight = now.flight, CACurrentMediaTime() - flight.start < Self.flightTime + 0.05
+                let isFlying = now.flight.map { CACurrentMediaTime() - $0.start < Self.flightTime + 0.05 } ?? false
+                let isPlaying = trainer != nil && now.playback.map { $0.isSmooth && $0.began != nil } ?? false
+                if isFlying || isPlaying
                 {
                     invalidate()
                 }

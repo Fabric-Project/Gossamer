@@ -56,6 +56,30 @@ public struct Similarity: Sendable
     }
 
     /// Jacobi rotations on a symmetric matrix.
+    /// Moves cameras onto the same ones elsewhere. Turned as the cameras are, for places along a line don't tell. Nil if they all are in one place.
+    init?(moving cameras: [(from: Camera, to: Camera)])
+    {
+        var sum = SIMD4<Float>.zero
+        for (from, to) in cameras
+        {
+            let turn = simd_quatf(simd_float3x3(to.matrix).transpose * simd_float3x3(from.matrix)).vector
+            sum += simd_dot(turn, sum) < 0 ? -turn : turn
+        }
+        let n = Float(cameras.count)
+        let a = cameras.reduce(SIMD3<Float>.zero) { $0 + $1.from.position } / n
+        let b = cameras.reduce(SIMD3<Float>.zero) { $0 + $1.to.position } / n
+        let spread = cameras.reduce(SIMD2<Float>.zero) {
+            $0 + SIMD2(simd_length_squared($1.from.position - a), simd_length_squared($1.to.position - b))
+        }
+        guard spread.x > 0, spread.y > 0 else
+        {
+            return nil
+        }
+        let turn = simd_quatf(vector: simd_normalize(sum))
+        let scale = (spread.y / spread.x).squareRoot()
+        self.init(scale: scale, rotation: turn, translation: b - scale * turn.act(a))
+    }
+
     static func largestEigenvector(_ matrix: simd_double4x4) -> SIMD4<Double>
     {
         var a = matrix

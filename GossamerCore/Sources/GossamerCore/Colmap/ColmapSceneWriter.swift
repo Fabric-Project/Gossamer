@@ -1,11 +1,28 @@
 import Foundation
 import simd
 
-/// Writes COLMAP's three .bin files, with one camera per photo and without 2D observations.
+/// Writes COLMAP's three .bin files, without 2D observations. Photos of the same lens share a camera.
 struct ColmapSceneWriter
 {
-    let views: [ColmapScene.View]
-    let points: [ColmapScene.Point]
+    let shots: [KnownCameras.Shot]
+    let points: [KnownCameras.Point]
+
+    /// Each lens once, and which one each photo has
+    private var lenses: (all: [KnownLens], ofShot: [Int])
+    {
+        var all: [KnownLens] = []
+        var numbers: [KnownLens: Int] = [:]
+        let ofShot = shots.map { shot in
+            if let known = numbers[shot.lens]
+            {
+                return known
+            }
+            all.append(shot.lens)
+            numbers[shot.lens] = all.count - 1
+            return all.count - 1
+        }
+        return (all, ofShot)
+    }
 
     func write(to folder: URL) throws
     {
@@ -17,47 +34,53 @@ struct ColmapSceneWriter
 
     private func lensData() -> Data
     {
+        let lenses = lenses.all
         var data = Data()
-        data.append(bytesOf: UInt64(views.count))
-        for (index, view) in views.enumerated()
+        data.append(bytesOf: UInt64(lenses.count))
+        for (index, lens) in lenses.enumerated()
         {
-            appendLens(view.camera, id: UInt32(index + 1), to: &data)
+            appendLens(lens, id: UInt32(index + 1), to: &data)
         }
         return data
     }
 
-    private func appendLens(_ camera: Camera, id: UInt32, to data: inout Data)
+    /// Other tools know PINHOLE best.
+    private func appendLens(_ lens: KnownLens, id: UInt32, to data: inout Data)
     {
+        let isStraight = lens.radial[0] == 0 && lens.radial[1] == 0
         data.append(bytesOf: id)
-        data.append(bytesOf: ColmapLensModel.pinhole.rawValue)
-        data.append(bytesOf: UInt64(camera.width))
-        data.append(bytesOf: UInt64(camera.height))
-        data.append(bytesOf: SIMD2<Double>(camera.focal))
-        data.append(bytesOf: SIMD2<Double>(camera.center))
+        data.append(bytesOf: (isStraight ? ColmapLensModel.pinhole : .openCV).rawValue)
+        data.append(bytesOf: UInt64(lens.width))
+        data.append(bytesOf: UInt64(lens.height))
+        data.append(bytesOf: lens.focal)
+        data.append(bytesOf: lens.center)
+        if !isStraight
+        {
+            data.append(bytesOf: SIMD4(lens.radial[0], lens.radial[1], lens.tangential.x, lens.tangential.y))
+        }
     }
 
     private func poseData() -> Data
     {
+        let lensOfShot = lenses.ofShot
         var data = Data()
-        data.append(bytesOf: UInt64(views.count))
-        for (index, view) in views.enumerated()
+        data.append(bytesOf: UInt64(shots.count))
+        for (index, shot) in shots.enumerated()
         {
-            appendPose(view, id: UInt32(index + 1), to: &data)
+            appendPose(shot, id: UInt32(index + 1), lens: UInt32(lensOfShot[index] + 1), to: &data)
         }
         return data
     }
 
-    private func appendPose(_ view: ColmapScene.View, id: UInt32, to data: inout Data)
+    private func appendPose(_ shot: KnownCameras.Shot, id: UInt32, lens: UInt32, to data: inout Data)
     {
-        let rows = view.camera.rotation
-        let rotation = simd_quatd(simd_double3x3(rows: [SIMD3(rows.0), SIMD3(rows.1), SIMD3(rows.2)]))
-
+        let rotation = simd_quatd(shot.rotation)
         data.append(bytesOf: id)
         data.append(bytesOf: rotation.real)
         appendVector(rotation.imag, to: &data)
-        appendVector(SIMD3<Double>(view.camera.translation), to: &data)
-        data.append(bytesOf: id) // Each photo has a lens of its own.
-        data.append(contentsOf: Array(view.url.lastPathComponent.utf8) + [0])
+        appendVector(shot.translation, to: &data)
+        data.append(bytesOf: lens)
+        data.append(contentsOf: Array(shot.name.utf8) + [0])
         data.append(bytesOf: UInt64(0)) // Observations
     }
 
@@ -72,10 +95,10 @@ struct ColmapSceneWriter
         return data
     }
 
-    private func appendPoint(_ point: ColmapScene.Point, id: UInt64, to data: inout Data)
+    private func appendPoint(_ point: KnownCameras.Point, id: UInt64, to data: inout Data)
     {
         data.append(bytesOf: id)
-        appendVector(SIMD3<Double>(point.position), to: &data)
+        appendVector(point.position, to: &data)
         data.append(contentsOf: [point.color.x, point.color.y, point.color.z])
         data.append(bytesOf: 0.0) // Error
         data.append(bytesOf: UInt64(0)) // Track length

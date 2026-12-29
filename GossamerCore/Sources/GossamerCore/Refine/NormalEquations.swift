@@ -1,3 +1,5 @@
+import GossamerTracking
+
 /// Least squares for a few unknowns, which `Refine` solves for thousands of times: adds up one measurement after another.
 struct NormalEquations
 {

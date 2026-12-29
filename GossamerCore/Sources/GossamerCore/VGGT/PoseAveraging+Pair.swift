@@ -1,4 +1,5 @@
 import Foundation
+import GossamerTracking
 import simd
 
 extension PoseAveraging

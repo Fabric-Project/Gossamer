@@ -26,7 +26,10 @@ final class Optimizer
             correction1: Float(1 / (1 - pow(Self.beta1, Double(step)))),
             correction2: Float(1 / (1 - pow(Self.beta2, Double(step))).squareRoot()),
             positionRate: rates.position, scaleRate: rates.scale, rotationRate: rates.rotation, opacityRate: rates.opacity,
-            dcRate: rates.dc, restRate: rates.rest, scalePenalty: penalties.scale, entropyPenalty: penalties.entropy,
+            dcRate: rates.dc, restRate: rates.rest, velocityRate: rates.velocity, timeRate: rates.time, durationRate: rates.duration,
+            shortestLogDuration: log(state.durations.lowerBound), longestLogDuration: log(state.durations.upperBound),
+            scalePenalty: penalties.scale, entropyPenalty: penalties.entropy, fade: penalties.fade,
+            longestLogScale: log(state.longestScale),
             views: UInt32(passes.count), collectsStatistics: collectsStatistics ? 1 : 0)
         var views = passes.map(\.uniforms)
         let visible = try gpu.buffer("visibleCounts", length: 16 * 4)
@@ -42,7 +45,8 @@ final class Optimizer
                     adam,
                     [
                         2: state.model.geometry, 3: state.model.rest, 4: state.moments, 5: state.squares,
-                        6: state.restMoments, 7: state.restSquares, 8: state.statistics, 9: projected, 10: sums, 11: visible
+                        6: state.restMoments, 7: state.restSquares, 8: state.statistics, 9: projected, 10: sums, 11: visible,
+                        12: state.model.motion, 13: state.motionMoments, 14: state.motionSquares
                     ])
                 encoder.setBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 0)
                 encoder.setBytes(&views, length: MemoryLayout<ViewUniforms>.stride * views.count, index: 1)

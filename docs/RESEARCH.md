@@ -1,7 +1,8 @@
 # Research docket
 
 Papers and code to look at later, and what came of those we tried. Numbers are the authors' own, on NVIDIA GPUs, unless it says that
-we measured them. How Gossamer works today is in [Development](DEVELOPMENT.md). Last checked on 2026-12-25, after 0.1.
+we measured them. How Gossamer works today is in [Development](DEVELOPMENT.md). Splats that move have
+[their own page](4DGS.md). Last checked on 2026-12-25, after 0.1.
 
 ## Goal
 
@@ -23,6 +24,7 @@ we measured them. How Gossamer works today is in [Development](DEVELOPMENT.md). 
 | [MVDG](https://arxiv.org/abs/2610.01098) | Tells look-alike sides of a thing apart from VGGT's features, for all photos at once. | Truck's two sides looked alike to us too. | Needs features of VGGT-1B, which we no longer have. Our own checks now place all of Truck. | Abstract read |
 | [ZIPP](https://github.com/xth430/zipp) ([paper](https://arxiv.org/abs/2612.33552), code MIT, weights CC BY-NC 4.0) | Refines a network's cameras to pixel precision. A small CNN runs once per photo, sampled points are aligned around where they should appear, then bundle adjustment. | Replace finding and matching details. ETH3D, pose AUC at 1°: 23.3 to 87.1 from VGGT-Ω. | Starts from a camera and depth for every photo, or from a COLMAP model with points. VGGT-μ gives only cameras. Noncommercial weights, though training takes the authors 74 minutes on one GPU. | README and file formats read |
 | [DMap](https://github.com/cvg/dmap) ([paper](https://arxiv.org/abs/2612.35478), code Apache-2.0, weights noncommercial) | Matches every pixel to 8 to 16 other photos, then solves for cameras and depth together. | Better cameras where there is little texture, and dense points to start training from. | Its matchers are trained on VGGT-Ω, Pi4 or LoopMap, not VGGT-μ. Several networks to port. | README and paper summary read |
+| [Depth Anything 3](https://github.com/ByteDance-Seed/Depth-Anything-3), [MDA](https://github.com/biansy000/MDA) | Cameras and depth from any number of pictures. MDA adds clean edges. | Depth for [splats that move](4DGS.md#better-depth), where they come first. Also the depth that ZIPP needs. | See there. | READMEs read |
 | [VGGT-Ω](https://github.com/facebookresearch/vggt-omega) (noncommercial research license) | Successor of VGGT-1B, with depth. | What ZIPP and DMap start from. | VGGT-μ's authors report better cameras than its, for far less work. Its license rules out commercial use, and its weights need an access request. | License read |
 
 ### VGGT-μ
@@ -92,11 +94,39 @@ memory would not have helped, since the pixels being blended already stay in reg
 
 | | What it does | What it could do for Gossamer | Catch | Status |
 |---|---|---|---|---|
-| [InstantSplat](https://instantsplat.github.io) ([paper](https://arxiv.org/abs/2403.20309), code Apache-2.0, but it starts from DUSt3R, CC BY-NC-SA 4.0) | Splats from as few as 3 photos. A network (MASt3R) gives cameras and dense points, points seen twice are dropped, then cameras and splats are trained together. | Cameras that keep improving while splats train: for takes where few details match. | Meant for few photos. It adds no splats later, and its times are for a handful of views. | Project page and abstract read |
+| [InstantSplat](https://instantsplat.github.io) ([paper](https://arxiv.org/abs/2403.20309), code Apache-2.0, but it starts from DUSt3R, CC BY-NC-SA 4.0) | Splats from as few as 3 photos. A network (MASt3R) gives cameras and dense points, points seen twice are dropped, then cameras and splats are trained together. | Cameras that keep improving while splats train: for takes where few details match. Also dropping points that several frames saw, for LiDAR's. | Meant for few photos. It adds no splats later, and its times are for a handful of views. | Project page and abstract read |
 | [InstantHDR](https://arxiv.org/abs/2603.11298) | Learns how each exposure maps to light. | Better than our one gain per color where exposures differ a lot. | A network trained on rendered scenes. | Abstract read |
 | [LightFuse](https://arxiv.org/abs/2608.29269) | Joins scans taken under different light. | Mixing two shoots of one thing. Less pressing now: much of what we lost there came from the [centers](#the-center-of-each-photo), not the light. | Splits material from light with ray tracing: a research project of its own. | Abstract read |
 | [CoherentGS](https://arxiv.org/abs/2512.10369) | Repairs few and blurry photos with generative networks. | Shaky movies. | Invents detail, and needs two large networks. | Abstract read |
 | [S2D](https://arxiv.org/abs/2603.10893) | One-step diffusion that cleans up renders from few photos. | Sets of 20 to 30 photos. | Invents detail. | Abstract read |
+
+## Our own ideas
+
+Not from papers. They build on what [Gossamer Capture](CAPTURE.md) records.
+
+| | What it would do | Why it could work | What to find out first |
+|---|---|---|---|
+| Sharpen frames with the phone's motion | Tell from the accelerometer and gyroscope, together with a dense optical flow pass, how each pixel of each camera moved while the shutter was open. Then undo that blur frame by frame (deconvolution) before training. | The movie has every frame's exposure time and motion at 100 Hz or so. Turning alone moves all pixels in a known way; how far moving smears one depends on its depth, which LiDAR and flow tell. Blurry frames are dropped or left out today. | How much of the blur in real takes is camera motion, and whether undoing it beats picking sharper frames. Deconvolution can ring and add noise, which training may learn. The other way is to blur the splat's picture alike while training. Smearing the render instead, by turning alone, [brought nothing](CAPTURE.md#tried-without-gain). |
+
+### Where the time goes
+
+Cameras are now [placed while filming](CAPTURE.md#poses-recorded-while-filming), by our own tracker. These are the times from before that, on which the idea was based.
+
+A 36 s take on an M1 Max, one run each. Most of the time goes to finding cameras, not to training.
+
+| Seconds | All 436 frames | 80 frames, the phone's settings | With a pose for every frame |
+|---|---|---|---|
+| Read the movie, pick frames | 8 | 9 | Not needed, if sharpness is recorded too |
+| Read frames, network | 11 | 2 | Not needed |
+| Find details | 12 | 2 | Stays |
+| Match them | 14 | 2 | Fewer pairs, as poses tell which frames see the same |
+| First solve, place the rest | 18 | 1 | Not needed |
+| Last solve | 40 | 1 | Stays, but starts closer |
+| Train, with preparing | 52 | 20 | Stays |
+| **Total** | **155** | **36** | About 37 s and 12 s less, before faster matching and solving |
+
+On an iPhone 14 Pro with 80 frames, finding cameras takes 53 of 148 s, and training most of the rest. So poses save the most on a Mac with many
+frames, and a third at most on the phone.
 
 ## Files
 

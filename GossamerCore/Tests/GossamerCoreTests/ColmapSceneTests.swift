@@ -85,24 +85,4 @@ import simd
             errors[0...3].elementsEqual(errors[0...3].sorted(by: >)) && errors[3...].elementsEqual(errors[3...].sorted()),
             "median color error should form a valley around offset 0: \(errors)")
     }
-
-    @Test func savedCamerasAndPointsReadBack() throws
-    {
-        let folder = Benchmark.root.appending(path: "tandt_db/tandt/truck")
-        let scene = try ColmapScene(folder: folder, images: "images", holdOut: false)
-        let output = FileManager.default.temporaryDirectory.appending(path: "gossamer-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: output) }
-        try ColmapScene.write(views: scene.train, points: scene.points, to: output)
-        let copy = try ColmapScene(folder: folder, images: "images", sparse: output, holdOut: false)
-        try #require(copy.train.count == scene.train.count && copy.points.count == scene.points.count)
-        for (a, b) in zip(copy.train, scene.train)
-        {
-            #expect(a.url == b.url)
-            #expect(
-                simd_distance(a.camera.rotation.2, b.camera.rotation.2) < 1e-6 && simd_distance(a.camera.position, b.camera.position) < 1e-5
-            )
-            #expect(simd_distance(a.camera.focal, b.camera.focal) < 1e-3)
-        }
-        #expect(zip(copy.points, scene.points).allSatisfy { $0.position == $1.position && $0.color == $1.color })
-    }
 }

@@ -31,7 +31,9 @@ struct AdamReference
         return (rows.map { Splat(floats: Array($0.prefix(14))) }, rows.flatMap { $0.dropFirst(14) })
     }
 
-    mutating func step(_ step: Int, _ gradient: [Double], _ rates: LearningRates, scalePenalty: Double, entropyPenalty: Double)
+    mutating func step(
+        _ step: Int, _ gradient: [Double], _ rates: LearningRates, scalePenalty: Double, entropyPenalty: Double, fade: Double
+    )
     {
         for i in 0..<splatCount where i != hidden
         {
@@ -45,6 +47,8 @@ struct AdamReference
                 let penalty = (3..<6).contains(k) ? scalePenalty * exp(parameters[first + k]) : k == 10 ? entropy : 0
                 apply(first + k, step, own[k], square: Self.square(own, k), Double(Self.rate(k, rates)), penalty)
             }
+            let faded = fade * fade / (1 + exp(-parameters[first + 10])) // Two views see it
+            parameters[first + 10] = log(faded / (1 - faded))
         }
     }
 

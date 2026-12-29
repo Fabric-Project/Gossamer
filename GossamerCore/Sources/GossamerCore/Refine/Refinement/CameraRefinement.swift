@@ -15,6 +15,8 @@ final class CameraRefinement
     let pairs: [(Int, Int)]
     /// Whether to find how the lenses distort
     let bends: Bool
+    /// Whether all photos know from the start where they were taken
+    let isPosed: Bool
     /// The approximate cameras this began with
     let startCameras: [Camera?]
     let report: (Double) throws -> Void
@@ -47,6 +49,8 @@ final class CameraRefinement
     /// Per pair, the candidates its cameras agree with. Nil if not checked yet.
     var matches: [[FeatureMatcher.Match]?]
     var tracks: [Track] = []
+    /// How many given cameras the first solve took back
+    var looseCount = 0
 
     init(
         _ layout: PhotoLayout, pairs: [(Int, Int)], bends: Bool, report: @escaping (Double) throws -> Void,
@@ -58,6 +62,7 @@ final class CameraRefinement
         self.bends = bends
         self.report = report
         self.watch = watch
+        isPosed = layout.shots.allSatisfy { $0.sensed?.pose != nil }
         startCameras = layout.shots.map(\.start)
         cameras = startCameras
         templates = layout.shots.map(\.guess)

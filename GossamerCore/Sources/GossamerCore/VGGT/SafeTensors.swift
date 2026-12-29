@@ -10,7 +10,9 @@ final class SafeTensors
     private let data: Data
     private let entries: [String: Entry]
     private let url: URL
-    private var loading: MTLIOCommandBuffer?
+    #if !targetEnvironment(simulator) // It can't load straight to the GPU, so arrays are copied one by one.
+        private var loading: MTLIOCommandBuffer?
+    #endif
     private var loaded: MTLBuffer?
     private static let alignment = 256
 
@@ -55,40 +57,46 @@ final class SafeTensors
     /// Reads a file of 16-bit arrays into GPU memory in the background. Does nothing for others.
     func startLoading(device: MTLDevice) throws
     {
-        guard loading == nil, entries.values.allSatisfy({ $0.type == "F16" && $0.range.lowerBound % Self.alignment == 0 }) else
-        {
-            return
-        }
-        let options = MTLIOCommandQueueDescriptor()
-        options.priority = .high
-        guard let buffer = device.makeBuffer(length: data.count, options: .storageModeShared) else
-        {
-            throw GossamerError.gpu("not enough memory for the model")
-        }
-        let queue = try device.makeIOCommandQueue(descriptor: options)
-        let file = try device.makeIOFileHandle(url: url)
-        let commands = queue.makeCommandBuffer()
-        let piece = 64 << 20
-        for start in stride(from: 0, to: data.count, by: piece)
-        {
-            commands.load(buffer, offset: start, size: min(piece, data.count - start), sourceHandle: file, sourceHandleOffset: start)
-        }
-        commands.commit()
-        loading = commands
-        loaded = buffer
+        #if !targetEnvironment(simulator)
+            guard #available(iOS 17, *), loading == nil,
+                entries.values.allSatisfy({ $0.type == "F16" && $0.range.lowerBound % Self.alignment == 0 })
+            else
+            {
+                return
+            }
+            let options = MTLIOCommandQueueDescriptor()
+            options.priority = .high
+            guard let buffer = device.makeBuffer(length: data.count, options: .storageModeShared) else
+            {
+                throw GossamerError.gpu("not enough memory for the model")
+            }
+            let queue = try device.makeIOCommandQueue(descriptor: options)
+            let file = try device.makeIOFileHandle(url: url)
+            let commands = queue.makeCommandBuffer()
+            let piece = 64 << 20
+            for start in stride(from: 0, to: data.count, by: piece)
+            {
+                commands.load(buffer, offset: start, size: min(piece, data.count - start), sourceHandle: file, sourceHandleOffset: start)
+            }
+            commands.commit()
+            loading = commands
+            loaded = buffer
+        #endif
     }
 
     func waitUntilLoaded() throws
     {
-        guard let loading else
-        {
-            return
-        }
-        loading.waitUntilCompleted()
-        guard loading.status == .complete else
-        {
-            throw GossamerError.model("cannot read the model: \(loading.error?.localizedDescription ?? "unknown error")")
-        }
+        #if !targetEnvironment(simulator)
+            guard let loading else
+            {
+                return
+            }
+            loading.waitUntilCompleted()
+            guard loading.status == .complete else
+            {
+                throw GossamerError.model("cannot read the model: \(loading.error?.localizedDescription ?? "unknown error")")
+            }
+        #endif
     }
 
     /// Where an array is in GPU memory, as 16 or 32-bit numbers. `waitUntilLoaded` must have returned.

@@ -12,6 +12,8 @@ public struct Camera: Sendable
     public var center: SIMD2<Float>
     public var width: Int
     public var height: Int
+    /// Seconds into the clip.
+    public var time: Float = 0
 
     public init(
         rotation: (SIMD3<Float>, SIMD3<Float>, SIMD3<Float>) = ([1, 0, 0], [0, 1, 0], [0, 0, 1]),
@@ -31,8 +33,10 @@ public struct Camera: Sendable
     public func resized(width: Int, height: Int) -> Camera
     {
         let scale = SIMD2(Float(width) / Float(self.width), Float(height) / Float(self.height))
-        return Camera(
+        var result = Camera(
             rotation: rotation, translation: translation, focal: focal * scale, center: center * scale, width: width, height: height)
+        result.time = time
+        return result
     }
 
     /// Where a point of the world appears in the image. Nil behind the camera.

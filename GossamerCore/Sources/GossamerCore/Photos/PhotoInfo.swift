@@ -1,5 +1,6 @@
 import CoreGraphics
 import CoreMedia
+import CoreVideo
 import Foundation
 import ImageIO
 import Metal
@@ -13,6 +14,8 @@ public struct PhotoInfo: Sendable, Identifiable
     public let url: URL
     /// Where in the movie the frame is.
     public let time: CMTime?
+    /// Which of the movie's videos it is from, or nil for the first. Gossamer Capture films with two cameras at once.
+    public let track: CMPersistentTrackID?
     /// Which part of a panorama or fisheye photo this is, if it is one.
     let cut: Cut?
     /// Upright size in pixels.
@@ -21,6 +24,8 @@ public struct PhotoInfo: Sendable, Identifiable
     /// How much light the settings let in, in stops: twice the time or sensitivity is 1 more. Nil if the file doesn't tell.
     let exposure: Double?
     let orientation: CGImagePropertyOrientation
+    /// The movie it is from, if Gossamer Capture made that
+    public let capture: CaptureFile?
 
     public init(_ url: URL) throws
     {
@@ -33,7 +38,9 @@ public struct PhotoInfo: Sendable, Identifiable
         }
         self.url = url
         time = nil
+        track = nil
         cut = nil
+        capture = nil
         orientation = (info[kCGImagePropertyOrientation] as? UInt32).flatMap(CGImagePropertyOrientation.init) ?? .up
         (width, height) = orientation.swapsAxes ? (h, w) : (w, h)
         let exif = info[kCGImagePropertyExifDictionary] as? [CFString: Any]
@@ -51,15 +58,17 @@ public struct PhotoInfo: Sendable, Identifiable
             focalLength: number(kCGImagePropertyExifFocalLength), focalLength35: number(kCGImagePropertyExifFocalLenIn35mmFilm))
     }
 
-    init(movie: URL, time: CMTime, width: Int, height: Int, camera: String = "", focal35: Double = 0)
+    init(movie: URL, track: CMPersistentTrackID? = nil, time: CMTime, width: Int, height: Int, camera: String = "", focal35: Double = 0)
     {
         url = movie
+        self.track = track
         self.time = time
         cut = nil
         self.width = width
         self.height = height
         orientation = .up
-        lens = Lens(width: width, height: height, model: camera, movie: movie.path, focalLength: 0, focalLength35: focal35)
+        capture = CaptureFile.known(movie)
+        lens = Lens(width: width, height: height, model: camera, movie: movie.path, track: track, focalLength: 0, focalLength35: focal35)
         exposure = nil
     }
 
@@ -68,9 +77,11 @@ public struct PhotoInfo: Sendable, Identifiable
     {
         url = info.url
         time = info.time
+        track = info.track
         self.cut = cut
         orientation = info.orientation
         exposure = info.exposure
+        capture = info.capture
         width = cut?.width ?? info.lens.width
         height = cut?.height ?? info.lens.height
         var lens = info.lens
@@ -79,14 +90,14 @@ public struct PhotoInfo: Sendable, Identifiable
     }
 
     /// What to decode for it. The parts of one photo have it in common.
-    var source: String { url.standardizedFileURL.path + (time.map { "@\($0.seconds)" } ?? "") }
+    var source: String { url.standardizedFileURL.path + (track.map { "/\($0)" } ?? "") + (time.map { "@\($0.seconds)" } ?? "") }
     public var id: String { source + (cut.map { "#\($0.side.name)" } ?? "") }
 
     /// The file's name, with the time for frames of a movie.
     public var name: String
     {
         let place = time.map { String(format: " at %d:%04.1f", Int($0.seconds) / 60, $0.seconds.truncatingRemainder(dividingBy: 60)) } ?? ""
-        return url.lastPathComponent + place + (cut.map { ", \($0.side.name)" } ?? "")
+        return url.lastPathComponent + (track == nil ? "" : ", second camera") + place + (cut.map { ", \($0.side.name)" } ?? "")
     }
 
     /// Numbers the lenses, from 0.
@@ -103,6 +114,15 @@ public struct PhotoInfo: Sendable, Identifiable
         }
     }
 
+    /// Whether LiDAR measured what it shows
+    public var hasDepth: Bool { cut == nil && time != nil && capture?.depth != nil && (track == nil || track == capture?.videos[0]) }
+
+    /// What LiDAR measured, in colors: see `DepthPicture.image`. Blocks while it reads.
+    public func depthImage() -> CGImage?
+    {
+        hasDepth ? (try? capture!.depths(at: [time!]))?[0]?.image() : nil
+    }
+
     /// A small upright copy to show. Blocks while it reads.
     public func thumbnail(longestSide: Int) -> CGImage?
     {
@@ -117,7 +137,7 @@ public struct PhotoInfo: Sendable, Identifiable
     {
         if let time
         {
-            return try? Movie.frames(url, [time], longestSide: longestSide)[0]
+            return try? Movie.frames(url, track: track, [time], longestSide: longestSide)[0]
         }
         return CGImageSourceCreateWithURL(url as CFURL, nil).flatMap {
             CGImageSourceCreateThumbnailAtIndex(

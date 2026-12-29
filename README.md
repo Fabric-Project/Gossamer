@@ -2,7 +2,8 @@
 
 **State-of-the-art Gaussian splat training, optimized for Apple silicon.**
 
-Drop in photos or a movie and get a 3D Gaussian splat, trained on your Mac, at warp speed. 
+Drop in photos or a movie and get a 3D Gaussian splat, trained on your Mac, at warp speed. Drop in several movies of the same
+moment, and get one that moves.
 
 Gossamer is a native app written in Swift and Metal.
 
@@ -13,6 +14,9 @@ Gossamer is a native app written in Swift and Metal.
 
 - **Photos or a movie.** JPEG, HEIC and everything else macOS reads, in any mix of sizes and lenses. From a movie, Gossamer picks
   60 to 250 sharp frames.
+- **Splats that move (experimental).** From 3 or more movies of the same moment, filmed by cameras on stands or in hands. Gossamer lines
+  them up by their sound, timecode or first frames, and plays the result.
+- **iPhone capture (experimental).** Gossamer Capture films with two cameras and LiDAR at once, and in step with other iPhones.
 - **Automatic cameras.** Finds where each photo was taken, and corrects lens distortion.
 - **360° photos and movies.** Drop in the stitched (equirectangular) picture; no need to cut it up first.
 - **Fisheye and super wide lenses.** Gossamer solves for the lens, up to 200° and more, and uses everything it saw.
@@ -20,7 +24,7 @@ Gossamer is a native app written in Swift and Metal.
 - **Live preview.** Watch the cameras appear and the splat form, and turn it while it trains.
 - **Clear diagnostics.** See which photos were used, which were left out, and why.
 - **Speed or quality.** Pick Fast, Balanced or Full, or choose the image size, how long to train, how many details to match, and how often to retry photos that don't fit.
-- **Standard export.** A 3DGS `.ply` that opens in Fabric and other splat viewers.
+- **Standard export.** A 3DGS `.ply` that opens in Fabric and other splat viewers. Splats that move become a `.trigsbin`, for Fabric.
 
 ## Performance
 
@@ -54,7 +58,11 @@ You need a Mac with Apple silicon, macOS 15, Xcode and [Git LFS](https://git-lfs
 git lfs install && git clone https://github.com/Fabric-Project/Gossamer.git
 ```
 
-Open `Gossamer.xcodeproj` and run it. 
+Gossamer also needs three of our packages, in a folder `Fabric` two levels above the clone, such as `Code/Fabric` for `Code/Gossamer/Gossamer`:
+[MPS-RTMPose](https://github.com/Fabric-Project/MPS-RTMPose), [MPS-EfficientTAM](https://github.com/Fabric-Project/MPS-EfficientTAM) and
+[MPS-DepthAnything3](https://github.com/Fabric-Project/MPS-DepthAnything3).
+
+Open `Gossamer.xcodeproj` and run it.
 
 ### Workflow
 
@@ -65,10 +73,55 @@ Open `Gossamer.xcodeproj` and run it.
 **For good results,** take 50 or more photos from all around, each overlapping a lot with the next. With fewer, some may be left
 out.
 
+### Splats that move
+
+1. Film the same moment with 3 or more cameras, in an arc, about 45° from one to the next. They may stand still or be held, but if they
+   move, they must see much of the same things. Leave their sound on, or start them all together.
+2. Drop in all the movies. Gossamer shows what it can make of them: choose **Moving Splat**, and **First Frames** if there is no sound or
+   timecode.
+3. Click a movie to nudge it by single frames if it is early or late. A phone that filmed with two
+   lenses has a row for each. Both are used if **Cameras Moved** is on, else only the first. Then choose the start and the length. 2 seconds are
+   a good first try, and take about 2 minutes.
+4. Turn on **Cameras Moved** if someone held the cameras. Movies of Gossamer Capture tell by themselves.
+5. Click **Make Moving Splat**, then play it with the space bar.
+
+It looks best from between the cameras. Views from beyond them, or from sides that no camera filmed, fall apart.
+
+### Projects
+
+Choose **File > Save Project…** to keep the splat, its cameras and all settings in one file. Open it later to export again, or to go on with
+**Edit > Train More**. It remembers where the photos and movies are, or holds copies of them if you ask for that. Projects of moving splats
+can be opened and exported, but not trained further yet.
+
+### Cameras from before, or from COLMAP
+
+- **COLMAP:** drop its folder along with the photos. Gossamer then skips finding the cameras, and saves the splat where COLMAP had it.
+- **Next take, same cameras:** drop the project, or a folder from **File > Save Cameras…**, along with the next movies.
+- **Other tools:** the folder from **File > Save Cameras…** has COLMAP's format.
+
+Lenses with strong tangential distortion can't be used yet, nor can fisheye or 360° cameras. More in
+[docs/saved-cameras.md](docs/saved-cameras.md).
+
 ### Comparing settings
 
 Turn on **Hold Out**: 1 in 8 photos then stays out of training, and Gossamer shows how well the splat matches those. The match with photos
 it learned from is always higher, and says little about new views.
+
+### Comparing settings
+
+Turn on **Hold Out**: 1 in 8 photos then stays out of training, and Gossamer shows how well the splat matches those. The match with photos
+it learned from is always higher, and says little about new views.
+
+### Gossamer Capture
+
+An app for iPhones, best with LiDAR. Run the scheme **Gossamer Capture** on a phone. Making splats on it needs iOS 18. From iOS 16.4 on, it records,
+alone or together with others, for Gossamer on a Mac.
+
+- **3D:** walk around the scene, then make the splat on the phone, or drop the movie into Gossamer on a Mac.
+- **4D:** put 3 or more iPhones on tripods, with the app open. On one, start a session under Phones, and tap **Join** on the others.
+  Recording on the first then records on all, as `Test-Scene-vPhone-Take-1.mov` and so on. Drop all movies of a take into Gossamer.
+
+Gossamer uses LiDAR's depth and the recorded camera positions by itself. [Its design](docs/CAPTURE.md) tells what is in the movies.
 
 ## How it works
 
@@ -109,6 +162,13 @@ Gossamer builds on the work of these researchers.
   1994.
 - **[Absolute orientation](https://doi.org/10.1364/JOSAA.4.000629)** using unit quaternions. Horn, 1987.
 
+**Splats that move**
+
+- **[Depth Anything 3](https://arxiv.org/abs/2511.10647)**: Recovering the Visual Space from Any Views. Depth that agrees between
+  cameras, from the authors' Base network.
+- **[FreeTimeGS](https://arxiv.org/abs/2506.05348)**: Splats with a moment, a lifetime and a velocity.
+- **[4C4D](https://arxiv.org/abs/2604.04063)**: Fading opacity, so that few cameras are enough.
+
 **Benchmarks**
 
 - **[Mip-NeRF 360](https://arxiv.org/abs/2111.12077)** (Barron et al., 2022): Stump and Bonsai.
@@ -120,5 +180,5 @@ Ideas we may try next are in [docs/RESEARCH.md](docs/RESEARCH.md).
 
 ## License
 
-Gossamer's code is under the [Apache License 2.0](LICENSE). The model it uses is not: VGGT-μ's weights are under the MIT License, and
-its image encoder's under Meta's [DINOv3 License](Model/DINOv3-LICENSE.md). [NOTICE](NOTICE) has the details.
+Gossamer's code is under the [Apache License 2.0](LICENSE). Not all models it uses are: VGGT-μ's weights are under the MIT License, and
+its image encoder's under Meta's [DINOv3 License](Model/DINOv3-LICENSE.md). Depth Anything 3's Base weights are under the Apache License. [NOTICE](NOTICE) has the details.

@@ -11,6 +11,8 @@ struct ViewUniforms
     var minAlpha, stopTransmittance, coverage: Float
     var splatCount, pairCount, degree: UInt32
     var sliceLength: UInt32
+    var time: Float
+    var nearness: Float
 
     init(_ camera: Camera, settings: RenderSettings, splatCount: Int, degree: Int)
     {
@@ -27,6 +29,8 @@ struct ViewUniforms
         stopTransmittance = settings.stopTransmittance
         coverage = settings.coverage
         sliceLength = UInt32(settings.sliceLength)
+        time = camera.time
+        nearness = settings.nearness
         self.splatCount = UInt32(splatCount)
         pairCount = 0
         self.degree = UInt32(degree)

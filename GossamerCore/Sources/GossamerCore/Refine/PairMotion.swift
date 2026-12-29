@@ -1,4 +1,5 @@
 import Foundation
+import GossamerTracking
 import simd
 
 /// How the second camera of a pair moved from the first. Its length can't be seen, so it is only a direction.

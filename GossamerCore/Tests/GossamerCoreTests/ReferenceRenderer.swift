@@ -11,6 +11,8 @@ struct ReferenceRenderer
 {
     let camera: Camera
     let background: SIMD3<Double>
+    /// See `RenderSettings.nearness`
+    var nearness = 0.0
 
     /// 14 geometry floats, then 15 coefficients of RGB.
     static let width = Splat.floatCount + 45
@@ -85,6 +87,10 @@ struct ReferenceRenderer
             }
             color[c] = max(0, sum)
         }
+        if nearness > 0
+        {
+            color = [nearness / view[2], 0, 0]
+        }
         let alpha = 1 / (1 + exp(-p[10]))
         let unfiltered: Double = max(1e-6, (xx - 0.1) * (yy - 0.1) - xy * xy)
         let now = Frozen(opacity: alpha, factor: (unfiltered / det).squareRoot())
@@ -148,4 +154,10 @@ struct ReferenceRenderer
         }
         return gradient
     }
+}
+
+/// Leaves out the 5 motion values at the end of each splat's gradient.
+func withoutMotion(_ gradients: [Float]) -> [Float]
+{
+    gradients.enumerated().filter { $0.offset % 64 < 59 }.map(\.element)
 }

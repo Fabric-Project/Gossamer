@@ -17,7 +17,30 @@ public struct SplatSettings: Sendable
         o.learnsCameras = true
         return o
     }()
+    /// How many photos the network looks at to guess the first cameras, or nil for what suits it
+    public var core: Int?
+    /// Longest side of the photos in which details are compared
+    public var matchingSize = 1600
+    /// Movies of Gossamer Capture bring LiDAR's depth along. It adds points to start from, and keeps splats where it saw a surface.
+    public var usesLidar = true
+    /// How much it counts if splats are nearer or farther than LiDAR says, see `TrainingOptions.depth`
+    public var lidarWeight: Float = 0.5
+    /// The same movies tell how the phone was turned, which helps to find the cameras.
+    public var usesMotion = true
+    /// Whether to start from where the phone found itself to be, which skips the network
+    public var usesPoses = true
     /// Keeps some photos out of training, to see how well the splat shows views it never learned from
     public var holdsOut = false
     public init() {}
+
+    /// For an iPhone, where an app gets about 3 GB of memory
+    public static var phone: SplatSettings
+    {
+        var settings = SplatSettings()
+        settings.longestSide = 960
+        settings.core = 32
+        settings.matchingSize = 1200
+        settings.training.mostSplats = 500_000
+        return settings
+    }
 }

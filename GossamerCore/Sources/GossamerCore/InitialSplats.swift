@@ -4,7 +4,7 @@ import simd
 
 /// One splat per point, sized by the distance to its neighbors, plus faint gray splats on the 6 faces of the bounding
 /// box, which give training something to build distant background from.
-func initialSplats(_ points: [ColmapScene.Point]) -> [Splat]
+func initialSplats(_ points: [ColmapScene.Point], box: Bool = true) -> [Splat]
 {
     let positions = points.map(\.position)
     let distances = meanSquaredNeighborDistances(positions)
@@ -19,7 +19,7 @@ func initialSplats(_ points: [ColmapScene.Point]) -> [Splat]
     let grid = 16
     let size = high - low
     let logScale = SIMD3(repeating: log(max(size.sum() / 3 / Float(grid), 1e-7)))
-    for face in 0..<6
+    for face in 0..<(box ? 6 : 0)
     {
         let axis = face / 2
         let u = (axis + 1) % 3

@@ -1,7 +1,5 @@
-import Charts
 import GossamerCore
 import SwiftUI
-import simd
 
 /// Small pictures that were shown before, so that scrolling back or opening a list again reads no files. Gives up the oldest when memory is short.
 @MainActor enum SmallPictures

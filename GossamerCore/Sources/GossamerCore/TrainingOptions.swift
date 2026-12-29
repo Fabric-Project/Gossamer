@@ -19,6 +19,13 @@ public struct TrainingOptions: Sendable
     public var splats: Int?
     /// From 0 to 1: a quarter to four times as many splats as the photos ask for, which is 0.5. Goes no further than memory allows.
     public var density = 0.5
+    /// Never more splats than this, whatever the photos ask for. A phone has less memory than the system says.
+    public var mostSplats: Int?
+    /// Multiplies a splat's opacity each time a view sees it, so that only splats the photos keep asking for stay. Helps where cameras
+    /// are few; 4C4D uses about 0.997.
+    public var fade: Float = 1
+    /// How much it counts if splats are nearer or farther than depth maps say, where there are any
+    public var depth: Float = 0
     public init() {}
 
     /// Steps per photo that show each photo 14 times. Quality still improves up to 50 times, but gets worse at 180.

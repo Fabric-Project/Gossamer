@@ -1,7 +1,6 @@
 import Charts
 import GossamerCore
 import SwiftUI
-import simd
 
 /// Explains a setting in a small window of its own.
 struct InfoButton: View
@@ -19,6 +18,7 @@ struct InfoButton: View
                     Text(text).font(.callout).fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(14).frame(width: 260, alignment: .leading)
+                .presentationCompactAdaptation(.popover) // Not a sheet on an iPhone
             }
     }
 }

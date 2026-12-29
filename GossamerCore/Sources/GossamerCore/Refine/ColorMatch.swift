@@ -1,5 +1,6 @@
 import Accelerate
 import Foundation
+import GossamerTracking
 import simd
 
 /// Measures how exposure and white balance differ between photos, which is where `PPISP` starts. A camera that adjusts itself between photos shows the same detail in other colors,

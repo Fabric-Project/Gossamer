@@ -1,7 +1,7 @@
 // Finds points in photos that can be found again in others (SIFT, Lowe 2004). See Features.swift.
 
 constant int kLevels = 3;            // Blur levels per octave. Each octave stores three more.
-constant float kBaseBlur = 1.6f, kPeak = 0.02f / 3, kEdge = 10;
+constant float kBaseBlur = 1.6f, kEdge = 10;
 constant int kHistogramSize = 128;   // Numbers per keypoint. In threadgroup memory, for a thread's own is slow to add to.
 
 /// Matches `Features.Keypoint` in Swift.
@@ -66,13 +66,13 @@ kernel void halve(device const float *input [[buffer(0)]], constant uint2 &size 
 /// Local extrema over position and blur of the difference between neighboring levels, refined below a pixel: moves to the
 /// peak of a quadratic through the 26 neighbors. Drops weak peaks and points on straight edges.
 kernel void extrema(device const float *pyramid [[buffer(0)]], constant Octave &octave [[buffer(1)]], constant uint &limit [[buffer(2)]],
-                    device atomic_uint &count [[buffer(3)]], device Keypoint *found [[buffer(4)]], uint3 id [[thread_position_in_grid]]) {
+                    device atomic_uint &count [[buffer(3)]], device Keypoint *found [[buffer(4)]], constant float &peak [[buffer(5)]], uint3 id [[thread_position_in_grid]]) {
     int w = octave.width, h = octave.height, plane = w * h;
     device const float *base = pyramid + octave.offset;
     auto d = [&](int s, int i) { return base[(s + 1) * plane + i] - base[s * plane + i]; };
     int x = id.x + 1, y = id.y + 1, s = id.z + 1, i = y * w + x;
     float v = d(s, i);
-    if (!(abs(v) > 0.5f * kPeak)) { return; }
+    if (!(abs(v) > 0.5f * peak)) { return; }
     float sign = v > 0 ? 1 : -1;
     // Row neighbors first: they reject most pixels.
     if (sign * v <= sign * d(s, i - 1) || sign * v <= sign * d(s, i + 1)) { return; }
@@ -98,7 +98,7 @@ kernel void extrema(device const float *pyramid [[buffer(0)]], constant Octave &
         float largest = max3(abs(step.x), abs(step.y), abs(step.z));
         if (largest < 0.6f) {
             float trace = xx + yy, flat = xx * yy - xy * xy;
-            if (!(abs(v + 0.5f * dot(g, step)) >= kPeak && flat > 0 && trace * trace * kEdge < (kEdge + 1) * (kEdge + 1) * flat)) { return; }
+            if (!(abs(v + 0.5f * dot(g, step)) >= peak && flat > 0 && trace * trace * kEdge < (kEdge + 1) * (kEdge + 1) * flat)) { return; }
             float exact = s + step.z;
             uint at = atomic_fetch_add_explicit(&count, 1, memory_order_relaxed);
             if (at < limit) {
@@ -224,4 +224,172 @@ kernel void descriptors(device const float *pyramid [[buffer(0)]], constant Octa
     sum = max(sum, 1e-12f);
     device uchar *own = output + id * 128;
     for (int i = 0; i < kHistogramSize; i++) { own[i] = uchar(min(512 * sqrt(min(bins[i], limit) / sum), 255.0f)); }
+}
+
+
+// Features on surfaces seen at a slant. Each gets the shape in which its surroundings look alike in all directions (Baumberg, 2000), so
+// that it looks the same from elsewhere. Its descriptor is the mean over several sizes (domain-size pooling, Dong and Soatto, 2015).
+
+/// Brightness around a feature. `u` is in units of the feature's size, before it was slanted.
+struct Surroundings {
+    device const float *pyramid;
+    constant Octave *octaves;
+    uint count;
+    float2 center;     // In pixels of the first octave
+    float2x2 shape;    // Takes `u` to those pixels
+    float2 along;      // The slant blurs less in this direction, so blur more
+    device const float *image;
+    int2 size;
+    float unit;
+
+    /// `blur` is that of the picture before it was slanted, in units of the feature.
+    Surroundings(device const float *pyramid, constant Octave *octaves, uint count, float2 center, float2x2 shape, float blur)
+        : pyramid(pyramid), octaves(octaves), count(count), center(center), shape(shape) {
+        float2x2 s = shape * transpose(shape);
+        float mean = (s[0][0] + s[1][1]) / 2, spread = sqrt(max((s[0][0] - s[1][1]) * (s[0][0] - s[1][1]) / 4 + s[0][1] * s[0][1], 0.0f));
+        float large = mean + spread, small = max(mean - spread, 1e-8f);
+        float angle = spread > 1e-4f * mean ? atan2(2 * s[0][1], s[0][0] - s[1][1]) / 2 : 0;
+        int level = max(int(round(log2(blur * sqrt(small) / kBaseBlur) * kLevels)), 0);
+        int o = min(level / kLevels, int(count) - 1), l = min(level - o * kLevels, kLevels + 2);
+        Octave octave = octaves[o];
+        size = int2(octave.width, octave.height);
+        image = pyramid + octave.offset + l * size.x * size.y;
+        unit = 1 << o;
+        along = blur * sqrt(large - small) * float2(cos(angle), sin(angle));
+    }
+
+    float read(float2 p) const {
+        p = clamp(p / unit, float2(0), float2(size) - 1.001f);
+        int2 at = int2(p);
+        float2 f = p - float2(at);
+        int i = at.y * size.x + at.x;
+        return mix(mix(image[i], image[i + 1], f.x), mix(image[i + size.x], image[i + size.x + 1], f.x), f.y);
+    }
+
+    float at(float2 u) const {
+        float2 p = center + shape * u;
+        if (dot(along, along) < 0.01f * unit * unit) { return read(p); }
+        float sum = 0, total = 0;
+        for (int k = -3; k <= 3; k++) {
+            float w = exp(-0.245f * k * k); // Steps of 0.7 standard deviations
+            sum += w * read(p + 0.7f * k * along);
+            total += w;
+        }
+        return sum / total;
+    }
+};
+
+/// Fills `patch` with n x n samples that are `step` apart.
+template <int n> static void fill(thread float (&patch)[n * n], thread const Surroundings &s, float step, float2x2 turn) {
+    for (int y = 0; y < n; y++) { for (int x = 0; x < n; x++) { patch[y * n + x] = s.at(turn * (step * (float2(x, y) - (n - 1) / 2.0f))); } }
+}
+
+template <int n, typename Body> static void slopes(thread const float (&patch)[n * n], float step, Body body) {
+    for (int y = 1; y < n - 1; y++) { for (int x = 1; x < n - 1; x++) {
+        int i = y * n + x;
+        body(step * (float2(x, y) - (n - 1) / 2.0f), float2(patch[i + 1] - patch[i - 1], patch[i + n] - patch[i - n]));
+    } }
+}
+
+static float2x2 shapeOf(Keypoint k, float4 shape) { return k.blur * float(1 << k.octave) * float2x2(shape.xy, shape.zw); }
+
+/// Per feature, a matrix with determinant 1.
+kernel void shapes(device const float *pyramid [[buffer(0)]], constant Octave *octaves [[buffer(1)]], device const Keypoint *keypoints [[buffer(2)]],
+                   device float4 *output [[buffer(3)]], constant uint &octaveCount [[buffer(4)]], uint id [[thread_position_in_grid]]) {
+    Keypoint k = keypoints[id];
+    float2 center = float2(k.x, k.y) * float(1 << k.octave);
+    float2x2 shape = float2x2(1);
+    for (int round = 0; round < 12; round++) {
+        float patch[25 * 25];
+        Surroundings s(pyramid, octaves, octaveCount, center, shapeOf(k, float4(shape[0], shape[1])), 1);
+        fill<25>(patch, s, 0.6f, float2x2(1));
+        float3 m = 0;
+        slopes<25>(patch, 0.6f, [&](float2 u, float2 g) { m += exp(-dot(u, u) / 18) * float3(g.x * g.x, g.x * g.y, g.y * g.y); });
+        float determinant = m.x * m.z - m.y * m.y;
+        if (!(determinant > 1e-6f * (m.x + m.z) * (m.x + m.z))) { shape = float2x2(1); break; }
+        // The inverse square root of the matrix of slopes, with determinant 1
+        float root = sqrt(determinant), scale = 1 / sqrt(root * (m.x + m.z + 2 * root));
+        float2x2 change = scale * float2x2(float2(m.z + root, -m.y), float2(-m.y, m.x + root));
+        shape = shape * change;
+        float2x2 q = shape * transpose(shape);
+        float mean = (q[0][0] + q[1][1]) / 2, large = mean + sqrt(max(mean * mean - 1, 0.0f));
+        if (large > 6) { shape = float2x2(1); break; } // Slanted by more than 80 degrees: an edge
+        float off = change[0][0] * change[0][0] + change[1][1] * change[1][1] + 2 * change[0][1] * change[0][1]; // 2 if nothing changed
+        if (off < 2.005f) { break; }
+    }
+    // Any turn of the feature fits as well. Take the one that keeps up where it is.
+    float2 up = normalize(float2(-shape[1][0], shape[0][0]));
+    shape = shape * float2x2(float2(up.y, -up.x), up);
+    output[id] = float4(shape[0], shape[1]);
+}
+
+/// As `orientations`, in the feature's shape.
+kernel void slantedOrientations(device const float *pyramid [[buffer(0)]], constant Octave *octaves [[buffer(1)]], device const Keypoint *keypoints [[buffer(2)]],
+                                device float2 *angles [[buffer(3)]], constant uint &octaveCount [[buffer(4)]], device const float4 *found [[buffer(5)]],
+                                uint id [[thread_position_in_grid]]) {
+    Keypoint k = keypoints[id];
+    Surroundings s(pyramid, octaves, octaveCount, float2(k.x, k.y) * float(1 << k.octave), shapeOf(k, found[id]), 1);
+    float patch[23 * 23], histogram[36] = {}, old[36];
+    fill<23>(patch, s, 0.42f, float2x2(1));
+    slopes<23>(patch, 0.42f, [&](float2 u, float2 g) {
+        if (all(g == 0)) { return; }
+        float turn = atan2(g.y, g.x) / (2 * M_PI_F) * 36, low = floor(turn), weight = length(g) * exp(-dot(u, u) / 4.5f);
+        histogram[(int(low) + 72) % 36] += weight * (1 - (turn - low));
+        histogram[(int(low) + 73) % 36] += weight * (turn - low);
+    });
+    for (int round = 0; round < 3; round++) {
+        for (int i = 0; i < 36; i++) { old[i] = histogram[i]; }
+        for (int i = 0; i < 36; i++) { histogram[i] = (old[(i + 35) % 36] + old[i] + old[(i + 1) % 36]) / 3; }
+    }
+    float highest = 0;
+    for (int i = 0; i < 36; i++) { highest = max(highest, histogram[i]); }
+    float2 strength = 0, result = -100;
+    for (int i = 0; i < 36 && highest > 0; i++) {
+        float left = histogram[(i + 35) % 36], here = histogram[i], right = histogram[(i + 1) % 36];
+        if (here < 0.8f * highest || here <= left || here < right) { continue; }
+        float angle = (i + 0.5f * (left - right) / (left - 2 * here + right)) * (M_PI_F / 18);
+        if (here > strength.x) { strength = float2(here, strength.x); result = float2(angle, result.x); }
+        else if (here > strength.y) { strength.y = here; result.y = angle; }
+    }
+    angles[id] = result;
+}
+
+kernel void slantedDescriptors(device const float *pyramid [[buffer(0)]], constant Octave *octaves [[buffer(1)]], device const Keypoint *keypoints [[buffer(2)]],
+                               device uchar *output [[buffer(3)]], constant uint &octaveCount [[buffer(4)]], device const float4 *found [[buffer(5)]],
+                               uint id [[thread_position_in_grid]]) {
+    Keypoint k = keypoints[id];
+    float2x2 shape = shapeOf(k, found[id]), turn = float2x2(float2(cos(k.angle), sin(k.angle)), float2(-sin(k.angle), cos(k.angle)));
+    float total[128] = {};
+    const int sizes = 8, n = 28;
+    for (int pass = 0; pass < sizes; pass++) {
+        float scale = 0.4f + 2.6f * pass / (sizes - 1), step = 5.0f / (n - 3);
+        // Units of the cells, which are 3 times the feature's size
+        Surroundings s(pyramid, octaves, octaveCount, float2(k.x, k.y) * float(1 << k.octave), 3 * scale * shape, 1.0f / 3);
+        float patch[n * n], bins[6 * 6 * 8] = {};
+        fill<n>(patch, s, step, turn);
+        slopes<n>(patch, step, [&](float2 at, float2 g) {
+            float2 place = at + 2.5f;
+            if (any(place < 0) || any(place >= 5) || all(g == 0)) { return; }
+            float weight = length(g) * exp(-dot(at, at) / 8), angle = atan2(g.y, g.x) / (2 * M_PI_F);
+            float3 where = float3(place, (angle - floor(angle)) * 8);
+            int3 low = int3(where);
+            float3 f = where - float3(low);
+            for (int corner = 0; corner < 4; corner++) {
+                int2 move = int2(corner & 1, corner >> 1);
+                float amount = weight * (move.x ? f.x : 1 - f.x) * (move.y ? f.y : 1 - f.y);
+                int first = ((low.y + move.y) * 6 + low.x + move.x) * 8;
+                bins[first + low.z % 8] += amount * (1 - f.z);
+                bins[first + (low.z + 1) % 8] += amount * f.z;
+            }
+        });
+        float squares = 0, limited = 0;
+        for (int j = 0; j < 16; j++) { for (int m = 0; m < 8; m++) { float v = bins[((j / 4 + 1) * 6 + j % 4 + 1) * 8 + m]; squares += v * v; } }
+        float limit = 0.2f * sqrt(squares);
+        for (int j = 0; j < 16; j++) { for (int m = 0; m < 8; m++) { float v = min(bins[((j / 4 + 1) * 6 + j % 4 + 1) * 8 + m], limit); limited += v * v; } }
+        if (!(limited > 0)) { continue; }
+        for (int j = 0; j < 16; j++) { for (int m = 0; m < 8; m++) { total[j * 8 + m] += min(bins[((j / 4 + 1) * 6 + j % 4 + 1) * 8 + m], limit) / sqrt(limited); } }
+    }
+    float sum = 1e-12f;
+    for (int i = 0; i < 128; i++) { sum += total[i]; }
+    for (int i = 0; i < 128; i++) { output[id * 128 + i] = uchar(min(512 * sqrt(total[i] / sum), 255.0f)); }
 }

@@ -18,12 +18,17 @@ final class GPU
     private static let simdWidth = 32
     private static let smallestBufferLength = 16
 
-    init(device: MTLDevice) throws
+    /// Whether kernels may count on groups of `simdWidth` threads
+    private let checksWidth: Bool
+
+    /// Splats need the newer GPUs. `isSimple` work, such as making pictures smaller, runs on those of older iPhones too.
+    init(device: MTLDevice, isSimple: Bool = false) throws
     {
-        guard device.supportsFamily(.apple7) else
+        guard isSimple || device.supportsFamily(.apple7) else
         {
             throw GossamerError.unsupportedDevice("\(device.name) must be Apple silicon (Apple7 or newer)")
         }
+        checksWidth = !isSimple
         guard let queue = device.makeCommandQueue() else
         {
             throw GossamerError.gpu("no command queue")
@@ -38,7 +43,7 @@ final class GPU
     {
         let function = try library(file).makeFunction(name: name, constantValues: constants ?? MTLFunctionConstantValues())
         let pipeline = try device.makeComputePipelineState(function: function)
-        guard pipeline.threadExecutionWidth == Self.simdWidth else
+        guard !checksWidth || pipeline.threadExecutionWidth == Self.simdWidth else
         {
             throw GossamerError.unsupportedDevice("\(name) needs \(Self.simdWidth)-wide SIMD groups, got \(pipeline.threadExecutionWidth)")
         }

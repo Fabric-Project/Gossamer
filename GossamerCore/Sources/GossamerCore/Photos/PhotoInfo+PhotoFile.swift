@@ -1,5 +1,6 @@
 import CoreGraphics
 import CoreMedia
+import CoreVideo
 import Foundation
 import ImageIO
 import Metal
@@ -63,12 +64,15 @@ extension PhotoInfo
             }
             Logger(subsystem: "graphics.fabric.gossamer", category: "photos").error(
                 "\(movie.lastPathComponent, privacy: .public): \("\(error)", privacy: .public)")
+            #if DEBUG
+                print("[photos] \(movie.lastPathComponent): \(error)")
+            #endif
             return nil
         }
     }
 
     /// The photos and movies among files and in folders. Movies in folders only count if there are no photos.
-    static func files(in items: [URL]) -> (photos: [URL], movies: [URL])
+    public static func files(in items: [URL]) -> (photos: [URL], movies: [URL])
     {
         var photos: [URL] = []
         var movies: [URL] = []

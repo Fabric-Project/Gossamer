@@ -156,7 +156,11 @@ final class Detail
         try gpu.run("detail statistics") {
             try $0.compute { encoder in
                 encoder.set(
-                    update, [2: state.model.geometry, 3: projected, 4: sums, 5: map, 6: imageGradient, 7: state.detail, 8: state.probes])
+                    update,
+                    [
+                        2: state.model.geometry, 3: projected, 4: sums, 5: map, 6: imageGradient, 7: state.detail, 8: state.probes,
+                        9: state.model.motion
+                    ])
                 encoder.setValue(pass.uniforms, index: 0)
                 encoder.setValue(SIMD2(UInt32(pass.slot) * pass.uniforms.splatCount, seed), index: 1)
                 encoder.dispatch(threads: state.model.count)

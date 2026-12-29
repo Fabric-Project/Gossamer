@@ -51,9 +51,10 @@ import Testing
             }
             _ = try rasterizer.encodeBackward(passes, imageGradients: gradients)
             try optimizer.encodeStep(
-                state, passes: passes, rasterizer: rasterizer, step: step, rates: rates, penalties: Penalties(scale: 1e-3, entropy: 0.03),
+                state, passes: passes, rasterizer: rasterizer, step: step, rates: rates,
+                penalties: Penalties(scale: 1e-3, entropy: 0.03, fade: 0.99),
                 collectsStatistics: true)
-            reference.step(step, gradient, rates, scalePenalty: 1e-3, entropyPenalty: 0.03)
+            reference.step(step, gradient, rates, scalePenalty: 1e-3, entropyPenalty: 0.03, fade: 0.99)
         }
         expectMatch(state, reference.parameters, start: start)
 
@@ -86,9 +87,9 @@ import Testing
                     image: gpu.upload(image, as: "a"), target: gpu.upload(target.rgba, as: "b"), width: 43, height: 35, weights: weights
                 ).array(of: SIMD4<Float>.self, count: 43 * 35)
             }
-            for k in one.indices
+            for (k, value) in withoutMotion(one).enumerated()
             {
-                sum[k] += Double(one[k])
+                sum[k] += Double(value)
             }
         }
         return sum

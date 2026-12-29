@@ -102,9 +102,10 @@ import simd
         let rest = Self.rest(count: splats.count)
         let target = Self.reference.render(Self.doubles(Self.scene(seed: 99)))
         let expected = Self.reference.numericalGradient(Self.doubles(splats, rest: rest), target: target)
-        let actual = try rasterizer.gradients(splats, rest: rest, camera: Self.camera, settings: Self.exact) { image in
+        let all = try rasterizer.gradients(splats, rest: rest, camera: Self.camera, settings: Self.exact) { image in
             zip(image, target).map { SIMD4($0.x - Float($1.x), $0.y - Float($1.y), $0.z - Float($1.z), 0) }
         }
+        let actual = withoutMotion(all)
         try #require(actual.count == expected.count)
         let groups = [
             "position": 0..<3, "logScale": 3..<6, "rotation": 6..<10, "opacity": 10..<11, "dc": 11..<14,
@@ -118,6 +119,32 @@ import simd
             #expect(largest > 1e-3, "\(name) gradient is too small to test")
             #expect(worst / largest < 1e-3, "\(name): worst error \(worst), largest gradient \(largest)")
         }
+    }
+
+    /// Depth goes through the same steps as colors, and pulls splats nearer or farther.
+    @Test func nearnessGradientsMatchFiniteDifferences() throws
+    {
+        let splats = Self.scene()
+        let reference = ReferenceRenderer(camera: Self.camera, background: .zero, nearness: 3)
+        var settings = Self.exact
+        settings.background = .zero
+        settings.nearness = 3
+        let target = reference.render(Self.doubles(Self.scene(seed: 99)))
+        let expected = reference.numericalGradient(Self.doubles(splats), target: target)
+        var image: [SIMD4<Float>] = []
+        let actual = withoutMotion(
+            try rasterizer.gradients(splats, camera: Self.camera, settings: settings) {
+                image = $0
+                return zip($0, target).map { SIMD4($0.x - Float($1.x), 0, 0, 0) }
+            })
+        #expect(Self.worstError(image, reference.render(Self.doubles(splats))) < 2e-5)
+        for (name, range) in ["position": 0..<3, "logScale": 3..<6, "rotation": 6..<10, "opacity": 10..<11]
+        {
+            let indices = expected.indices.filter { range.contains($0 % ReferenceRenderer.width) }
+            let largest = indices.map { abs(expected[$0]) }.max()!
+            #expect(largest > 1e-3 && indices.allSatisfy { abs(expected[$0] - Double(actual[$0])) < 1e-3 * largest }, "\(name)")
+        }
+        #expect(actual.enumerated().allSatisfy { $0.offset % ReferenceRenderer.width < 11 || $0.element == 0 })
     }
 
     /// Slices of 3 splats, so nearly every tile is cut, and most lists do not divide evenly.

@@ -1,9 +1,8 @@
-import Charts
 import GossamerCore
 import SwiftUI
 import simd
 
-struct Sidebar: View
+struct Sidebar: View, SettingControls
 {
     @Bindable var session: Session
 
@@ -12,7 +11,15 @@ struct Sidebar: View
         VStack(alignment: .leading, spacing: 18) {
             switch session.phase
             {
-            case .choosing: choosing
+            case .choosing:
+                if let movies = session.movies
+                {
+                    choosingClip(movies)
+                }
+                else
+                {
+                    choosing
+                }
             case .working: working
             case .finished: finished
             case .failed(let message): failed(message)
@@ -32,51 +39,25 @@ struct Sidebar: View
                     "Fast is for a quick look. Balanced suits most photos. Full uses every pixel, the most matches and the longest training: it takes several times as long, and the most memory."
                 ) { $0.rawValue }
                 Divider()
-                choice(
-                    "Image Type / Lens", $session.lens, LensKind.allCases, session.lens.note,
-                    "What took the pictures. Automatic reads the file, then looks at the picture. Choose Fisheye yourself for action cameras, which it can't always tell. Gossamer then works out exactly how the lens bends things."
-                ) { $0.title }.disabled(session.isReading)
-                if session.hasMovies
+                imageSize
+                if session.given == nil
                 {
                     choice(
-                        "Movie Frames", $session.frames, [nil, 100, 200, 400] as [Int?],
-                        session.frames == nil ? "Goes by how far the camera moves." : "Aims for \(session.frames!) sharp frames per movie.",
-                        "How many frames to take of each movie, the sharpest ones, evenly along the camera's way. More can fill gaps, but finding the cameras takes longer. A short or still movie may give fewer. A 360° frame becomes six pictures, so there are 200 at most."
-                    ) { $0.map { "\($0)" } ?? "Auto" }
-                    .disabled(session.isReading)
+                        "Pose Match Count", $session.matches, MatchCount.allCases, session.matches.note,
+                        "To find where each picture was taken, Gossamer looks for the same details in several of them. This is how many it compares. More can help if pictures overlap little."
+                    ) { $0.title }
+                    choice(
+                        "Pose Retry", $session.retries, [0, 1, 2],
+                        session.retries == 0
+                            ? "Pictures that don't fit at first are left out." : "Tries again to place pictures that don't fit at first.",
+                        "Some pictures can't be tied to the rest at first. This is how often Gossamer tries again once it knows more. It takes no time if all of them fit."
+                    ) { "\($0)" }
                 }
-                choice(
-                    "Image Size", $session.size, TrainingSize.allCases, session.size.note,
-                    "How large the pictures are that the splat learns from. Larger ones show finer detail, but take longer and need more memory. Finding the cameras does not depend on it."
-                ) { $0.rawValue }
-                choice(
-                    "Pose Match Count", $session.matches, MatchCount.allCases, session.matches.note,
-                    "To find where each picture was taken, Gossamer looks for the same details in several of them. This is how many it compares. More can help if pictures overlap little."
-                ) { $0.title }
-                choice(
-                    "Pose Retry", $session.retries, [0, 1, 2],
-                    session.retries == 0
-                        ? "Pictures that don't fit at first are left out." : "Tries again to place pictures that don't fit at first.",
-                    "Some pictures can't be tied to the rest at first. This is how often Gossamer tries again once it knows more. It takes no time if all of them fit."
-                ) { "\($0)" }
-                amount(
-                    "Training Steps", $session.stepsPerPhoto, session.stepsRange, usual: TrainingOptions.usualStepsPerPhoto, stepsNote,
-                    "How long the splat learns from the pictures. Auto takes 4 steps per picture, and at least 1,000, so that a large set gets as much attention as a small one. More brings out detail, but the time grows with it. With few pictures, more makes other views worse, so the slider stops before that."
-                )
-                choice(
-                    "Color Detail (SH)", $session.degree, [0, 1, 2, 3], Self.degreeNote(session.degree),
-                    "How much a color may change with the direction you look from, as on shiny things. This is the degree of the spherical harmonics. Lower ones make smaller files."
-                ) { "\($0)" }
-                amount(
-                    "Splat Density", $session.density, 0...1, usual: 0.5, densityNote,
-                    "How many splats to make, compared with what the scene asks for. That is known once part of the training is done. Fewer go where they are needed most, and make a smaller file. More take longer and need more memory, and don't always look better."
-                )
-                check(
-                    "Hold Out", $session.holdsOut,
-                    session.holdsOut
-                        ? "Keeps 1 in 8 pictures out of training, and compares the splat with them." : "Trains on all pictures.",
-                    "Shows how good views look that the splat never learned from, in dB next to the match with its own pictures. That is the number to compare settings by. The pictures still help to place the cameras, so it is a little optimistic. Turn it off for the best splat."
-                )
+                steps(
+                    "Auto takes 4 steps per picture, and at least 1,000, so that a large set gets as much attention as a small one. More brings out detail, but the time grows with it. With few pictures, more makes other views worse, so the slider stops before that.",
+                    $session.stepsPerPhoto, usual: TrainingOptions.usualStepsPerPhoto)
+                splatSettings
+                holdOut($session.holdsOut)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -93,125 +74,126 @@ struct Sidebar: View
         }
     }
 
+    private var imageSize: some View
+    {
+        choice(
+            "Image Size", $session.size, TrainingSize.allCases, session.size.note,
+            "How large the pictures are that the splat learns from. Larger ones show finer detail, but take longer and need more memory. Finding the cameras does not depend on it."
+        ) { $0.rawValue }
+    }
+
+    /// `rest` goes on about how many there are.
+    private func steps(_ rest: String, _ value: Binding<Double>, usual: Double) -> some View
+    {
+        amount("Training Steps", value, session.stepsRange, usual: usual, stepsNote, "How long the splat learns from the pictures. " + rest)
+    }
+
+    @ViewBuilder private var splatSettings: some View
+    {
+        choice(
+            "Color Detail (SH)", $session.degree, [0, 1, 2, 3], degreeNote(session.degree),
+            "How much a color may change with the direction you look from, as on shiny things. This is the degree of the spherical harmonics. Lower ones make smaller files."
+        ) { "\($0)" }
+        amount(
+            "Splat Density", $session.density, 0...1, usual: 0.5, densityNote,
+            "How many splats to make, compared with what the scene asks for. That is known once part of the training is done. Fewer go where they are needed most, and make a smaller file. More take longer and need more memory, and don't always look better."
+        )
+    }
+
+    @ViewBuilder private func choosingClip(_ movies: MovieSet) -> some View
+    {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                moment(
+                    "Start", $session.clipStart, 0...max(movies.length - 0.5, 0.1), "Or drag the yellow part below.",
+                    "Where the moving splat begins, counted from when the last movie starts. The movies are lined up by \(movies.clock == .timecode ? "" : "their ")\(movies.clock.rawValue), and share \(Self.seconds(movies.length))."
+                )
+                moment(
+                    "Length", $session.clipLength,
+                    Session.clipLengths.lowerBound...min(max(movies.length, 1), Session.clipLengths.upperBound),
+                    "Of the \(Self.seconds(movies.length)) that all movies share.",
+                    "How long the moving splat plays. All its frames are in memory while it trains, so time and memory grow with the length. 2 seconds are a good first try."
+                )
+                check(
+                    "Cameras Moved", $session.camerasMove,
+                    session.camerasMove ? "Finds where each camera was at every frame." : "Takes each camera to stand still, and uses only the first lens of each.",
+                    "Turn this on if someone held the cameras, even if they tried to stand still. Leave it off for cameras on stands, which are found more exactly that way and may be farther apart. Movies of Gossamer Capture tell by themselves."
+                )
+                Divider()
+                imageSize
+                steps(
+                    "Auto takes 12.5 steps per frame, which is 3,000 for 2 seconds of 4 cameras, and at least 1,000. More brings out detail, but the time grows with it.",
+                    $session.stepsPerFrame, usual: MovieSettings.usualStepsPerFrame)
+                splatSettings
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        let memory = session.clipMemory
+        VStack(spacing: 8) {
+            if movies.movies.count < 4
+            {
+                note("With 4 or more movies, less will be missing or blurry.").padding(.bottom, 4)
+            }
+            if !memory.fits
+            {
+                Text(
+                    "Needs \(memory.bytes.formatted(.byteCount(style: .memory))) for the frames, too much for this Mac. Choose a shorter length or a smaller image size."
+                ).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true).padding(.bottom, 4)
+            }
+            wide("Make Moving Splat") { session.start() }.buttonStyle(.borderedProminent).tint(.blue).foregroundStyle(.white).controlSize(
+                .large
+            ).keyboardShortcut(.defaultAction).disabled(session.isReading || !memory.fits)
+            note(Self.duration(session.estimate))
+        }
+    }
+
+    private static func seconds(_ value: Double) -> String
+    {
+        String(format: "%.1f seconds", value)
+    }
+
+    private func moment(_ title: String, _ value: Binding<Double>, _ range: ClosedRange<Double>, _ text: String, _ about: String)
+        -> some View
+    {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Text(title).font(.sectionTitle)
+                Spacer()
+                Text(Self.seconds(value.wrappedValue)).font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                InfoButton(title: title, text: about)
+            }
+            Slider(value: value, in: range).labelsHidden().controlSize(.small).accessibilityLabel(title)
+            note(text)
+        }
+    }
+
     private var stepsNote: String
     {
-        guard !session.photos.isEmpty else
+        let count = session.pictureCount
+        guard count > 0 else
         {
             return "Depends on how many pictures there are."
         }
-        let looks = Int(TrainingOptions.looks(steps: session.steps, photos: session.photos.count).rounded())
+        let looks = Int(TrainingOptions.looks(steps: session.steps, photos: count).rounded())
         return
-            "\(session.steps.formatted()) steps for \(session.count(session.photos.count)). Sees each \(looks == 1 ? "once" : "about \(looks) times")."
+            "\(session.steps.formatted()) steps for \(session.movies == nil ? session.count(count) : "\(count.formatted()) frames"). Sees each \(looks == 1 ? "once" : "about \(looks) times")."
     }
 
     private var densityNote: String
     {
         let share = TrainingOptions.splatShare(density: session.density)
-        return share == 1
-            ? "As many splats as the scene asks for."
-            : "About \(share.formatted(.number.precision(.significantDigits(2))))× as many splats as the scene asks for."
-    }
-
-    private static func degreeNote(_ degree: Int) -> String
-    {
-        switch degree
+        // Splats that move also fade where few cameras ask for them, so there is no telling how many are left.
+        if session.movies != nil, share != 1
         {
-        case 0: "The same color from everywhere. Files are 73% smaller."
-        case 1: "Soft changes with direction. Files are 58% smaller."
-        case 2: "Clearer changes with direction. Files are 34% smaller."
-        default: "The most shine and reflections."
+            return share < 1 ? "Fewer splats than the scene asks for." : "More splats than the scene asks for, up to about twice as many."
         }
-    }
-
-    /// `text` is about the value that is chosen, `about` explains the setting on demand.
-    private func choice<Value: Hashable>(
-        _ title: String, _ value: Binding<Value>, _ all: [Value], _ text: String, _ about: String, name: @escaping (Value) -> String
-    ) -> some View
-    {
-        choice(
-            title, Binding<Value?>(get: { value.wrappedValue }, set: { if let new = $0 { value.wrappedValue = new } }), all, text, about,
-            name: name)
-    }
-
-    private func choice<Value: Hashable>(
-        _ title: String, _ value: Binding<Value?>, _ all: [Value], _ text: String, _ about: String, name: @escaping (Value) -> String
-    ) -> some View
-    {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack {
-                Text(title).font(title == "Preset" ? .headline : .sectionTitle)
-                Spacer()
-                InfoButton(title: title, text: about)
-            }
-            Picker(title, selection: value) { ForEach(all, id: \.self) { Text(name($0)).tag(Value?.some($0)) } }.pickerStyle(.segmented)
-                .labelsHidden().controlSize(.small)
-            note(text)
-        }
-    }
-
-    /// A slider whose steps feel alike: each multiplies what it stands for. It can't move if `range` is nil.
-    private func amount(
-        _ title: String, _ value: Binding<Double>, _ range: ClosedRange<Double>?, usual: Double, _ text: String, _ about: String
-    ) -> some View
-    {
-        let isLinear = range?.lowerBound == 0
-        let bounds = range ?? 0...1
-        func place(_ x: Double) -> Double
-        {
-            isLinear ? x : log(max(x, 1e-9) / bounds.lowerBound) / log(bounds.upperBound / bounds.lowerBound)
-        }
-        let place = Binding<Double>(
-            get: { range == nil ? 0 : min(max(place(value.wrappedValue), 0), 1) },
-            set: { new in
-                let rest = min(max(place(usual), 0), 1)
-                value.wrappedValue =
-                    abs(new - rest) < 0.02
-                    ? usual : isLinear ? (new * 100).rounded() / 100 : bounds.lowerBound * pow(bounds.upperBound / bounds.lowerBound, new)
-            })
-        return VStack(alignment: .leading, spacing: 9) {
-            HStack {
-                Text(title).font(.sectionTitle)
-                Spacer()
-                if value.wrappedValue == usual
-                {
-                    Text("Auto").font(.caption).foregroundStyle(.secondary)
-                }
-                else
-                {
-                    Button("Auto") { value.wrappedValue = usual }.buttonStyle(.link).font(.caption).help("Back to Auto")
-                }
-                InfoButton(title: title, text: about)
-            }
-            HStack(spacing: 8) {
-                Text("Less").font(.caption2).foregroundStyle(.secondary)
-                Slider(value: place, in: 0...1).labelsHidden().accessibilityLabel(title).accessibilityValue(text)
-                Text("More").font(.caption2).foregroundStyle(.secondary)
-            }
-            .controlSize(.small).disabled(range == nil)
-            note(text)
-        }
-    }
-
-    private func check(_ title: String, _ isOn: Binding<Bool>, _ text: String, _ about: String) -> some View
-    {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack {
-                Toggle(title, isOn: isOn).font(.sectionTitle)
-                Spacer(minLength: 8)
-                InfoButton(title: title, text: about)
-            }
-            note(text)
-        }
-    }
-
-    private func note(_ text: String) -> some View
-    {
-        Text(text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        return densityNote(session.density)
     }
 
     @ViewBuilder private var working: some View
     {
-        Text("Making your splat").font(.title3.weight(.semibold))
+        Text(session.isOpening ? "Opening your splat" : session.isRefining ? "Training more" : "Making your splat").font(.title3.weight(.semibold))
         steps
         TimelineView(.periodic(from: session.began, by: 1)) { now in
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 5) {
@@ -240,7 +222,7 @@ struct Sidebar: View
         {
             hint
         }
-        wide("Cancel") { session.cancel() }.controlSize(.large).keyboardShortcut(.cancelAction)
+        wide(session.isRefining ? "Stop Here" : "Cancel") { session.cancel() }.controlSize(.large).keyboardShortcut(.cancelAction)
     }
 
     @ViewBuilder private var finished: some View
@@ -257,7 +239,7 @@ struct Sidebar: View
         Spacer()
         hint
         VStack(spacing: 8) {
-            wide(session.isExporting ? "Exporting…" : session.isSaved ? "Export Again…" : "Export…") { session.export() }
+            wide(session.isExporting ? "Exporting…" : session.isExported ? "Export Again…" : "Export…") { session.export() }
                 .buttonStyle(.borderedProminent).tint(.blue).foregroundStyle(.white).keyboardShortcut(.defaultAction).disabled(
                     session.isExporting)
             wide("Change Settings and Redo") { session.changeSettings() }.disabled(session.isExporting)
@@ -272,8 +254,8 @@ struct Sidebar: View
         Text(message).fixedSize(horizontal: false, vertical: true)
         Spacer()
         VStack(spacing: 8) {
-            wide("Back to Photos") { session.changeSettings() }.buttonStyle(.borderedProminent).tint(.blue).foregroundStyle(.white)
-                .keyboardShortcut(.defaultAction)
+            wide(session.movies != nil ? "Back to Movies" : "Back to Photos") { session.changeSettings() }.buttonStyle(.borderedProminent)
+                .tint(.blue).foregroundStyle(.white).keyboardShortcut(.defaultAction)
             wide("New Splat") { session.startOver() }
         }
         .controlSize(.large)
@@ -282,16 +264,18 @@ struct Sidebar: View
     private var steps: some View
     {
         VStack(alignment: .leading, spacing: 14) {
-            ForEach(SplatStep.allCases, id: \.self) { step in
-                let current = session.progress?.step.rawValue ?? 0
-                let isCurrent = step.rawValue == current
-                let isDone = step.rawValue < current
+            let titles =
+                session.movies != nil ? MovieStep.allCases.map { $0.title(isKnown: session.usedKnown) } : SplatStep.allCases.map { $0.title(refines: session.hasRecorded, isKnown: session.usedKnown) }
+            ForEach(titles.indices, id: \.self) { step in
+                let current = session.progress?.step ?? 0
+                let isCurrent = step == current
+                let isDone = step < current
                 VStack(alignment: .leading, spacing: 5) {
-                    Label(step.title, systemImage: isDone ? "checkmark.circle.fill" : isCurrent ? "circle.dotted" : "circle")
+                    Label(titles[step], systemImage: isDone ? "checkmark.circle.fill" : isCurrent ? "circle.dotted" : "circle")
                         .fontWeight(isCurrent ? .semibold : .regular).foregroundStyle(isCurrent || isDone ? .primary : .secondary)
                     if isCurrent
                     {
-                        ProgressView(value: min(max(session.progress?.fraction ?? 0, 0), 1)).accessibilityLabel(step.title)
+                        ProgressView(value: min(max(session.progress?.fraction ?? 0, 0), 1)).accessibilityLabel(titles[step])
                     }
                 }
                 .accessibilityElement(children: .combine)
@@ -360,7 +344,7 @@ struct Sidebar: View
                 }
                 row(
                     "Camera fit",
-                    (found.medianError < 0.5 ? "Very good" : found.medianError < 1 ? "Good" : "Rough")
+                    found.medianError == 0 ? "Not known" : (found.medianError < 0.5 ? "Very good" : found.medianError < 1 ? "Good" : "Rough")
                         + String(format: ", %.1f px off", found.medianError))
                 row(
                     "Lens correction",
@@ -384,8 +368,9 @@ struct Sidebar: View
 
     private var hint: some View
     {
-        Text("Click a photo or camera to look through it. Drag to turn, pinch to zoom, scroll with two fingers to move.").font(.callout)
-            .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Text(
+            "Click a \(session.movies != nil ? "movie" : "photo") or camera to look through it. Drag to turn, pinch to zoom, scroll with two fingers to move."
+        ).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 
     private func wide(_ title: String, _ action: @escaping () -> Void) -> some View

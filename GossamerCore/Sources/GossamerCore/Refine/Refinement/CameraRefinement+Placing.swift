@@ -28,21 +28,32 @@ extension CameraRefinement
     /// how many those are. Does nothing if there are no more than `known` cameras after placing.
     private func placePhotos(beyond known: Int? = nil) throws -> Int
     {
-        try placeUnplaced()
-        try correctPlaced()
+        let changed = looseCount + (try placeUnplaced()) + (try correctPlaced())
         lap("placing")
         if let known, placedCount <= known
         {
             return 0
         }
         try progress(0.8)
-        try solveExactly()
+        // Where the phone's poses held, all were solved together already.
+        if !isPosed || changed * 10 > layout.shots.count
+        {
+            try solveAnew()
+        }
+        // Each round starts where the last one ended, so only the last needs to settle.
+        try solve(Array(Self.exactRounds.dropLast()), until: 1e-3, shifts: true, share: 0.88...0.95)
+        try solve(Array(Self.exactRounds.suffix(1)), until: 1e-5, shifts: true, share: 0.95...1)
         logTurns()
-        let dropped = try release(limit: 2, keepsGroups: false)
+        // The phone knows where parts are that see too little of each other.
+        let dropped = try release(limit: 2, keepsGroups: isPosed)
         if dropped > 0
         {
             log.append("released \(dropped) photos")
             try connect()
+        }
+        if isPosed
+        {
+            try arrangeGroups()
         }
         lap("last solve")
         return dropped
@@ -50,19 +61,18 @@ extension CameraRefinement
 
     /// Where two stretches of photos disagree, points keep only the larger half of their observations, and what could pull
     /// the stretches together is lost. So this starts over with all matches and a wide limit.
-    private func solveExactly() throws
+    private func solveAnew() throws
     {
         try reconnect()
         try solve([(40, 8), (12, 3)], iterations: 15, until: 1e-3, shifts: true, share: 0.8...0.88)
-        // Each round starts where the last one ended, so only the last needs to settle.
-        try solve(Array(Self.exactRounds.dropLast()), until: 1e-3, shifts: true, share: 0.88...0.95)
-        try solve(Array(Self.exactRounds.suffix(1)), until: 1e-5, shifts: true, share: 0.95...1)
     }
 
     /// Things can look alike from opposite sides, and a few dozen matches may agree on the wrong one. True neighbors share
-    /// many more, so photos with the most go first, and starting cameras veto what contradicts them.
-    private func placeUnplaced() throws
+    /// many more, so photos with the most go first, and starting cameras veto what contradicts them. Returns how
+    /// many photos were placed.
+    private func placeUnplaced() throws -> Int
     {
+        var placed = 0
         var unsolved = 0
         while cameras.contains(where: { $0 == nil })
         {
@@ -74,6 +84,7 @@ extension CameraRefinement
                 break
             }
             unsolved += count
+            placed += count
             if isNewLens
             { // Its photos must agree on one focal length first
                 updateTemplates()
@@ -88,6 +99,7 @@ extension CameraRefinement
                 unsolved = 0
             }
         }
+        return placed
     }
 
     /// Places the groups that most details agree on. Returns how many, and whether one of them has a lens that no placed photo had, or nil
@@ -113,8 +125,9 @@ extension CameraRefinement
         return (count, isNewLens)
     }
 
-    /// The first photos had little to go by, and may have settled in the wrong place. Now their true neighbors are known.
-    private func correctPlaced() throws
+    /// The first photos had little to go by, and may have settled in the wrong place. Now their true neighbors are known. Returns
+    /// how many were moved.
+    private func correctPlaced() throws -> Int
     {
         let placed = layout.members.indices.filter { cameras[layout.members[$0][0]] != nil }
         var corrected = Set<Int>()
@@ -128,7 +141,7 @@ extension CameraRefinement
         }
         guard !corrected.isEmpty else
         {
-            return
+            return 0
         }
         log.append("moved \(corrected.count) photos to where their neighbors put them")
         for pair in pairs.indices where corrected.contains(pairs[pair].0) || corrected.contains(pairs[pair].1)
@@ -136,6 +149,7 @@ extension CameraRefinement
             matches[pair] = nil
         }
         try connect()
+        return corrected.count
     }
 
     private func place(_ group: Int, _ camera: Camera)
@@ -152,7 +166,8 @@ extension CameraRefinement
     {
         let locator = GroupLocator(
             layout: layout, pairs: pairs, candidates: candidates, startCameras: startCameras, cameras: cameras, templates: templates,
-            isKnown: isKnown, positions: idealPositions, points: try pointsOfFeatures())
+            isKnown: isKnown, positions: idealPositions, points: try pointsOfFeatures(),
+            guide: TurnGuide(layout.shots.map(\.sensed), cameras))
         return try concurrentMap(groups.count) { locator.locate(groups[$0]) }
     }
 

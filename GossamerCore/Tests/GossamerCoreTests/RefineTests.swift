@@ -1,4 +1,5 @@
 import Foundation
+import GossamerTracking
 import Metal
 import Testing
 import simd
@@ -56,6 +57,42 @@ import simd
         #expect(
             errors[errors.count / 2] < 0.1 && errors[errors.count * 9 / 10] < 0.5,
             "\(errors[errors.count / 2]) \(errors[errors.count * 9 / 10])")
+    }
+
+    /// Half as wide is how a surface looks from 60 degrees to the side.
+    @Test func slantedFeaturesFollowASqueezedPhoto() throws
+    {
+        let photo = try Photo(contentsOf: Self.folder.appending(path: "images/000001.jpg"))
+        let (w, h) = (photo.width / 2, photo.height)
+        var pixels = [UInt8](repeating: 255, count: w * h * 4)
+        for y in 0..<h
+        {
+            for x in 0..<w
+            {
+                for c in 0..<3
+                {
+                    let at = (y * photo.width + 2 * x) * 4 + c
+                    pixels[(y * w + x) * 4 + c] = UInt8((Int(photo.rgba[at]) + Int(photo.rgba[at + 4])) / 2)
+                }
+            }
+        }
+        let gpu = try GPU(device: MTLCreateSystemDefaultDevice()!)
+        let processor = try ImageProcessor(gpu: gpu)
+        let images = [try processor.upload(photo), try processor.upload(Photo(width: w, height: h, rgba: pixels))]
+        let finder = try FeatureFinder(gpu: gpu)
+        func right(_ slanted: Bool) throws -> Int
+        {
+            let found = try finder.find(images, slanted: slanted)
+            let (a, b) = (found[0], found[1])
+            return try FeatureMatcher(gpu: gpu, features: found).match([(0, 1)])[0].count {
+                simd_distance(a.positions[$0.a] * SIMD2(0.5, 1), b.positions[$0.b]) < 2
+            }
+        }
+        let plain = try right(false)
+        let slanted = try right(true)
+        #expect(slanted > 2 * plain && slanted > 200, "\(slanted) and \(plain)")
+        let left = try finder.find(images, slanted: true) { _, at in at.x < 100 }
+        #expect(left.allSatisfy { $0.count > 0 && $0.positions.allSatisfy { $0.x < 100 } })
     }
 
     /// Truck's sky has areas of exactly one color, where gradients have no direction. One malformed descriptor there would

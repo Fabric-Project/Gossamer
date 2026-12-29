@@ -17,11 +17,20 @@ struct GossamerApp: App
             CommandGroup(replacing: .appInfo) { AboutButton() }
             CommandGroup(replacing: .help) { Link("Gossamer on GitHub", destination: About.repository) }
             CommandGroup(replacing: .newItem) {
-                Button("Open Photos or Movie…") { session.choosePhotos() }.keyboardShortcut("o").disabled(session.isWorking)
-                Button("Export Splat…") { session.export() }.keyboardShortcut("e").disabled(!session.isFinished)
+                Button("Open…") { session.choosePhotos() }.keyboardShortcut("o").disabled(session.isWorking)
+                Button(session.project == nil ? "Save Project…" : "Save Project") { session.saveProject() }.keyboardShortcut("s").disabled(
+                    !session.canSaveCameras)
+                Button("Save Cameras…") { session.saveCameras() }.disabled(!session.canSaveCameras)
+                Button("Export Splat…") { session.export() }.keyboardShortcut("e").disabled(!session.isFinished || session.draft != nil)
+            }
+            CommandGroup(after: .pasteboard) {
+                Divider()
+                Button("Train More") { session.trainMore() }.keyboardShortcut("t").disabled(!session.canTrainMore)
             }
             CommandGroup(before: .toolbar) {
                 Toggle("Show Cameras", isOn: $session.showsCameras).keyboardShortcut("k").disabled(!session.hasCameras)
+                Button(session.isPlaying ? "Pause" : "Play") { session.isPlaying.toggle() }.keyboardShortcut(.space, modifiers: [])
+                    .disabled(!session.hasClip)
                 Button("Show Everything") { session.viewport.overview() }.keyboardShortcut("0").disabled(!session.hasCameras)
                 Button("Next Photo") { session.step(1) }.keyboardShortcut(.rightArrow, modifiers: .command).disabled(session.photos.isEmpty)
                 Button("Previous Photo") { session.step(-1) }.keyboardShortcut(.leftArrow, modifiers: .command).disabled(

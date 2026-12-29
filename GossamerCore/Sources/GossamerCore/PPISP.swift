@@ -106,6 +106,21 @@ final class PPISP
         squares = moments
     }
 
+    init(gpu: GPU, learned: Learned) throws
+    {
+        self.gpu = gpu
+        develop = try gpu.pipeline("develop", in: "PPISP")
+        developGradient = try gpu.pipeline("developGradient", in: "PPISP")
+        photos = learned.photos
+        lenses = learned.lenses
+        usualLens = learned.usualLens
+        parameters = learned.parameters
+        moments = [Double](repeating: 0, count: parameters.count)
+        squares = moments
+    }
+
+    var learned: Learned { Learned(photos: photos, lenses: lenses, usualLens: usualLens, parameters: parameters) }
+
     func photo(_ i: Int) -> ArraySlice<Double>
     {
         parameters[i * Self.photoCount..<(i + 1) * Self.photoCount]

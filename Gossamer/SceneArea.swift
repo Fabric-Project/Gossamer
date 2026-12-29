@@ -1,4 +1,3 @@
-import Charts
 import GossamerCore
 import SwiftUI
 import simd
@@ -32,8 +31,15 @@ struct SceneArea: View
                     .padding(6).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8)).padding(10)
                 }
             }
-            .overlay(alignment: .bottomLeading) {
-                if let photo = session.selection { PhotoCard(session: session, index: photo).padding(10) }
+            .overlay(alignment: .bottom) {
+                if session.isRecorded
+                {
+                    Text("As recorded by the phone, with what LiDAR saw. Not refined yet.").font(.callout).padding(.horizontal, 10).padding(
+                        .vertical, 6
+                    ).background(.regularMaterial, in: .capsule).padding(10)
+                }
             }
+            .overlay(alignment: .bottom) { if session.hasClip { Player(session: session).padding(10) } }
+            .overlay(alignment: .topLeading) { if let photo = session.selection { PhotoCard(session: session, index: photo).padding(10) } }
     }
 }

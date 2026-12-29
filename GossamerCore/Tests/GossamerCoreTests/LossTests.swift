@@ -83,4 +83,18 @@ import Testing
         }
         #expect(worst / largest < 1e-3, "worst error \(worst), largest gradient \(largest)")
     }
+
+    /// Empty pixels are right in the room and wrong on people, and unknown ones don't count.
+    @Test func depthGradientPullsTowardTheRightNearness() throws
+    {
+        // Nearness and what shows through, for a room pixel that is right, too near, empty, half empty, then an empty one of people and an unknown one
+        let image: [SIMD4<Float>] = [[2, 0, 0, 0], [3, 0, 0, 0], [0, 0, 0, 1], [1, 0, 0, 0.5], [0, 0, 0, 1], [5, 0, 0, 0]]
+        let target: [SIMD2<Float16>] = [[2, 1], [2, 1], [2, 1], [2, 1], [2, 2], [2, 0]]
+        let buffer = try gpu.upload(image, as: "test nearness")
+        let output = try Loss(gpu: gpu).encodeDepthGradient(
+            image: buffer, target: gpu.upload(target, as: "test nearness target"), pixels: 6, weight: 6)
+        let g = output.array(of: SIMD4<Float>.self, count: 6).map(\.x)
+        #expect(g[0] == 0 && abs(g[1] - 0.5) < 1e-3 && g[2] == 0 && g[3] == 0 && abs(g[4] + 0.5) < 1e-3 && g[5] == 0, "\(g)")
+        #expect(buffer.array(of: SIMD4<Float>.self, count: 6).map(\.x) == [2, 3, 2, 2, 0, 5]) // What the backward pass goes by
+    }
 }

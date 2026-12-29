@@ -1,5 +1,6 @@
 import CoreGraphics
 import CoreMedia
+import CoreVideo
 import Foundation
 import ImageIO
 import Metal
@@ -16,6 +17,7 @@ extension PhotoInfo
         var model: String
         /// The movie, for those from one
         var movie = ""
+        var track: CMPersistentTrackID?
         var focalLength, focalLength35: Double
         /// Whether flat pictures were cut from it. Width and height are always those of the whole photo.
         var isCut = false

@@ -8,14 +8,16 @@ final class SplatModel
     /// Degree 1 to 3 spherical harmonics: 15 coefficients of RGB.
     static let restCount = 45
 
-    var geometry, rest: MTLBuffer
+    var geometry, rest, motion: MTLBuffer
     var count: Int
 
-    init(device: MTLDevice, geometry: [Float], rest: [Float]?) throws
+    init(device: MTLDevice, geometry: [Float], rest: [Float]?, motion: [Motion]? = nil) throws
     {
         count = geometry.count / Splat.floatCount
+        precondition(motion == nil || motion!.count == count)
         precondition(rest == nil || rest!.count == count * Self.restCount)
         guard let g = device.makeBuffer(length: max(geometry.count * 4, 4), options: .storageModeShared),
+            let m = device.makeBuffer(length: max(count * Motion.floatCount * 4, 4), options: .storageModeShared),
             let r = device.makeBuffer(length: max(count * Self.restCount * 4, 4), options: .storageModeShared)
         else
         {
@@ -23,7 +25,22 @@ final class SplatModel
         }
         geometry.withUnsafeBytes { if $0.count > 0 { g.contents().copyMemory(from: $0.baseAddress!, byteCount: $0.count) } }
         rest?.withUnsafeBytes { if $0.count > 0 { r.contents().copyMemory(from: $0.baseAddress!, byteCount: $0.count) } }
+        let floats = m.contents().assumingMemoryBound(to: Float.self)
+        for i in 0..<count
+        {
+            for (k, value) in (motion?[i] ?? .still).floats.enumerated()
+            {
+                floats[i * Motion.floatCount + k] = value
+            }
+        }
         self.geometry = g
         self.rest = r
+        self.motion = m
+    }
+
+    var paths: [Motion]
+    {
+        let floats = motion.contents().assumingMemoryBound(to: Float.self)
+        return (0..<count).map { Motion(at: floats + $0 * Motion.floatCount) }
     }
 }

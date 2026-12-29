@@ -192,7 +192,7 @@ import Synchronization
         {
             return nil
         }
-        return state.scene?.photo(at: point, in: orbit.camera(width: Int(size.width), height: Int(size.height), margins: state.margins), within: radius)
+        return state.scene?.photo(at: point, in: orbit.camera(width: Int(size.width), height: Int(size.height)), within: radius)
     }
 
     private static let flightTime: CFTimeInterval = 0.6
@@ -218,12 +218,6 @@ import Synchronization
     func attach(_ surface: Surface?)
     {
         state.withLock { $0.layer = surface?.layer }
-    }
-
-    func setMargins(_ margins: Margins)
-    {
-        state.withLock { $0.margins = margins }
-        invalidate()
     }
 
     func setVisible(_ isVisible: Bool)
@@ -284,7 +278,7 @@ import Synchronization
                     return false
                 }
                 let texture = drawable.texture
-                var camera = (orbit ?? Self.somewhere).camera(width: texture.width, height: texture.height, margins: now.margins)
+                var camera = (orbit ?? Self.somewhere).camera(width: texture.width, height: texture.height)
                 camera.time = Float(now.playback?.now ?? 0)
                 if let trainer
                 {

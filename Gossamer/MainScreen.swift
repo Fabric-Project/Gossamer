@@ -2,83 +2,54 @@ import GossamerCore
 import SwiftUI
 import simd
 
-/// The scene fills the window. On top of it are what the splat is made from on the left, the photos below, and how it is made on the right.
+/// What the splat is made from on the left, the scene above its photos, and how it is made on the right.
 struct MainScreen: View
 {
     let session: Session
     @State private var skimmer = Skimmer()
-    @AppStorage("showsProject") private var showsProject = true
-    @AppStorage("mediaHeight") private var mediaHeight = 330.0
-    /// Both from the top left of the window
-    @State private var whole = CGRect.zero
-    @State private var open = CGRect.zero
-
-    /// The same on both sides, so that the scene is in the middle of the window, below the status.
-    private static let side = 265.0
-    private static let leastScene = 200.0, leastMedia = 150.0
+    /// Of the column in the middle
+    @State private var width = 0.0
 
     var body: some View
     {
-        ZStack {
-            PreviewView(viewport: session.viewport, margins: Margins(around: open, in: whole)) { session.select($0) }
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { whole = $0 }
-                .ignoresSafeArea()
-            HStack(spacing: 0) {
-                if showsProject
-                {
-                    ProjectSidebar(session: session).scrollContentBackground(.hidden).frame(width: Self.side).background(.thickMaterial)
-                    Divider().ignoresSafeArea()
-                }
-                middle
-                Divider().ignoresSafeArea()
-                Sidebar(session: session).frame(width: Self.side).background(.thickMaterial)
-            }
-        }
-        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
-        .toolbar {
-            ToolbarItem(placement: .navigation) {
-                Button(showsProject ? "Hide Sidebar" : "Show Sidebar", systemImage: "sidebar.leading") { showsProject.toggle() }
-            }
-            StatusToolbar(session: session, room: open.width)
-            RunToolbar(session: session)
-        }
-    }
-
-    private var middle: some View
-    {
-        GeometryReader { area in
-            let most = max(area.size.height - Self.leastScene, Self.leastMedia)
+        NavigationSplitView {
+            ProjectSidebar(session: session).navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 320)
+        } detail: {
             VStack(spacing: 0) {
-                PathBar(session: session).background(.thickMaterial)
-                scene
-                HeightHandle(height: $mediaHeight, range: Self.leastMedia...most)
-                media.frame(height: min(max(mediaHeight, Self.leastMedia), most)).background(.thickMaterial)
-            }
-        }
-    }
-
-    private var scene: some View
-    {
-        SceneArea(session: session)
-            .overlay(alignment: .bottomLeading) {
-                GeometryReader { area in
-                    Loupe(skimmer: skimmer, frames: session.movieFrames, width: area.size.width).frame(
-                        maxHeight: .infinity, alignment: .bottomLeading)
+                PathBar(session: session)
+                VSplitView {
+                    SceneArea(session: session)
+                        .overlay(alignment: .bottomLeading) {
+                            GeometryReader { area in
+                                Loupe(skimmer: skimmer, frames: session.movieFrames, width: area.size.width).frame(
+                                    maxHeight: .infinity, alignment: .bottomLeading)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 200, idealHeight: 560, maxHeight: .infinity)
+                    Group {
+                        if let movies = session.movies
+                        {
+                            MovieTimeline(session: session, movies: movies, skimmer: skimmer, frames: session.movieFrames).id(movies.movies)
+                        }
+                        else
+                        {
+                            PhotoArea(session: session)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 150, idealHeight: 330, maxHeight: .infinity)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { open = $0 }
-    }
-
-    @ViewBuilder private var media: some View
-    {
-        if let movies = session.movies
-        {
-            MovieTimeline(session: session, movies: movies, skimmer: skimmer, frames: session.movieFrames).id(movies.movies)
+            .onGeometryChange(for: Double.self) { $0.size.width } action: { width = $0 }
+            .toolbar { StatusToolbar(session: session, room: width) }
         }
-        else
-        {
-            PhotoArea(session: session)
+        // Out here it reaches up into the toolbar, which keeps the status centered above the scene.
+        .inspector(isPresented: .constant(true)) {
+            // Without this, its texts ask for a height as if they had next to no width, and push the rest out of the window.
+            GeometryReader { area in
+                Sidebar(session: session).frame(width: area.size.width, height: area.size.height)
+            }
+            .inspectorColumnWidth(min: 260, ideal: 270, max: 360)
+            .toolbar { RunToolbar(session: session) }
         }
     }
 }

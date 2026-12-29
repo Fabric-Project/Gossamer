@@ -2,14 +2,13 @@ import GossamerCore
 import SwiftUI
 import simd
 
-/// What lies on top of the scene, where nothing else covers it
 struct SceneArea: View
 {
     @Bindable var session: Session
 
     var body: some View
     {
-        Color.clear
+        PreviewView(viewport: session.viewport) { session.select($0) }
             .overlay {
                 if !session.hasCameras
                 {

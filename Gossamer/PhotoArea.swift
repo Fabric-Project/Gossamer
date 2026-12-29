@@ -104,6 +104,7 @@ struct PhotoArea: View
                 }
             }
         }
+        .background(Color(nsColor: .windowBackgroundColor))
     }
 
     /// Of most photos, so that those fill their place. Others fit inside it.

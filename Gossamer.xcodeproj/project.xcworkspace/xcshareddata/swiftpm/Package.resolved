@@ -1,0 +1,15 @@
+{
+  "originHash" : "ef5119593c3a4349cb3f73a301bdf7521a9745844d0c126d1e09555e13b2bc92",
+  "pins" : [
+    {
+      "identity" : "swift-timecode",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/orchetect/swift-timecode",
+      "state" : {
+        "revision" : "63a152cea4817e094a7be22e82414f60a77baae0",
+        "version" : "3.1.4"
+      }
+    }
+  ],
+  "version" : 3
+}

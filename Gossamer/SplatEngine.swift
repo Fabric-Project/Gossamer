@@ -11,12 +11,22 @@ import Synchronization
     private static let queue = DispatchQueue(label: "local.gossamer.engine", qos: .userInitiated)
     private var queue: DispatchQueue { Self.queue }
     private let isStopped = Atomic(false)
-    /// Guarded by `resumed`
-    private var isPaused = false
+    /// Since when the job is paused. This and the next four are guarded by `resumed`.
+    private var pausedSince: Date?
+    /// Seconds of all pauses that are over
+    private var pausedTime = 0.0
+    /// Whether the splat can be looked at from other sides during this pause
+    private var drawsWhilePaused = false
+    private var isTraining = false
+    /// Whether a paused job waits for something to draw
+    private var isHolding = false
     private let resumed = NSCondition()
     private let viewport: Viewport
     private var trainer: Trainer? // Only used on `queue`
     private var held: [HeldPhoto] = []
+    #if os(macOS)
+        private var heldFrames: [HeldOutFrame] = []
+    #endif
     /// Where to look from for a picture of the splat
     private var front: Orbit?
     /// Of a moving splat
@@ -35,13 +45,28 @@ import Synchronization
         pause(false)
     }
 
-    /// Holds the job, or lets it go on. iOS ends all work on the GPU that an app starts while it isn't in front.
-    func pause(_ pauses: Bool)
+    /// Holds the job, or lets it go on. iOS ends all work on the GPU that an app starts while it isn't in front, so don't let it draw then.
+    func pause(_ pauses: Bool, draws: Bool = false)
     {
         resumed.withLock {
-            isPaused = pauses
+            drawsWhilePaused = draws
+            if let since = pausedSince, !pauses
+            {
+                pausedTime += Date().timeIntervalSince(since)
+                pausedSince = nil
+            }
+            else if pauses, pausedSince == nil
+            {
+                pausedSince = Date()
+            }
             resumed.broadcast()
         }
+    }
+
+    /// The time without that of pauses
+    private func workingTime() -> Date
+    {
+        resumed.withLock { (pausedSince ?? Date()).addingTimeInterval(-pausedTime) }
     }
 
     func start(_ work: Work, report: @escaping @Sendable (Event) -> Void)
@@ -53,13 +78,7 @@ import Synchronization
             do
             {
                 try Interruption.$check.withValue({ [self] in try checkStopped() }) {
-                    switch work
-                    {
-                    case .photos(let photos, let settings, let known): try make(photos, settings, known, report)
-                    #if os(macOS)
-                        case .movies(let movies, let settings, let known): try make(movies, settings, known, report)
-                    #endif
-                    }
+                    try Interruption.$clock.withValue({ [self] in workingTime() }) { try make(work, report) }
                 }
             }
             catch  where isStopped.load(ordering: .relaxed)
@@ -75,11 +94,62 @@ import Synchronization
         }
     }
 
+    private func make(_ work: Work, _ report: @escaping @Sendable (Event) -> Void) throws
+    {
+        switch work
+        {
+        case .photos(let photos, let settings, let known): try make(photos, settings, known, report)
+        #if os(macOS)
+            case .movies(let movies, let settings, let known): try make(movies, settings, known, report)
+        #endif
+        }
+    }
+
+    /// Waits while the job is paused, but draws the splat as it is by then, so that one can still look around.
+    private func holdWhilePaused(drawing trainer: Trainer) throws
+    {
+        guard resumed.withLock({ pausedSince != nil && drawsWhilePaused }) else
+        {
+            return
+        }
+        let wasSmooth = viewport.playSmoothly(true)
+        defer
+        {
+            viewport.playSmoothly(wasSmooth)
+            resumed.withLock { isHolding = false }
+        }
+        while waitsForDrawing()
+        {
+            _ = try viewport.draw(trainer)
+        }
+    }
+
+    /// Returns true once there is something to draw, or false once the pause is over.
+    private func waitsForDrawing() -> Bool
+    {
+        resumed.withLock {
+            isHolding = true
+            while pausedSince != nil, !isStopped.load(ordering: .relaxed), !viewport.needsDrawing.load(ordering: .relaxed)
+            {
+                resumed.wait()
+            }
+            return pausedSince != nil && !isStopped.load(ordering: .relaxed)
+        }
+    }
+
+    /// Lets the job only pause between two steps if it is to draw then: in the middle of one, the splat may be half changed.
+    private func whileTraining(_ train: () throws -> Void) rethrows
+    {
+        resumed.withLock { isTraining = true }
+        defer { resumed.withLock { isTraining = false } }
+        try train()
+    }
+
     /// Also waits while the job is paused.
     func checkStopped() throws
     {
         resumed.withLock {
-            while isPaused, !isStopped.load(ordering: .relaxed)
+            while pausedSince != nil, !(isTraining && drawsWhilePaused), !isStopped.load(ordering: .relaxed)
             {
                 resumed.wait()
             }
@@ -137,9 +207,12 @@ import Synchronization
             try checkStopped()
             viewport.showSplat(from: Orbit(found)) { [weak self] in self?.redraw() }
             var drawn = Date.distantPast
-            try job.train(trainer) { progress, training in
-                try teller.tell(Progress(progress))
-                try show(trainer, training, every: 0.25, &drawn, report)
+            try whileTraining {
+                try job.train(trainer) { progress, training in
+                    try holdWhilePaused(drawing: trainer)
+                    try teller.tell(Progress(progress))
+                    try show(trainer, training, every: 0.25, &drawn, report)
+                }
             }
         }
         try finish(trainer, held, report)
@@ -159,21 +232,25 @@ import Synchronization
                 let found = try job.findCameras { try teller.tell(Progress($0)) }
                 try checkStopped()
                 viewport.show(PreviewScene(found))
-                report(.placed(found, held: []))
-                trainer = try job.makeTrainer(found) { try teller.tell(Progress($0)) }.trainer
+                let out = job.heldOut(found)
+                report(.placed(found, held: out))
+                (trainer, heldFrames) = try job.makeTrainer(found, holdOut: out) { try teller.tell(Progress($0)) }
                 try checkStopped()
                 clip = .init(frames: job.frameCount, rate: job.frameRate)
                 viewport.setLength(Double(job.frameCount) / job.frameRate)
                 viewport.showSplat(from: Orbit(found)) { [weak self] in self?.redraw() }
                 report(.playing)
                 var drawn = Date.distantPast
-                try job.train(trainer) { progress, training in
-                    try teller.tell(Progress(progress))
-                    try show(trainer, training, every: 0.1, &drawn, report)
+                try whileTraining {
+                    try job.train(trainer) { progress, training in
+                        try holdWhilePaused(drawing: trainer)
+                        try teller.tell(Progress(progress))
+                        try show(trainer, training, every: 0.1, &drawn, report)
+                    }
                 }
             }
             try finish(trainer, [], report)
-            viewport.playSmoothly()
+            viewport.playSmoothly(true)
         }
     #endif
 
@@ -207,8 +284,20 @@ import Synchronization
         _ = try viewport.draw(trainer)
         let match = try trainer.photoMatch { try checkStopped() }
         let loss = trainer.meanLoss()
-        let heldMatch = try trainer.photoMatch(held) { try checkStopped() }
+        let heldMatch = try heldMatch(trainer)
         report(.finished(splats: trainer.splatCount, match: match, heldMatch: heldMatch, loss: loss))
+    }
+
+    /// How close the splat comes to what was kept out of training, or nil if nothing was
+    private func heldMatch(_ trainer: Trainer) throws -> Double?
+    {
+        #if os(macOS)
+            if !heldFrames.isEmpty
+            {
+                return try trainer.photoMatch(heldFrames) { try checkStopped() }
+            }
+        #endif
+        return try trainer.photoMatch(held) { try checkStopped() }
     }
 
     /// Shows the splat of a project. Its photos are only read once it is to go on training.
@@ -248,7 +337,7 @@ import Synchronization
                 _ = try viewport.draw(trainer)
                 if clip != nil
                 {
-                    viewport.playSmoothly()
+                    viewport.playSmoothly(true)
                 }
                 report(.opened(saved))
             }
@@ -306,16 +395,17 @@ import Synchronization
             {
                 return
             }
-            let start = Date()
+            let start = workingTime()
             var drawn = Date.distantPast
             do
             {
                 try trainer.refine(steps: steps) { training in
+                    try holdWhilePaused(drawing: trainer)
                     try checkStopped()
                     let share = Double(training.iteration) / Double(training.iterations)
                     if training.iteration % 10 == 0
                     {
-                        let left = Date().timeIntervalSince(start) * (1 - share) / max(share, 0.01)
+                        let left = workingTime().timeIntervalSince(start) * (1 - share) / max(share, 0.01)
                         report(.progress(Progress(step: SplatStep.training.rawValue, fraction: share, remaining: left)))
                     }
                     try show(trainer, training, every: 0.25, &drawn, report)
@@ -343,12 +433,21 @@ import Synchronization
     /// While training runs, the queue is busy and the training loop draws instead.
     private func redraw()
     {
+        // A paused job draws by itself.
+        let isHeld = resumed.withLock {
+            resumed.broadcast()
+            return isHolding
+        }
+        guard !isHeld else
+        {
+            return
+        }
         queue.async { [self] in
             if let trainer { _ = try? viewport.draw(trainer) }
         }
     }
 
-    /// Also draws a small `picture` of a splat that stands still, if asked to.
+    /// Also draws a small `picture` of a splat that stands still, if asked to, and saves from where next to it.
     func export(to url: URL, picture: URL? = nil, done: @escaping @Sendable (String?) -> Void)
     {
         queue.async { [self] in
@@ -369,6 +468,7 @@ import Synchronization
                 if let picture, let front
                 {
                     try? trainer.render(front.camera(width: 320, height: 320)).writePNG(to: picture)
+                    try? JSONEncoder().encode(front).write(to: picture.deletingPathExtension().appendingPathExtension("json"))
                 }
                 done(nil)
             }

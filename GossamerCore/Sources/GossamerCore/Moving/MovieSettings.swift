@@ -14,6 +14,10 @@
         /// Whether the cameras moved while they filmed, such as phones in hands. Then each frame's camera is found on its own. Cameras on stands are found
         /// more exactly if this is off, and may be farther apart.
         public var camerasMove = false
+        /// The same as in `SplatSettings`. Only for cameras that moved: others are few, and always compared in full.
+        public var matches = MatchCount.fast, retries = 1
+        /// Keeps one camera out of training, to see how well the splat shows a view it never learned from. Takes at least 4 movies.
+        public var holdsOut = false
 
         public init()
         {

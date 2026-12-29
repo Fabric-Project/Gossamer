@@ -9,19 +9,27 @@
     public final class CameraRig: NSObject, @unchecked Sendable
     { // The session is set up on `setup`, everything else happens on `queue`.
         public let queue = DispatchQueue(label: "graphics.fabric.gossamer.capture", qos: .userInteractive)
-        public let session: AVCaptureSession
+        /// Several cameras need a session that offers fewer picture sizes, so a camera on its own gets the ordinary one.
+        public var session: AVCaptureSession { runsSeveral.withLock { $0 } ? multi ?? single : single }
+        private let runsSeveral = Locked(true)
+        private let single: AVCaptureSession, multi: AVCaptureMultiCamSession?
         /// Only used on `queue`
         public var output: Output?
         /// Something a person should know, or nil when it is over. `isOver` if the cameras stopped.
         public var trouble: (@Sendable (_ text: String?, _ isOver: Bool) -> Void)?
-        /// One for each camera. They show what comes from the camera without going through the app.
-        public let previews: [AVCaptureVideoPreviewLayer]
+        /// One for each camera that runs. They show what comes from the camera without going through the app.
+        ///
+        /// Each session has its own, for iOS ends the app if one changes sessions before it has let go of the last.
+        var previews: [AVCaptureVideoPreviewLayer] { session === single ? [singlePreview] : multiPreviews }
+        private let singlePreview: AVCaptureVideoPreviewLayer, multiPreviews: [AVCaptureVideoPreviewLayer]
 
         private let setup = DispatchQueue(label: "graphics.fabric.gossamer.capture.setup", qos: .userInitiated)
         var videoOutputs: [AVCaptureVideoDataOutput] = []
         var depthOutput: AVCaptureDepthDataOutput?, soundOutput: AVCaptureAudioDataOutput?
         var synchronizer: AVCaptureDataOutputSynchronizer?
         var devices: [AVCaptureDevice] = []
+        /// The sizes that each of `devices` could record
+        var offered: [[PictureSize]] = []
         /// Only used on `queue`
         var watch = FrameWatch()
         /// How the wide lens bends the picture, and whether depth is absolute, as LiDAR's first depth told. Only used on `queue`
@@ -37,13 +45,28 @@
 
         public override init()
         {
-            session = AVCaptureMultiCamSession.isMultiCamSupported ? AVCaptureMultiCamSession() : AVCaptureSession()
-            previews = (0..<2).map { [session] _ in AVCaptureVideoPreviewLayer(sessionWithNoConnection: session) }
+            let single = AVCaptureSession()
+            let multi = AVCaptureMultiCamSession.isMultiCamSupported ? AVCaptureMultiCamSession() : nil
+            (self.single, self.multi) = (single, multi)
+            singlePreview = AVCaptureVideoPreviewLayer(sessionWithNoConnection: single)
+            multiPreviews = multi.map { session in (0..<2).map { _ in AVCaptureVideoPreviewLayer(sessionWithNoConnection: session) } } ?? []
             super.init()
-            for preview in previews
+            for preview in [singlePreview] + multiPreviews
             {
                 preview.videoGravity = .resizeAspectFill
             }
+        }
+
+        /// What shows a camera, the main one or the second. All but the one in use are hidden.
+        public func layers(isMain: Bool) -> [CALayer]
+        {
+            isMain ? multiPreviews.prefix(1) + [singlePreview] : Array(multiPreviews.dropFirst())
+        }
+
+        @MainActor func showPreviewsInUse()
+        {
+            singlePreview.isHidden = session !== single
+            multiPreviews.forEach { $0.isHidden = session === single }
         }
 
         /// The clock by which everything that arrives is timed
@@ -96,6 +119,19 @@
                 CaptureLog.note("\(device.localizedName): \(device.activeFormat), depth \(depth), pressure \(pressure)")
             }
             return found
+        }
+
+        /// Changes to the session for one camera or for several, and leaves nothing running in the other.
+        func useSession(forSeveral isSeveral: Bool)
+        {
+            guard session !== (isSeveral ? multi ?? single : single) else
+            {
+                return
+            }
+            session.beginConfiguration()
+            disconnect()
+            session.commitConfiguration()
+            runsSeveral.withLock { $0 = isSeveral }
         }
 
         public func stop()
@@ -186,6 +222,7 @@
                 lenses: lenses, frameRate: settings.frameRate, hasSound: soundOutput != nil,
                 pixelFormat: String(decoding: [24, 16, 8, 0].map { UInt8(truncatingIfNeeded: format >> $0) }, as: UTF8.self),
                 hardwareCost: multi?.hardwareCost ?? 0, pressureCost: multi?.systemPressureCost ?? 0)
+            result.offered = offered
             if depthOutput != nil, let depth = devices[0].activeDepthDataFormat
             {
                 let size = CMVideoFormatDescriptionGetDimensions(depth.formatDescription)

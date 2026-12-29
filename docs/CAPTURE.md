@@ -1,7 +1,7 @@
 # Gossamer Capture: design
 
-**Goal:** an iPhone app that films a scene with two rear cameras and LiDAR, and either makes a splat of it on the phone (3D), or records one
-view of a moving scene together with other iPhones (4D), for Gossamer on a Mac to train.
+**Goal:** an iPhone app that films a scene with two rear cameras and LiDAR, alone or together with other iPhones. The movies are the same either way:
+one makes a splat on the phone, and those of a session become a still or a moving splat in Gossamer on a Mac.
 
 ## Decisions
 
@@ -51,7 +51,7 @@ track may stay silent: `CaptureWriter` ends samples of quiet tracks itself.
 
 ## Poses recorded while filming
 
-Takes in 3D mode record where the phone was at every wide frame. Gossamer starts from those cameras and goes straight to matching details and
+Takes record where the phone was at every wide frame. Gossamer starts from those cameras and goes straight to matching details and
 refining. The network isn't run, unless fewer than 3/4 of the frames can be placed that way. Then the better result of the two is used.
 
 1. `PoseTracker` follows corners of a small gray picture from frame to frame. The gyroscope tells how the phone turned, so the corners mostly
@@ -247,10 +247,29 @@ Only sharp frames, spread along the way, are used rather than all. At 30 frames 
 - Formats must fit `hardwareCost`. If they don't, the next smaller ones are tried. An iPhone 14 Pro runs both cameras at 1920 x 1440 and
   30 frames a second with LiDAR at a cost of 0.5, and a pressure of 0.22. `systemPressureCost` may go up to 2: takes are short, and
   at 1, a phone that can't film forever would drop to small pictures. How long that lasts has yet to be measured on a phone.
+- The camera settings have a resolution for each camera. `RigSettings` carries the wish to all phones; each takes the nearest size it has, and
+  `SizePlan` says what to try if that is too much: the camera with the larger pictures gives way, the second one before the main one. A wish
+  is only limited by `hardwareCost`, not by `systemPressureCost`. Automatic never goes above 1920 x 1440.
+- A camera on its own runs in an ordinary `AVCaptureSession`, for one with several cameras offers fewer sizes.
+- An iPhone 14 Pro with LiDAR, 15 s each, without a lost video frame: wide and ultra wide both at 3840 x 2160 and 30 frames a second (cost 0.5,
+  pressure 0.73, 196 Mbit/s), wide alone at 4032 x 3024 and 30 (146 Mbit/s), and wide alone at 3840 x 2160 and 60. Above 1920 x 1440, one to
+  three LiDAR frames a second are missing. Two cameras at 60 don't go above 1920 x 1440. 3840 x 2160 is 16:9: a little wider than the whole
+  sensor's 4:3, but less high. How long the phone stays cool enough is not measured.
+- To measure another phone, start a debug build with `GOSSAMER_FORMATS=1`: `FormatProbe` prints every size and what each pair costs.
+  `GOSSAMER_CAMERAS="3840x2160 3840x2160 30" GOSSAMER_RECORD=15` records with those sizes.
 - Stabilization is off, for it bends the picture. Focus, exposure and white balance are locked while recording.
 - The longest exposure can be 1/24 to 1/500 s, but never longer than a frame lasts.
 - Depth that comes before the writer is ready waits, instead of being dropped. A take from before that lacked 14% of its depth, one from after 2%.
 - If the encoder falls behind, frames are dropped and counted. The camera is never blocked.
+
+## The window
+
+- **Camera:** the panel at the top left has the main camera, the session, its take, and every other phone with what is wrong with it, if anything.
+  The other camera and LiDAR have pictures of their own. A tap on LiDAR's lays it over the main picture too.
+- **Camera Roll:** covers everything, and the cameras rest meanwhile. Others in the session see the phone as getting ready, and a take that starts
+  then is missed. After a take, the camera stays open.
+- **Splats** open from their `.ply`, which `SplatFileReader` reads. It only takes files as Gossamer writes them. Where to look from is saved next to the
+  picture of a splat. Without that, `Orbit(around:)` finds a place outside.
 
 ## Older iPhones
 

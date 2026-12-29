@@ -9,7 +9,7 @@ extension MovieFrames
 
         init(_ asset: AVAsset)
         {
-            strip = Self.make(asset, 240)
+            strip = Self.make(asset, 320)
             single = Self.make(asset, 900)
         }
 

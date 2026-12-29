@@ -10,18 +10,11 @@ import UIKit
     /// Whether this iPhone can. Older ones record for a Mac.
     static let makesSplats = if #available(iOS 18, *) { true } else { false }
 
-    @Published var mode = makesSplats ? Mode.splat : .moving
-    {
-        didSet
-        {
-            if mode == .splat, part != .alone
-            {
-                leaveSession()
-            }
-        }
-    }
     @Published private(set) var part = Part.alone
     @Published private(set) var activity = Activity.starting
+    {
+        didSet { updateScreenLock() }
+    }
     @Published private(set) var cameras: CameraRig.Description?
     @Published private(set) var settings = RigSettings()
     /// Something to know, such as that the phone is hot
@@ -43,21 +36,32 @@ import UIKit
     @Published private(set) var splats: [Saved] = []
     /// What splats are made with. Stays the same from one to the next.
     @Published var splatOptions = SplatOptions()
-    /// A movie that was just recorded in 3D mode, to make a splat of
-    @Published var fresh: Saved?
-
-    /// Whether LiDAR's distances are drawn over the picture
-    @Published var showsDepth = UserDefaults.standard.bool(forKey: "showsDepth")
+    /// Whether the Camera Roll covers the cameras, which rest meanwhile
+    @Published var showsCameraRoll = false
     {
         didSet
         {
-            UserDefaults.standard.set(showsDepth, forKey: "showsDepth")
-            recorder.showDepth(showsDepth)
-            if !showsDepth
+            if showsCameraRoll != oldValue
             {
-                live.depth = nil
+                pauseCameras(showsCameraRoll)
+                updateScreenLock()
             }
         }
+    }
+    /// Whether a splat is being made, which stops when the phone locks
+    @Published var isMakingSplat = false
+    {
+        didSet { updateScreenLock() }
+    }
+    /// What is open in the Camera Roll
+    @Published var opened: Saved?
+    /// The take that this phone records, if it is one of a session
+    @Published private(set) var currentTake: Take.Label?
+
+    /// Whether LiDAR's distances are drawn over the picture too
+    @Published var showsDepth = UserDefaults.standard.bool(forKey: "showsDepth")
+    {
+        didSet { UserDefaults.standard.set(showsDepth, forKey: "showsDepth") }
     }
 
     /// How this phone is called for the others, and in the names of its movies
@@ -82,6 +86,8 @@ import UIKit
     private var pulse: Timer?
     private var dropped = 0
     private var lastTake: UUID?
+    /// What the take is called that this phone was told to record last
+    private var followed: Take.Label?
     private let counter = TakeCounter()
     private var attendance = Attendance()
     /// Sessions that this phone doesn't want to be asked about again
@@ -119,14 +125,18 @@ import UIKit
             {
                 await Task.detached { DepthProbe.run() }.value
             }
+            if ProcessInfo.processInfo.environment["GOSSAMER_FORMATS"] != nil // Which picture sizes it can record, see `FormatProbe`
+            {
+                await Task.detached { FormatProbe.run() }.value
+            }
         #endif
         recorder.report = { [weak self] event in Task { @MainActor in self?.heard(event) } }
         recorder.sawDepth = { [weak self] image in
             nonisolated(unsafe) let image = image
-            Task { @MainActor in if self?.showsDepth == true { self?.live.depth = image } }
+            Task { @MainActor in self?.live.depth = image }
         }
         recorder.moved = { [weak self] pose in Task { @MainActor in self?.live.moved(pose) } }
-        recorder.showDepth(showsDepth)
+        recorder.showDepth(true)
         camera.trouble = { [weak self] text, isOver in
             Task { @MainActor in
                 self?.note = text
@@ -137,19 +147,31 @@ import UIKit
             }
         }
         await recorder.warmUp()
+        #if DEBUG
+            settings = RigSettings.tests.first ?? settings
+        #endif
         connect()
         await startCameras()
         #if DEBUG // To test on a phone from a Mac: makes a splat of the latest take
             if ProcessInfo.processInfo.environment["GOSSAMER_SPLAT"] != nil
             {
-                fresh = takes.first
+                showsCameraRoll = true
+                opened = takes.first
                 print("[splat] \(takes.first?.url.lastPathComponent ?? "no take")")
+            }
+        #endif
+        #if DEBUG
+            Task {
+                for next in RigSettings.tests.dropFirst()
+                {
+                    try? await Task.sleep(for: .seconds(6))
+                    change(next)
+                }
             }
         #endif
         #if DEBUG // Records for as many seconds, then prints what happened.
             if let seconds = ProcessInfo.processInfo.environment["GOSSAMER_RECORD"].flatMap(Double.init)
             {
-                mode = .moving // Or it would make a splat right away
                 Task {
                     try? await Task.sleep(for: .seconds(4))
                     press()
@@ -163,6 +185,10 @@ import UIKit
 
     private func startCameras() async
     {
+        guard !showsCameraRoll else
+        {
+            return
+        }
         activity = .starting
         do
         {
@@ -173,15 +199,22 @@ import UIKit
         {
             activity = .unavailable(error.localizedDescription)
         }
+        if showsCameraRoll // Opened while the cameras started
+        {
+            pauseCameras(true)
+        }
         tellStatus()
     }
 
-    /// While a splat is made, the cameras would only take memory and heat.
-    func pauseCameras(_ isPaused: Bool)
+    /// Behind the Camera Roll, and while a splat is made there, the cameras would only take memory and heat.
+    private func pauseCameras(_ isPaused: Bool)
     {
         if isPaused
         {
             camera.stop()
+            live.depth = nil
+            activity = .paused
+            tellStatus()
         }
         else
         {
@@ -237,7 +270,6 @@ import UIKit
 
     func join(_ leader: MultipeerLink.Leader)
     {
-        mode = .moving
         part = .following
         joined = leader
         session = nil
@@ -268,7 +300,6 @@ import UIKit
         attendance = Attendance()
         clockError = nil
         hasTake = false
-        UIApplication.shared.isIdleTimerDisabled = part != .alone // It may stand on a tripod until someone else starts.
         let link = MultipeerLink(role: part == .leading ? .main : .follower, name: name, phone: id, session: session)
         link.found = { [weak self, weak link] found in
             Task { @MainActor in
@@ -379,7 +410,7 @@ import UIKit
         status.activity =
             switch activity
             {
-            case .starting: .preparing
+            case .starting, .paused: .preparing
             case .ready: .ready
             case .armed: .armed
             case .recording: .recording
@@ -410,6 +441,9 @@ import UIKit
 
     // MARK: Takes
 
+    /// What was recorded or made last
+    var latest: Saved? { [takes.first, splats.first].compactMap { $0 }.max { $0.date < $1.date } }
+
     /// Starts or ends a take, on all phones if this one leads.
     func press()
     {
@@ -437,6 +471,12 @@ import UIKit
         {
             return
         }
+        guard activity != .paused else
+        {
+            problem = "A take began while the Camera Roll was open, so this iPhone missed it."
+            return
+        }
+        followed = take.take.label
         lastTake = take.take.id
         take.take.label.map(counter.heard)
         let phone = TakeRecorder.Phone(
@@ -450,10 +490,10 @@ import UIKit
         {
         case .armed:
             activity = .armed
+            currentTake = followed
             live.forgetWay()
-            UIApplication.shared.isIdleTimerDisabled = true
         case .recording: activity = .recording(since: Date())
-        case .saved(let url, let dropped):
+        case .saved(_, let dropped):
             activity = .ready
             self.dropped = dropped
             endedHere()
@@ -462,10 +502,6 @@ import UIKit
                 problem = "\(dropped) frames were lost, because this iPhone couldn't keep up."
             }
             refresh()
-            if mode == .splat
-            {
-                fresh = takes.first { $0.url.lastPathComponent == url.lastPathComponent }
-            }
         case .failed(let reason):
             activity = cameras == nil ? .unavailable(reason) : .ready
             problem = reason
@@ -478,7 +514,7 @@ import UIKit
     /// and the next one could never start.
     private func endedHere()
     {
-        UIApplication.shared.isIdleTimerDisabled = part != .alone
+        currentTake = nil
         if part != .following
         {
             rig?.endTake()
@@ -509,12 +545,19 @@ import UIKit
         return folder.appending(path: splat.deletingPathExtension().lastPathComponent + ".png")
     }
 
+    /// Where it is kept from where that picture looks at the splat
+    static func viewpoint(of splat: URL) -> URL
+    {
+        picture(of: splat).deletingPathExtension().appendingPathExtension("json")
+    }
+
     func delete(_ take: Saved)
     {
         try? FileManager.default.removeItem(at: take.url)
         if take.isSplat
         {
             try? FileManager.default.removeItem(at: Self.picture(of: take.url))
+            try? FileManager.default.removeItem(at: Self.viewpoint(of: take.url))
         }
         refresh()
     }

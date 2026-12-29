@@ -21,7 +21,10 @@
         {
             gpu = try GPU(device: device)
             processor = try ImageProcessor(gpu: gpu)
-            finder = try CameraFinder(device: device, model: cameraModel, isNeeded: known == nil)
+            var finding = CameraFinder.Settings()
+            finding.matches = settings.matches
+            finding.retries = settings.retries
+            finder = try CameraFinder(device: device, model: cameraModel, settings: finding, isNeeded: known == nil)
             people = try People(gpu: gpu)
             moving = try MovingGPU(gpu: gpu)
             self.movies = movies
@@ -133,6 +136,36 @@
                 } : known
             timings.append(("check cameras", Date().timeIntervalSince(start)))
             return found
+        }
+
+        /// The movies to keep out of training: all lenses of the camera closest to the others, or none if the settings don't ask for it or too few would
+        /// be left.
+        public func heldOut(_ found: Reconstruction) -> Set<Int>
+        {
+            guard settings.holdsOut else
+            {
+                return []
+            }
+            return Self.heldOut(found.shots.map { (movies.movies[$0.photo], $0.camera.position) }, of: movies.movies)
+        }
+
+        static func heldOut(_ placed: [(movie: URL, position: SIMD3<Float>)], of movies: [URL]) -> Set<Int>
+        {
+            var places: [URL: SIMD3<Float>] = [:]
+            for (movie, position) in placed where places[movie] == nil
+            {
+                places[movie] = position
+            }
+            guard places.count >= 4 else
+            {
+                return []
+            }
+            func distance(_ movie: URL) -> Float
+            {
+                places.values.reduce(0) { $0 + simd_distance($1, places[movie]!) }
+            }
+            let chosen = placed.map(\.movie).min { distance($0) < distance($1) }
+            return Set(movies.indices.filter { movies[$0] == chosen })
         }
 
         /// Step 2: the frames without their lens's distortion, their depth, and points to start from. Some frames of `holdOut` movies are returned

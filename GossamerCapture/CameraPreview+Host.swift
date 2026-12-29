@@ -8,15 +8,12 @@ extension CameraPreview
 {
     final class Host: UIView
     {
-        var shown: CALayer?
+        var shown: [CALayer] = []
         {
             didSet
             {
-                oldValue?.removeFromSuperlayer()
-                if let shown
-                {
-                    layer.addSublayer(shown)
-                }
+                oldValue.forEach { $0.removeFromSuperlayer() }
+                shown.forEach(layer.addSublayer)
             }
         }
         override func layoutSubviews()
@@ -24,7 +21,7 @@ extension CameraPreview
             super.layoutSubviews()
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            shown?.frame = bounds
+            shown.forEach { $0.frame = bounds }
             CATransaction.commit()
         }
     }

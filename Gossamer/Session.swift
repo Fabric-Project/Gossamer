@@ -28,39 +28,29 @@ import UniformTypeIdentifiers
     var density = 0.5
     /// See `SplatSettings.holdsOut`.
     var holdsOut = false
-    /// The preset that all settings are those of, or nil if none.
-    var preset: Preset?
-    {
-        get { Preset.allCases.first { $0.values == (size, matches, retries, stepsPerPhoto) } }
-        set
-        {
-            if let newValue
-            {
-                (size, matches, retries, stepsPerPhoto) = newValue.values
-            }
-        }
-    }
     /// Movies of the same moment, for a splat that moves. Then `photos` has one frame of each.
     private(set) var movies: MovieSet?
     {
         didSet
         {
-            movieFrames =
-                movies.map { set in
-                    // Nudging keeps the movies, and only moves some.
-                    let known = set.movies == oldValue?.movies && set.tracks == oldValue?.tracks ? movieFrames : []
-                    return set.movies.indices.map { i in
-                        guard known.indices.contains(i) else
-                        {
-                            return MovieFrames(set, i)
-                        }
-                        known[i].move(to: set.starts[i])
-                        return known[i]
-                    }
-                } ?? []
+            guard let movies else
+            {
+                movieFrames = []
+                return
+            }
+            // Nudging keeps the movies, and only moves some.
+            guard movies.movies == oldValue?.movies, movies.tracks == oldValue?.tracks else
+            {
+                movieFrames = MovieFrames.all(of: movies)
+                return
+            }
+            for frames in movieFrames
+            {
+                frames.move(to: movies.starts[frames.movie])
+            }
         }
     }
-    /// Small pictures of each movie
+    /// Small pictures of each movie, followed by those of its LiDAR if it has that
     private(set) var movieFrames: [MovieFrames] = []
     /// The part of the movies to use, in seconds since the last of them starts.
     var clipStart = 0.0
@@ -122,7 +112,7 @@ import UniformTypeIdentifiers
     private(set) var projectHasSplat = false
     private(set) var isOpening = false
     /// A splat that moves needs all its frames prepared to go on, which a project doesn't have.
-    private var wasOpened = false
+    private(set) var wasOpened = false
     private(set) var isExporting = false
     var exportError: String?
 
@@ -131,8 +121,11 @@ import UniformTypeIdentifiers
     @ObservationIgnored private var reading: Task<Void, Never>?
     @ObservationIgnored private var stills: Task<Void, Never>?
     @ObservationIgnored private var recording: Task<Void, Never>?
-    /// When the splat was started.
+    /// When the splat was started, moved on by the length of each pause.
     private(set) var began = Date()
+    /// Since when the work is paused
+    private(set) var pausedSince: Date?
+    var isPaused: Bool { pausedSince != nil }
 
     var isWorking: Bool { if case .working = phase { true } else { false } }
     var isFinished: Bool { if case .finished = phase { true } else { false } }
@@ -164,6 +157,9 @@ import UniformTypeIdentifiers
         settings.start = clipStart
         settings.length = clipLength
         settings.camerasMove = camerasMove
+        settings.matches = matches
+        settings.retries = retries
+        settings.holdsOut = holdsOut
         settings.longestSide = size.longestSide
         settings.training.steps = steps
         settings.training.degree = degree
@@ -458,6 +454,7 @@ import UniformTypeIdentifiers
 
     private func forgetResult(keepsRecorded: Bool = false)
     {
+        resume()
         recording?.cancel()
         viewport.clear(keepsRecorded: keepsRecorded)
         viewport.showCameras(showsCameras)
@@ -785,6 +782,7 @@ import UniformTypeIdentifiers
             splatCount = count
             losses.append((share, loss))
         case .finished(let count, let match, let heldMatch, let loss):
+            resume()
             splatCount = count
             photoMatch = match
             self.heldMatch = heldMatch
@@ -794,6 +792,7 @@ import UniformTypeIdentifiers
             isOpening = false
             duration += Date().timeIntervalSince(began)
         case .failed(let message):
+            resume()
             phase = .failed(message)
             isRefining = false
             isOpening = false
@@ -841,6 +840,42 @@ import UniformTypeIdentifiers
         viewport.mark(Set(found.shots.filter { found.doubt($0) != nil }.map(\.photo)))
     }
 
+    /// Opening a project can't be paused.
+    func pause()
+    {
+        guard isWorking, !isOpening, !isPaused else
+        {
+            return
+        }
+        pausedSince = Date()
+        engine?.pause(true, draws: true)
+    }
+
+    func resume()
+    {
+        guard let pausedSince else
+        {
+            return
+        }
+        began += Date().timeIntervalSince(pausedSince)
+        self.pausedSince = nil
+        engine?.pause(false)
+    }
+
+    /// Asks first if something would be lost. A finished splat that was trained more keeps what it learned.
+    func askToCancel()
+    {
+        guard isWorking, isRefining || isOpening || confirmLosingWork(action: "Stop") else
+        {
+            return
+        }
+        // It may have finished while the question was there.
+        if isWorking
+        {
+            cancel()
+        }
+    }
+
     /// Keeps the photos, so that other settings can be tried.
     func cancel()
     {
@@ -848,6 +883,7 @@ import UniformTypeIdentifiers
         if isRefining, isWorking
         {
             engine?.stop()
+            resume()
             return
         }
         engine?.stop()

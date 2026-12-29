@@ -19,18 +19,6 @@ struct SceneArea: View
                     .foregroundStyle(.white.opacity(0.55)).allowsHitTesting(false)
                 }
             }
-            .overlay(alignment: .topTrailing) {
-                if session.hasCameras
-                {
-                    HStack(spacing: 6) {
-                        Toggle("Cameras", systemImage: "camera", isOn: $session.showsCameras).toggleStyle(.button).help(
-                            "Show or hide the cameras (⌘K)")
-                        Button("Show Everything", systemImage: "arrow.up.left.and.arrow.down.right") { session.viewport.overview() }.help(
-                            "See all cameras from above (⌘0)")
-                    }
-                    .padding(6).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8)).padding(10)
-                }
-            }
             .overlay(alignment: .bottom) {
                 if session.isRecorded
                 {

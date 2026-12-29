@@ -6,12 +6,12 @@ extension SplatKind
     {
         switch self
         {
-        case .still: "Still Splat"
-        case .moving: "Moving Splat"
+        case .still: "3D Gaussian"
+        case .moving: "4D Gaussian"
         }
     }
 
-    var short: String { self == .still ? "3DGS" : "4DGS" }
+    var subtitle: String { self == .still ? "Still" : "Moving" }
     var symbol: String { self == .still ? "cube" : "figure.walk.motion" }
 
     var explanation: String

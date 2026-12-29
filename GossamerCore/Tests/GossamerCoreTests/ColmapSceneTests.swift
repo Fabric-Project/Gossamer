@@ -76,9 +76,11 @@ import simd
         #expect(nearest.count > 1000)
         func medianError(offset: Int) -> Int
         {
-            nearest.values.map { point in
-                (0..<3).map { abs(Int(photo.rgba[(point.y * c.width + point.x + offset) * 4 + $0]) - Int(point.color[$0])) }.reduce(0, +)
-            }.sorted()[nearest.count / 2]
+            let errors = nearest.values.map { point -> Int in
+                let pixel = (point.y * c.width + point.x + offset) * 4
+                return (0..<3).reduce(0) { sum, channel in sum + abs(Int(photo.rgba[pixel + channel]) - Int(point.color[channel])) }
+            }
+            return errors.sorted()[nearest.count / 2]
         }
         let errors = [-8, -4, -2, 0, 2, 4, 8].map(medianError)
         #expect(

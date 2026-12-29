@@ -87,11 +87,15 @@ import Synchronization
         invalidate()
     }
 
-    /// Training is over, and all time is for drawing.
-    func playSmoothly()
+    /// Whether all time is for drawing, as when training is over or paused. Returns whether it was before.
+    @discardableResult func playSmoothly(_ isSmooth: Bool) -> Bool
     {
-        state.withLock { $0.playback?.isSmooth = true }
+        let wasSmooth = state.withLock { state in
+            defer { state.playback?.isSmooth = isSmooth }
+            return state.playback?.isSmooth ?? false
+        }
         invalidate()
+        return wasSmooth
     }
 
     /// Seconds into the clip

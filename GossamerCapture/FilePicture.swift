@@ -6,6 +6,7 @@ import SwiftUI
 struct FilePicture: View
 {
     let file: CaptureModel.Saved
+    var side: CGFloat = 64
     @State private var image: CGImage?
 
     var body: some View
@@ -21,7 +22,7 @@ struct FilePicture: View
                     Image(systemName: file.isSplat ? "cube.transparent" : "film").foregroundStyle(.secondary)
                 }
             }
-            .frame(width: 64, height: 64).clipShape(.rect(cornerRadius: 8)).accessibilityHidden(true)
+            .frame(width: side, height: side).clipShape(.rect(cornerRadius: 8)).accessibilityHidden(true)
             .task(id: file.url) { image = await SmallPictures.picture(of: file.url, "list") { await Self.read(file) } }
     }
 

@@ -1,7 +1,7 @@
 import simd
 
 /// A viewpoint that turns around a target, for looking at a splat. Up is -y, as `Reconstruction` has it.
-public struct Orbit: Sendable, Equatable
+public struct Orbit: Sendable, Equatable, Codable
 {
     public private(set) var target: SIMD3<Float>
     public private(set) var distance: Float
@@ -51,6 +51,24 @@ public struct Orbit: Sendable, Equatable
         zoom = 1
         shape = 1.2
         distance = min(max(max(reach, simd_distance(middle, Self.focus(cameras))) * 2.4, 1), 200)
+    }
+
+    /// `places` from outside and a bit above. Most splats are on what was filmed from nearby, so only the nearest ones count.
+    init(around places: [SIMD3<Float>])
+    {
+        func middle(_ values: [Float]) -> Float
+        {
+            values.isEmpty ? 0 : values.sorted()[values.count / 2]
+        }
+        let center = SIMD3(middle(places.map(\.x)), middle(places.map(\.y)), middle(places.map(\.z)))
+        let reaches = places.map { simd_distance($0, center) }.sorted()
+        let reach = reaches.isEmpty ? 1 : reaches[reaches.count * 3 / 10]
+        target = center
+        distance = min(max(reach * 1.5, 0.5), 200)
+        yaw = 0
+        pitch = -0.35
+        zoom = 1
+        shape = 1
     }
 
     /// The way from one viewpoint to another, `t` from 0 to 1.

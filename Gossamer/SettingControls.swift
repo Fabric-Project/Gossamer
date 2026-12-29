@@ -47,10 +47,9 @@ extension SettingControls
     ) -> some View
     {
         VStack(alignment: .leading, spacing: 9) {
-            HStack {
+            InfoHeader(title: title, text: about) {
                 Text(title).font(title == "Preset" ? .headline : .sectionTitle)
                 Spacer()
-                InfoButton(title: title, text: about)
             }
             Picker(title, selection: value) { ForEach(all, id: \.self) { Text(name($0)).tag(Value?.some($0)) } }.pickerStyle(.segmented)
                 .labelsHidden().controlSize(.small)
@@ -77,7 +76,7 @@ extension SettingControls
                     ? usual : isLinear ? (new * 100).rounded() / 100 : bounds.lowerBound * pow(bounds.upperBound / bounds.lowerBound, new)
             })
         return VStack(alignment: .leading, spacing: 9) {
-            HStack {
+            InfoHeader(title: title, text: about) {
                 Text(title).font(.sectionTitle)
                 Spacer()
                 if value.wrappedValue == usual
@@ -88,7 +87,6 @@ extension SettingControls
                 {
                     Button("Auto") { value.wrappedValue = usual }.buttonStyle(Self.quiet).font(.caption).help("Back to Auto")
                 }
-                InfoButton(title: title, text: about)
             }
             HStack(spacing: 8) {
                 Text("Less").font(.caption2).foregroundStyle(.secondary)
@@ -104,10 +102,9 @@ extension SettingControls
     func check(_ title: String, _ isOn: Binding<Bool>, _ text: String, _ about: String) -> some View
     {
         VStack(alignment: .leading, spacing: 9) {
-            HStack {
+            InfoHeader(title: title, text: about) {
                 Toggle(title, isOn: isOn).font(.sectionTitle)
                 Spacer(minLength: 8)
-                InfoButton(title: title, text: about)
             }
             note(text)
         }

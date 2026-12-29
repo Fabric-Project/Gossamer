@@ -17,19 +17,13 @@ struct EmptyScreen: View
             .foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 380)
             Text("For a splat that moves, drop 3 or more movies of the same moment, from cameras on stands or in hands. Leave their sound on, or start them all together.")
                 .foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 380)
-            if session.isReading
+            Button("Choose Photos or Movie…") { session.choosePhotos() }.controlSize(.large).keyboardShortcut(.defaultAction)
+                .disabled(session.isReading)
+            if !session.unreadable.isEmpty, !session.isReading
             {
-                ReadingProgress(session: session).frame(width: 260)
-            }
-            else
-            {
-                Button("Choose Photos or Movie…") { session.choosePhotos() }.controlSize(.large).keyboardShortcut(.defaultAction)
-                if !session.unreadable.isEmpty
-                {
-                    Text(
-                        "Gossamer can't read \(session.unreadable.formatted(.list(type: .and).locale(Locale(identifier: "en")))). The file may be damaged, or show things in a way Gossamer doesn't know yet."
-                    ).foregroundStyle(.red)
-                }
+                Text(
+                    "Gossamer can't read \(session.unreadable.formatted(.list(type: .and).locale(Locale(identifier: "en")))). The file may be damaged, or show things in a way Gossamer doesn't know yet."
+                ).foregroundStyle(.red)
             }
         }
         .padding(40)

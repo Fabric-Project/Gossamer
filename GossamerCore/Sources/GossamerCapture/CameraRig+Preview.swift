@@ -6,6 +6,8 @@
         /// Gives each camera its preview. Layers belong to the main thread: what others change in them may show only once something else is drawn.
         @MainActor func connectPreviews()
         {
+            let session = session
+            showPreviewsInUse()
             session.beginConfiguration()
             defer { session.commitConfiguration() }
             for (device, preview) in zip(devices, previews)

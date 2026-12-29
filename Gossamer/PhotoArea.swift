@@ -8,7 +8,7 @@ struct PhotoArea: View
     @Bindable var session: Session
     @State private var columns = 1
     @FocusState private var isFocused: Bool
-    private static let smallest = 96.0, spacing = 6.0, margin = 10.0
+    private static let smallest = 96.0, spacing = 10.0, margin = 12.0
 
     var body: some View
     {
@@ -31,18 +31,12 @@ struct PhotoArea: View
                     CaptureLabel(file: first).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer()
-                if session.isReading
+                if session.found != nil
                 {
-                    ReadingBar(session: session)
-                }
-                else if session.found != nil
-                {
-                    tally(.used, session.statuses.count { $0 == .used }, "used")
-                    tally(.heldOut, session.heldCount, "held out")
-                    tally(
-                        .doubtful(.fewPoints), session.statuses.count { if case .doubtful = $0 { true } else { false } }, "used with doubts"
-                    )
-                    tally(.leftOut(.unclear), session.leftOutCount, "left out")
+                    ViewThatFits(in: .horizontal) {
+                        tallies(isShort: false)
+                        tallies(isShort: true)
+                    }
                 }
                 else
                 {
@@ -83,6 +77,7 @@ struct PhotoArea: View
                         columns = max(Int(($0 - 2 * Self.margin + Self.spacing) / (Self.smallest + Self.spacing)), 1)
                     }
                 }
+                .background(Color.mediaBackground)
                 .focusable().focusEffectDisabled().focused($isFocused)
                 .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow], phases: [.down, .repeat]) { press in
                     if [.leftArrow, .rightArrow].contains(press.key)
@@ -120,15 +115,28 @@ struct PhotoArea: View
         return min(max(counts.max { ($0.value, $0.key) < ($1.value, $1.key) }?.key ?? 4 / 3, 0.6), 2)
     }
 
-    @ViewBuilder private func tally(_ status: PhotoStatus, _ count: Int, _ what: String) -> some View
+    /// `isShort` leaves out the words, for a narrow window.
+    private func tallies(isShort: Bool) -> some View
+    {
+        HStack(spacing: 12) {
+            tally(.used, session.statuses.count { $0 == .used }, "used", isShort)
+            tally(.heldOut, session.heldCount, "held out", isShort)
+            tally(
+                .doubtful(.fewPoints), session.statuses.count { if case .doubtful = $0 { true } else { false } }, "used with doubts", isShort)
+            tally(.leftOut(.unclear), session.leftOutCount, "left out", isShort)
+        }
+    }
+
+    @ViewBuilder private func tally(_ status: PhotoStatus, _ count: Int, _ what: String, _ isShort: Bool) -> some View
     {
         if count > 0, let symbol = status.symbol
         {
             HStack(spacing: 4) {
                 Image(systemName: symbol).foregroundStyle(status.color)
-                Text("\(count.formatted()) \(what)").foregroundStyle(.secondary)
+                Text(isShort ? count.formatted() : "\(count.formatted()) \(what)").foregroundStyle(.secondary).lineLimit(1)
             }
-            .accessibilityElement(children: .combine)
+            .help("\(count.formatted()) \(what)")
+            .accessibilityElement(children: .ignore).accessibilityLabel("\(count.formatted()) \(what)")
         }
     }
 }

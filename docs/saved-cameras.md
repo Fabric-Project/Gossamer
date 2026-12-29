@@ -18,7 +18,7 @@ an earlier result asks for it.
 4. **Save.** *File > Save Cameras…* writes a plain folder: COLMAP's files, and `gossamer.json` with what COLMAP has no place for.
 5. **Go on.** Drop that folder alone, and the photos, settings, line-up and cameras are back. Drop it with the next take of the same rig, and
    its cameras are used again, going by the part of the names that stays (`take12_cam07`, `take13_cam07`).
-6. **Train More.** *Edit > Train More* goes on with the finished splat. Stopping keeps what it learned until then.
+6. **Train More.** *Splat > Train More* goes on with the finished splat. Stopping keeps what it learned until then.
 7. **Command line.** `--use-cameras folder` and `--cameras folder`, for photos and for `gossamer moving`. `--refine steps` for photos.
 
 Splats are saved in the space that the imported cameras came from, turned harmonics included, so they line up with everything else from

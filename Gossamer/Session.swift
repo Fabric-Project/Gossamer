@@ -28,39 +28,29 @@ import UniformTypeIdentifiers
     var density = 0.5
     /// See `SplatSettings.holdsOut`.
     var holdsOut = false
-    /// The preset that all settings are those of, or nil if none.
-    var preset: Preset?
-    {
-        get { Preset.allCases.first { $0.values == (size, matches, retries, stepsPerPhoto) } }
-        set
-        {
-            if let newValue
-            {
-                (size, matches, retries, stepsPerPhoto) = newValue.values
-            }
-        }
-    }
     /// Movies of the same moment, for a splat that moves. Then `photos` has one frame of each.
     private(set) var movies: MovieSet?
     {
         didSet
         {
-            movieFrames =
-                movies.map { set in
-                    // Nudging keeps the movies, and only moves some.
-                    let known = set.movies == oldValue?.movies && set.tracks == oldValue?.tracks ? movieFrames : []
-                    return set.movies.indices.map { i in
-                        guard known.indices.contains(i) else
-                        {
-                            return MovieFrames(set, i)
-                        }
-                        known[i].move(to: set.starts[i])
-                        return known[i]
-                    }
-                } ?? []
+            guard let movies else
+            {
+                movieFrames = []
+                return
+            }
+            // Nudging keeps the movies, and only moves some.
+            guard movies.movies == oldValue?.movies, movies.tracks == oldValue?.tracks else
+            {
+                movieFrames = MovieFrames.all(of: movies)
+                return
+            }
+            for frames in movieFrames
+            {
+                frames.move(to: movies.starts[frames.movie])
+            }
         }
     }
-    /// Small pictures of each movie
+    /// Small pictures of each movie, followed by those of its LiDAR if it has that
     private(set) var movieFrames: [MovieFrames] = []
     /// The part of the movies to use, in seconds since the last of them starts.
     var clipStart = 0.0
@@ -167,6 +157,9 @@ import UniformTypeIdentifiers
         settings.start = clipStart
         settings.length = clipLength
         settings.camerasMove = camerasMove
+        settings.matches = matches
+        settings.retries = retries
+        settings.holdsOut = holdsOut
         settings.longestSide = size.longestSide
         settings.training.steps = steps
         settings.training.degree = degree

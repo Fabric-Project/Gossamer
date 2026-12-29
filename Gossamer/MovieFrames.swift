@@ -2,7 +2,7 @@ import AVFoundation
 import GossamerCore
 import SwiftUI
 
-/// Small pictures of one movie, as one of its lenses saw it. Keeps the movie open, and those pictures that were made.
+/// Small pictures of one movie, as one of its lenses or its LiDAR saw it. Keeps the movie open, and those pictures that were made.
 @MainActor @Observable final class MovieFrames
 {
     /// The frame at the pointer
@@ -10,17 +10,29 @@ import SwiftUI
 
     /// How far into the movie moment 0 is
     private(set) var start: Double
-    private let generators: Task<Generators?, Never>, length: Double
+    /// Its number in the set of movies
+    let movie: Int
+    /// Whether these show what LiDAR measured
+    let isDepth: Bool
+    private let source: Task<Source?, Never>, length: Double
     private let made = NSCache<NSNumber, CGImage>()
     @ObservationIgnored private var wanted: Double?
     @ObservationIgnored private var isBusy = false
 
-    /// `movie` is its number in `movies`.
-    init(_ movies: MovieSet, _ movie: Int)
+    /// `movie` is its number in `movies`. With `depth`, shows what that file's LiDAR measured.
+    init(_ movies: MovieSet, _ movie: Int, depth: CaptureFile? = nil)
     {
+        self.movie = movie
+        isDepth = depth != nil
         start = movies.starts[movie]
         length = movies.lengths[movie]
-        generators = Task.detached { (try? await movies.asset(movie)).map { Generators($0) } }
+        source = Task.detached {
+            if let depth
+            {
+                return .depth(depth)
+            }
+            return (try? await movies.asset(movie)).map { .video(Generators($0)) }
+        }
         made.countLimit = 1500
     }
 
@@ -50,14 +62,7 @@ import SwiftUI
         {
             return known
         }
-        guard let generators = await generators.value else
-        {
-            return nil
-        }
-        let tolerance = CMTime(seconds: slack, preferredTimescale: 600_000)
-        generators.strip.requestedTimeToleranceBefore = tolerance
-        generators.strip.requestedTimeToleranceAfter = tolerance
-        guard let image = try? await generators.strip.image(at: time(moment)).image else
+        guard let image = await source.value?.picture(at: time(moment), slack: slack) else
         {
             return nil
         }
@@ -75,13 +80,11 @@ import SwiftUI
         }
         isBusy = true
         Task {
-            let single = await generators.value?.single
-            single?.requestedTimeToleranceBefore = .zero
-            single?.requestedTimeToleranceAfter = .zero
+            let source = await source.value
             while let next = wanted
             {
                 wanted = nil
-                if let image = try? await single?.image(at: time(next)).image
+                if let image = await source?.frame(at: time(next))
                 {
                     current = image
                 }

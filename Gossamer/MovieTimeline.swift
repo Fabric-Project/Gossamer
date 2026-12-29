@@ -7,6 +7,7 @@ struct MovieTimeline: View
 {
     @Bindable var session: Session
     let movies: MovieSet, skimmer: Skimmer
+    /// One for each row: the movies, and below those with LiDAR what that measured
     let frames: [MovieFrames]
 
     /// 0 shows everything, 1 is close enough to see single frames.
@@ -30,7 +31,7 @@ struct MovieTimeline: View
             header
             Divider()
             GeometryReader { area in
-                let count = Double(movies.movies.count)
+                let count = Double(frames.count)
                 let width = max(area.size.width - Self.names, 50)
                 let height = min(max((area.size.height - Self.ruler - 8) / count - Self.gap, 44), 130)
                 let scale = scale(width)
@@ -38,7 +39,7 @@ struct MovieTimeline: View
                     HStack(alignment: .top, spacing: 0) {
                         VStack(spacing: Self.gap) {
                             Color.clear.frame(height: Self.ruler - Self.gap)
-                            ForEach(movies.movies.indices, id: \.self) { i in name(i, height) }
+                            ForEach(frames.indices, id: \.self) { name(frames[$0], height) }
                         }
                         .frame(width: Self.names)
                         tracks(width, height, scale).frame(width: width)
@@ -113,14 +114,15 @@ struct MovieTimeline: View
         session.count(movies.fileCount) + (movies.fileCount < movies.movies.count ? ", \(movies.movies.count) lenses" : "")
     }
 
-    private func name(_ i: Int, _ height: Double) -> some View
+    private func name(_ row: MovieFrames, _ height: Double) -> some View
     {
-        let status = session.status(i)
-        let isSelected = session.selection == i
+        let i = row.movie
+        let status = row.isDepth ? .waiting : session.status(i)
+        let isSelected = session.selection == i && !row.isDepth
         return Button {
             session.select(i)
         } label: {
-            CurrentFrame(frames: frames[i])
+            CurrentFrame(frames: row)
                 .frame(width: Self.names - 12, height: height)
                 .clipShape(RoundedRectangle(cornerRadius: 5))
                 .overlay(alignment: .bottomLeading) {
@@ -130,9 +132,9 @@ struct MovieTimeline: View
                         .padding(.horizontal, 5).padding(.vertical, 1).background(.regularMaterial, in: Capsule()).padding(3)
                 }
                 .overlay(alignment: .topLeading) {
-                    if let lens = session.photos.indices.contains(i) ? session.photos[i].lensName : nil
+                    if let title = row.isDepth ? "LiDAR" : session.photos.indices.contains(i) ? session.photos[i].lensName?.title : nil
                     {
-                        Text(lens.title).font(.caption2.weight(.semibold)).padding(.horizontal, 5).padding(.vertical, 1)
+                        Text(title).font(.caption2.weight(.semibold)).padding(.horizontal, 5).padding(.vertical, 1)
                             .background(.regularMaterial, in: Capsule()).padding(3)
                     }
                 }
@@ -151,15 +153,15 @@ struct MovieTimeline: View
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Movie \(i + 1)").accessibilityValue(status.title)
-        .help(status.title.isEmpty ? movies.movies[i].path : "\(movies.movies[i].path)\n\(status.title)")
+        .accessibilityLabel("Movie \(i + 1)" + (row.isDepth ? ", LiDAR depth" : "")).accessibilityValue(status.title)
+        .help(row.isDepth ? "How far LiDAR says things are: red is near, blue is 5 meters away, black is unknown" : status.title.isEmpty ? movies.movies[i].path : "\(movies.movies[i].path)\n\(status.title)")
     }
 
     private func tracks(_ width: Double, _ height: Double, _ scale: Double) -> some View
     {
         let first = bounds.lowerBound
         let whole = (bounds.upperBound - first) * scale + 8
-        let rows = Double(movies.movies.count) * (height + Self.gap)
+        let rows = Double(frames.count) * (height + Self.gap)
         func x(_ moment: Double) -> Double
         {
             (moment - first) * scale + 4
@@ -167,12 +169,13 @@ struct MovieTimeline: View
         return ScrollView(.horizontal) {
             ZStack(alignment: .topLeading) {
                 Ruler(first: first, scale: scale, visible: offset...offset + width).frame(width: whole, height: Self.ruler)
-                ForEach(movies.movies.indices, id: \.self) { i in
+                ForEach(frames.indices, id: \.self) { row in
+                    let i = frames[row].movie
                     Filmstrip(
-                        frames: frames[i], length: movies.lengths[i], start: movies.starts[i], scale: scale, height: height,
+                        frames: frames[row], length: movies.lengths[i], start: movies.starts[i], scale: scale, height: height,
                         visible: offset - x(-movies.starts[i])...offset + width - x(-movies.starts[i])
                     )
-                    .offset(x: x(-movies.starts[i]), y: Self.ruler + Double(i) * (height + Self.gap))
+                    .offset(x: x(-movies.starts[i]), y: Self.ruler + Double(row) * (height + Self.gap))
                 }
                 // What not all movies show can't be used.
                 shade(4, x(0)).frame(height: rows).offset(y: Self.ruler)
@@ -190,7 +193,7 @@ struct MovieTimeline: View
                 {
                 case .active(let at):
                     let moment = min(max((at.x - 4) / scale + first, bounds.lowerBound), bounds.upperBound)
-                    let row = min(max(Int((at.y - Self.ruler) / (height + Self.gap)), 0), movies.movies.count - 1)
+                    let row = min(max(Int((at.y - Self.ruler) / (height + Self.gap)), 0), frames.count - 1)
                     skimmer.place = (row, moment, at.x - offset + Self.names)
                     for one in frames
                     {

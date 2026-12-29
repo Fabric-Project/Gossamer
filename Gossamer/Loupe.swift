@@ -10,7 +10,7 @@ struct Loupe: View
 
     var body: some View
     {
-        if let place = skimmer.place, frames.indices.contains(place.movie), let image = frames[place.movie].current
+        if let place = skimmer.place, frames.indices.contains(place.row), let image = frames[place.row].current
         {
             let side = min(400, width * 0.6)
             let shape = Double(image.width) / Double(image.height)

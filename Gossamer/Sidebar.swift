@@ -33,31 +33,16 @@ struct Sidebar: View, SettingControls
     {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                choice(
-                    "Preset", $session.preset, Preset.allCases,
-                    session.preset == nil ? "Your own mix of settings." : "Sets image size, matches, retries and steps.",
-                    "Fast is for a quick look. Balanced suits most photos. Full uses every pixel, the most matches and the longest training: it takes several times as long, and the most memory."
-                ) { $0.rawValue }
-                Divider()
-                imageSize
-                if session.given == nil
-                {
-                    choice(
-                        "Pose Match Count", $session.matches, MatchCount.allCases, session.matches.note,
-                        "To find where each picture was taken, Gossamer looks for the same details in several of them. This is how many it compares. More can help if pictures overlap little."
-                    ) { $0.title }
-                    choice(
-                        "Pose Retry", $session.retries, [0, 1, 2],
-                        session.retries == 0
-                            ? "Pictures that don't fit at first are left out." : "Tries again to place pictures that don't fit at first.",
-                        "Some pictures can't be tied to the rest at first. This is how often Gossamer tries again once it knows more. It takes no time if all of them fit."
-                    ) { "\($0)" }
+                preset
+                box {
+                    imageSize
+                    matching
+                    steps(
+                        "Auto takes 4 steps per picture, and at least 1,000, so that a large set gets as much attention as a small one. More brings out detail, but the time grows with it. With few pictures, more makes other views worse, so the slider stops before that.",
+                        $session.stepsPerPhoto, usual: TrainingOptions.usualStepsPerPhoto)
+                    splatSettings
+                    holdOut($session.holdsOut)
                 }
-                steps(
-                    "Auto takes 4 steps per picture, and at least 1,000, so that a large set gets as much attention as a small one. More brings out detail, but the time grows with it. With few pictures, more makes other views worse, so the slider stops before that.",
-                    $session.stepsPerPhoto, usual: TrainingOptions.usualStepsPerPhoto)
-                splatSettings
-                holdOut($session.holdsOut)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -68,6 +53,40 @@ struct Sidebar: View, SettingControls
                 note("With fewer than 50 pictures, some may be left out, and parts may be missing or blurry.").padding(.bottom, 4)
             }
             note(Self.duration(session.estimate))
+        }
+    }
+
+    private var preset: some View
+    {
+        choice(
+            "Preset", $session.preset, Preset.allCases,
+            session.preset == nil
+                ? "Your own mix of settings." : session.choosesMatching ? "Sets image size, matches, retries and steps." : "Sets image size and steps.",
+            "Fast is for a quick look. Balanced suits most \(session.movies == nil ? "photos" : "movies"). Full uses every pixel, the most matches and the longest training: it takes several times as long, and the most memory."
+        ) { $0.rawValue }
+    }
+
+    private func box(@ViewBuilder _ settings: () -> some View) -> some View
+    {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 20) { settings() }.padding(8).frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder private var matching: some View
+    {
+        if session.choosesMatching
+        {
+            choice(
+                "Pose Match Count", $session.matches, MatchCount.allCases, session.matches.note,
+                "To find where each picture was taken, Gossamer looks for the same details in several of them. This is how many it compares. More can help if pictures overlap little."
+            ) { $0.title }
+            choice(
+                "Pose Retry", $session.retries, [0, 1, 2],
+                session.retries == 0
+                    ? "Pictures that don't fit at first are left out." : "Tries again to place pictures that don't fit at first.",
+                "Some pictures can't be tied to the rest at first. This is how often Gossamer tries again once it knows more. It takes no time if all of them fit."
+            ) { "\($0)" }
         }
     }
 
@@ -101,27 +120,22 @@ struct Sidebar: View, SettingControls
     {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                moment(
-                    "Start", $session.clipStart, 0...max(movies.length - 0.5, 0.1), "Or drag the yellow part below.",
-                    "Where the moving splat begins, counted from when the last movie starts. The movies have \(Self.seconds(movies.length)) in common."
-                )
-                moment(
-                    "Length", $session.clipLength,
-                    Session.clipLengths.lowerBound...min(max(movies.length, 1), Session.clipLengths.upperBound),
-                    "Of the \(Self.seconds(movies.length)) that all movies share.",
-                    "How long the moving splat plays. All its frames are in memory while it trains, so time and memory grow with the length. 2 seconds are a good first try."
-                )
-                check(
-                    "Cameras Moved", $session.camerasMove,
-                    session.camerasMove ? "Calculates the camera pose for every frame." : "Treats each camera as stationary, and uses only its first lens.",
-                    "Turn this on if someone held the cameras, even if they tried to stand still. Leave it off for cameras on stands, which are found more exactly that way and may be farther apart. Movies of Gossamer Capture tell by themselves."
-                )
-                Divider()
-                imageSize
-                steps(
-                    "Auto takes 12.5 steps per frame, which is 3,000 for 2 seconds of 4 cameras, and at least 1,000. More brings out detail, but the time grows with it.",
-                    $session.stepsPerFrame, usual: MovieSettings.usualStepsPerFrame)
-                splatSettings
+                preset
+                box { part(of: movies) }
+                box {
+                    imageSize
+                    check(
+                        "Cameras Moved", $session.camerasMove,
+                        session.camerasMove ? "Calculates the camera pose for every frame." : "Treats each camera as stationary, and uses only its first lens.",
+                        "Turn this on if someone held the cameras, even if they tried to stand still. Leave it off for cameras on stands, which are found more exactly that way and may be farther apart. Movies of Gossamer Capture tell by themselves."
+                    )
+                    matching
+                    steps(
+                        "Auto takes 12.5 steps per frame, which is 3,000 for 2 seconds of 4 cameras, and at least 1,000. More brings out detail, but the time grows with it.",
+                        $session.stepsPerFrame, usual: MovieSettings.usualStepsPerFrame)
+                    splatSettings
+                    holdOutCamera(movies)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -140,6 +154,32 @@ struct Sidebar: View, SettingControls
             }
             note(Self.duration(session.estimate))
         }
+    }
+
+    @ViewBuilder private func part(of movies: MovieSet) -> some View
+    {
+        moment(
+            "Start", $session.clipStart, 0...max(movies.length - 0.5, 0.1), "Or drag the yellow part below.",
+            "Where the moving splat begins, counted from when the last movie starts. The movies have \(Self.seconds(movies.length)) in common."
+        )
+        moment(
+            "Length", $session.clipLength,
+            Session.clipLengths.lowerBound...min(max(movies.length, 1), Session.clipLengths.upperBound),
+            "Of the \(Self.seconds(movies.length)) that all movies share.",
+            "How long the moving splat plays. All its frames are in memory while it trains, so time and memory grow with the length. 2 seconds are a good first try."
+        )
+    }
+
+    private func holdOutCamera(_ movies: MovieSet) -> some View
+    {
+        let isPossible = movies.fileCount >= 4
+        return check(
+            "Hold Out", isPossible ? $session.holdsOut : .constant(false),
+            !isPossible
+                ? "Needs at least 4 cameras."
+                : session.holdsOut ? "Keeps one camera out of training, and compares the splat with it." : "Trains on all cameras.",
+            "Shows how good a view looks that the splat never learned from, in dB next to the match with its own movies. That is the number to compare settings by. The camera closest to the others is kept out, with all its lenses. It still helps to place the others. Turn it off for the best splat: with few cameras, each one counts."
+        ).disabled(!isPossible)
     }
 
     private static func seconds(_ value: Double) -> String

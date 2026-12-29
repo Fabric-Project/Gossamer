@@ -24,6 +24,9 @@ import Synchronization
     private let viewport: Viewport
     private var trainer: Trainer? // Only used on `queue`
     private var held: [HeldPhoto] = []
+    #if os(macOS)
+        private var heldFrames: [HeldOutFrame] = []
+    #endif
     /// Where to look from for a picture of the splat
     private var front: Orbit?
     /// Of a moving splat
@@ -229,8 +232,9 @@ import Synchronization
                 let found = try job.findCameras { try teller.tell(Progress($0)) }
                 try checkStopped()
                 viewport.show(PreviewScene(found))
-                report(.placed(found, held: []))
-                trainer = try job.makeTrainer(found) { try teller.tell(Progress($0)) }.trainer
+                let out = job.heldOut(found)
+                report(.placed(found, held: out))
+                (trainer, heldFrames) = try job.makeTrainer(found, holdOut: out) { try teller.tell(Progress($0)) }
                 try checkStopped()
                 clip = .init(frames: job.frameCount, rate: job.frameRate)
                 viewport.setLength(Double(job.frameCount) / job.frameRate)
@@ -280,8 +284,20 @@ import Synchronization
         _ = try viewport.draw(trainer)
         let match = try trainer.photoMatch { try checkStopped() }
         let loss = trainer.meanLoss()
-        let heldMatch = try trainer.photoMatch(held) { try checkStopped() }
+        let heldMatch = try heldMatch(trainer)
         report(.finished(splats: trainer.splatCount, match: match, heldMatch: heldMatch, loss: loss))
+    }
+
+    /// How close the splat comes to what was kept out of training, or nil if nothing was
+    private func heldMatch(_ trainer: Trainer) throws -> Double?
+    {
+        #if os(macOS)
+            if !heldFrames.isEmpty
+            {
+                return try trainer.photoMatch(heldFrames) { try checkStopped() }
+            }
+        #endif
+        return try trainer.photoMatch(held) { try checkStopped() }
     }
 
     /// Shows the splat of a project. Its photos are only read once it is to go on training.

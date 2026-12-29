@@ -18,13 +18,21 @@ struct PhotoCard: View
             pictures(photo)
                 .overlay(alignment: .bottomLeading) { PictureCaption(title: session.name(of: photo), status: session.status(index)) }
                 .overlay(alignment: .top) { controls }
-                .frame(maxHeight: 280, alignment: .topLeading).id(photo.id)
+                .id(photo.id)
             if showsDetails
             {
-                about(photo).padding(10).background(.regularMaterial, in: .rect(cornerRadius: 10))
+                about(photo).padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.regularMaterial, in: .rect(cornerRadius: 10))
             }
         }
-        .frame(width: 250, alignment: .leading)
+        .frame(width: Self.width(photo))
+    }
+
+    /// Of the pictures and what is below them. Upright pictures are narrower, so that they don't get too high.
+    private static func width(_ photo: PhotoInfo) -> Double
+    {
+        let shape = Double(photo.width) / Double(photo.height) * (photo.hasDepth ? 2 : 1)
+        return min(max(340 * shape, 190), 250)
     }
 
     private func pictures(_ photo: PhotoInfo) -> some View
@@ -40,16 +48,32 @@ struct PhotoCard: View
 
     private var controls: some View
     {
-        HStack(spacing: 8) {
-            Button("Previous Photo", systemImage: "chevron.left") { session.step(-1) }.help("Previous photo (⌘←)")
-            Button("Next Photo", systemImage: "chevron.right") { session.step(1) }.help("Next photo (⌘→)")
+        HStack(spacing: 0) {
+            pair {
+                control("Previous Photo", "chevron.left") { session.step(-1) }.help("Previous photo (⌘←)")
+                control("Next Photo", "chevron.right") { session.step(1) }.help("Next photo (⌘→)")
+            }
             Spacer(minLength: 4)
-            Button("Info", systemImage: showsDetails ? "info.circle.fill" : "info.circle") { showsDetails.toggle() }.help("About this photo")
-            Button("Close", systemImage: "xmark") { session.select(nil) }.keyboardShortcut(session.isWorking ? nil : .cancelAction)
-                .help("Close")
+            pair {
+                control("Info", showsDetails ? "info.circle.fill" : "info.circle") { showsDetails.toggle() }.help("About this photo")
+                control("Close", "xmark") { session.select(nil) }.keyboardShortcut(session.isWorking ? nil : .cancelAction).help("Close")
+            }
         }
-        .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.white)
-        .padding(.horizontal, 6).padding(.vertical, 4).background(.black.opacity(0.6), in: .rect(cornerRadius: 6)).padding(4)
+        .padding(4)
+    }
+
+    /// Two buttons on a background of their own, so that the picture shows between the pairs
+    private func pair(@ViewBuilder _ buttons: () -> some View) -> some View
+    {
+        HStack(spacing: 0) { buttons() }
+            .buttonStyle(.plain).foregroundStyle(.white).padding(.horizontal, 2).background(.black.opacity(0.6), in: .rect(cornerRadius: 6))
+    }
+
+    private func control(_ title: String, _ symbol: String, _ action: @escaping () -> Void) -> some View
+    {
+        Button(action: action) {
+            Label(title, systemImage: symbol).labelStyle(.iconOnly).frame(width: 24, height: 24).contentShape(Rectangle())
+        }
     }
 
     private func about(_ photo: PhotoInfo) -> some View

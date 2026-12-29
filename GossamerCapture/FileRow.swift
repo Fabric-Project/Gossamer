@@ -5,7 +5,6 @@ import SwiftUI
 struct FileRow: View
 {
     let file: CaptureModel.Saved
-    let open: () -> Void
     /// What Gossamer Capture put into it, if it did
     @State private var capture: CaptureFile?
 
@@ -14,7 +13,7 @@ struct FileRow: View
         HStack(spacing: 12) {
             FilePicture(file: file)
             VStack(alignment: .leading) {
-                Text(file.url.deletingPathExtension().lastPathComponent).lineLimit(2)
+                Text(file.title).lineLimit(2)
                 Text("\(file.date, format: .dateTime.day().month().hour().minute()) · \(file.bytes, format: .byteCount(style: .file))")
                     .font(.caption).foregroundStyle(.secondary)
                 if let capture, !capture.contents.isEmpty
@@ -25,12 +24,12 @@ struct FileRow: View
                 }
             }
             Spacer()
-            if !file.isSplat, CaptureModel.makesSplats
+            if CaptureModel.makesSplats
             {
-                Button("Splat", action: open).buttonStyle(.bordered).fixedSize().accessibilityLabel("Make Splat")
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
             }
-            ShareLink(item: file.url) { Image(systemName: "square.and.arrow.up") }.buttonStyle(.borderless).accessibilityLabel("Share")
         }
+        .foregroundStyle(Color.primary).contentShape(.rect) // Not in the color of buttons
         .task(id: file.url) {
             guard !file.isSplat else
             {

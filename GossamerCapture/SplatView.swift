@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Chooses what a splat is made of and with, then shows it while it is made, and after. Drag to turn, drag with two fingers to
 /// move, pinch to zoom.
-@available(iOS 18, *) struct SplatView: View, SettingControls
+@available(iOS 18, *) struct SplatView: View
 {
     @ObservedObject var model: CaptureModel
     let take: CaptureModel.Saved
@@ -25,17 +25,15 @@ import SwiftUI
     {
         NavigationStack {
             VStack(spacing: 0) {
-                SplatCanvas(viewport: maker.viewport) { maker.select($0) }
-                    .overlay(alignment: .top) {
-                        if let i = maker.selection, maker.photos.indices.contains(i) { FrameCard(maker: maker, index: i).padding(10) }
-                    }
-                    .frame(height: !isChoosing ? nil : maker.isRecorded ? 220 : 0) // What the phone recorded, above the settings
+                preview.frame(minHeight: 160)
+                FrameStrip(maker: maker)
                 if isChoosing
                 {
-                    settings
+                    SplatSettingsView(
+                        options: $model.splatOptions, photoCount: maker.photos.count, hasDepth: maker.photos.contains(where: \.hasDepth)
+                    )
+                    .padding(.bottom, 12)
                 }
-                Divider()
-                FrameStrip(maker: maker)
                 bottom.padding(.horizontal).padding(.bottom, 8)
             }
             .navigationTitle(isChoosing ? "New Splat" : "Splat").navigationBarTitleDisplayMode(.inline)
@@ -54,7 +52,6 @@ import SwiftUI
             }
         }
         .task {
-            model.pauseCameras(true)
             maker.pick(take.url, frames: model.splatOptions.frames)
         }
         #if DEBUG // To test on a phone from a Mac: "1", or "full" for the largest settings
@@ -75,74 +72,26 @@ import SwiftUI
         .onChange(of: model.splatOptions.frames) { maker.pick(take.url, frames: model.splatOptions.frames) }
         .onChange(of: maker.exported) { model.refresh() }
         .onChange(of: phase) { maker.pause(phase != .active) }
-        .onDisappear {
-            maker.stop()
-            model.pauseCameras(false)
-        }
+        .onDisappear { maker.stop() }
     }
 
-    // MARK: Settings
+    // MARK: Above
 
-    private var settings: some View
+    private var preview: some View
     {
-        let options = model.splatOptions
-        let count = maker.photos.isEmpty ? options.frames : maker.photos.count
-        let least = max(1000 / Double(count), 1)
-        let most = min(10_000 / Double(count), TrainingOptions.mostStepsPerPhoto)
-        let steps = options.steps(photos: count)
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                choice(
-                    "Preset", $model.splatOptions.preset, SplatOptions.Preset.allCases,
-                    options.preset == nil ? "Your own mix of settings." : "Sets image size, matches, retries and steps.",
-                    "Fast is for a quick look. Balanced suits most takes. Full takes the longest, the most memory, and warms up this iPhone the most."
-                ) { $0.rawValue }
-                Divider()
-                choice(
-                    "Frames", $model.splatOptions.frames, SplatOptions.allFrames, "Aims for \(options.frames) sharp frames of the movie.",
-                    "How many frames to take of the movie, the sharpest ones, evenly along the camera's way. More can fill gaps, but finding the cameras takes longer."
-                ) { "\($0)" }
-                choice(
-                    "Image Size", $model.splatOptions.longestSide, SplatOptions.allSides, "Up to \(options.longestSide) pixels.",
-                    "How large the pictures are that the splat learns from. Larger ones show finer detail, but take longer and need more memory. Finding the cameras does not depend on it."
-                ) { "\($0)" }
-                if model.cameras?.depth != nil
+        SplatCanvas(viewport: maker.viewport) { maker.select($0) }
+            .overlay {
+                if maker.step == .choosing, !maker.isRecorded
                 {
-                    choice(
-                        "LiDAR Depth", $model.splatOptions.usesLidar, [true, false],
-                        options.usesLidar ? "Adds points to start from, and keeps splats on surfaces." : "Goes by the pictures alone.",
-                        "LiDAR measured how far things are. That helps with plain walls and few pictures. Turn it off if surfaces come out in the wrong place, as with glass and mirrors."
-                    ) { $0 ? "On" : "Off" }
+                    Text("The cameras and the splat appear here.").font(.callout).foregroundStyle(.secondary).allowsHitTesting(false)
                 }
-                choice(
-                    "Pose Match Count", $model.splatOptions.matches, MatchCount.allCases, options.matches.note,
-                    "To find where each picture was taken, Gossamer looks for the same details in several of them. This is how many it compares. More can help if pictures overlap little."
-                ) { $0.title }
-                choice(
-                    "Pose Retry", $model.splatOptions.retries, [0, 1, 2],
-                    options.retries == 0
-                        ? "Pictures that don't fit at first are left out." : "Tries again to place pictures that don't fit at first.",
-                    "Some pictures can't be tied to the rest at first. This is how often Gossamer tries again once it knows more. It takes no time if all of them fit."
-                ) { "\($0)" }
-                amount(
-                    "Training Steps", $model.splatOptions.stepsPerPhoto, most < 1.05 * least ? nil : least...most,
-                    usual: TrainingOptions.usualStepsPerPhoto,
-                    "\(steps.formatted()) steps for \(count) frames. Sees each about \(Int(TrainingOptions.looks(steps: steps, photos: count).rounded())) times.",
-                    "How long the splat learns from the pictures. More brings out detail, but the time grows with it. With few pictures, more makes other views worse, so the slider stops before that."
-                )
-                choice(
-                    "Color Detail (SH)", $model.splatOptions.degree, [0, 1, 2, 3], degreeNote(options.degree),
-                    "How much a color may change with the direction you look from, as on shiny things. This is the degree of the spherical harmonics. Lower ones make smaller files."
-                ) { "\($0)" }
-                amount(
-                    "Splat Density", $model.splatOptions.density, 0...1, usual: 0.5,
-                    densityNote(options.density) + " At most 500,000 on an iPhone.",
-                    "How many splats to make, compared with what the scene asks for. That is known once part of the training is done. Fewer go where they are needed most, and make a smaller file. More take longer and need more memory, and don't always look better."
-                )
-                holdOut($model.splatOptions.holdsOut)
             }
-            .padding()
-        }
+            .overlay(alignment: .topLeading) {
+                if let index = maker.selection
+                {
+                    FrameCard(maker: maker, index: index).id(index).padding(10)
+                }
+            }
     }
 
     // MARK: Below
@@ -155,7 +104,7 @@ import SwiftUI
             case .picking(let share): ProgressView("Picking the sharpest frames…", value: share)
             case .choosing:
                 wide("Make Splat") { maker.make(take.url, model.splatOptions) }.buttonStyle(.borderedProminent)
-                note("Takes a few minutes and warms up this iPhone. Pauses while you use another app.")
+                Text("Takes a few minutes. Pauses while you use another app.").font(.caption).foregroundStyle(.secondary)
             case .working(let title, let share, let remaining):
                 ProgressView(value: share) {
                     Text(title)

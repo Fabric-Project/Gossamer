@@ -19,7 +19,7 @@
             guard let heard else
             {
                 throw GossamerError.scene(
-                    "Gossamer couldn't line up these movies in time. They need sound from the same moment, or matching timecode")
+                    "Gossamer couldn't synchronize these movies. They need sound from the same moment, or matching timecode")
             }
             return (heard, .sound)
         }

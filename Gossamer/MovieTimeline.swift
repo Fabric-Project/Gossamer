@@ -80,10 +80,6 @@ struct MovieTimeline: View
     {
         HStack(spacing: 12) {
             Spacer()
-            if session.isReading
-            {
-                ReadingBar(session: session)
-            }
             if isChoosing, let selected = session.selection, movies.nudges.indices.contains(selected)
             {
                 Nudger(session: session, movies: movies, movie: selected)

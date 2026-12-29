@@ -13,18 +13,23 @@ struct KindCard: View
         Button {
             draft.chosenKind = kind
         } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    Image(systemName: kind.symbol).foregroundStyle(isChosen ? .blue : .secondary)
-                    Text(kind.title).font(.headline)
-                    Text(kind.short).font(.caption).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 12) {
+                    Image(systemName: kind.symbol).font(.system(size: 32)).foregroundStyle(isChosen ? .blue : .secondary)
+                        .frame(width: 42, height: 42)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(kind.title).font(.title2.weight(.semibold))
+                        Text(kind.subtitle).font(.title3).foregroundStyle(.secondary)
+                    }
                     Spacer()
-                    Image(systemName: isChosen ? "checkmark.circle.fill" : "circle").foregroundStyle(isChosen ? .blue : .secondary)
+                    Image(systemName: isChosen ? "checkmark.circle.fill" : "circle").font(.title3)
+                        .foregroundStyle(isChosen ? .blue : .secondary).frame(maxHeight: .infinity, alignment: .top)
                 }
+                .fixedSize(horizontal: false, vertical: true)
                 Text(obstacle ?? kind.explanation).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     .multilineTextAlignment(.leading)
             }
-            .padding(12)
+            .padding(16)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(isChosen ? Color.blue.opacity(0.1) : Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
             .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(isChosen ? .blue : .clear, lineWidth: 2) }

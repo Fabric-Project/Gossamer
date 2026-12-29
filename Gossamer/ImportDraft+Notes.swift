@@ -25,12 +25,12 @@ extension ImportDraft
         {
             let isKnown = check.movies.allSatisfy { $0.hasTurned == false }
             notes.append(
-                isKnown ? ImportNote(.good, "All cameras stood still.") : ImportNote(.info, "If the cameras moved, turn on Cameras Moved in the next step."))
+                isKnown ? ImportNote(.good, "Cameras appear to be stationary.") : ImportNote(.info, "If the cameras moved, turn on Cameras Moved in the next step."))
         }
         else
         {
             notes.append(
-                ImportNote(.good, "The cameras moved, so where they were is found for every frame."))
+                ImportNote(.good, "Cameras appear to have moved. Camera pose calculated every frame."))
         }
         if check.movies.count < 4
         {
@@ -49,17 +49,17 @@ extension ImportDraft
     {
         switch lineUp
         {
-        case .checking: return ImportNote(.waiting, "Lining up the movies in time…")
-        case .failed(let reason): return ImportNote(.problem, reason + " If all cameras started together, choose First Frames below.")
+        case .checking: return ImportNote(.waiting, "Synchronizing the movies…")
+        case .failed(let reason): return ImportNote(.problem, reason + " If all cameras started together, set Synchronization to None.")
         case .done(let movies, _):
-            let shared = "They share \(String(format: "%.1f", movies.length)) seconds."
+            let shared = "\(String(format: "%.1f", movies.length)) seconds in common."
             switch movies.clock
             {
-            case .sound: return ImportNote(.good, "Lined up by their sound. \(shared)")
-            case .timecode: return ImportNote(.good, "Lined up by timecode. \(shared)")
+            case .sound: return ImportNote(.good, "Synchronized by sound. \(shared)")
+            case .timecode: return ImportNote(.good, "Synchronized by timecode. \(shared)")
             case .firstFrames:
                 return ImportNote(
-                    .info, "Lined up by their first frames. \(shared) Check a fast movement in the timeline, where each movie can be nudged.")
+                    .info, "Not synchronized. \(shared) Check a fast movement in the timeline, where each movie can be nudged.")
             }
         }
     }

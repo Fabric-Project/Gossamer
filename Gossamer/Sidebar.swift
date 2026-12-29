@@ -67,9 +67,6 @@ struct Sidebar: View, SettingControls
             {
                 note("With fewer than 50 pictures, some may be left out, and parts may be missing or blurry.").padding(.bottom, 4)
             }
-            wide("Make Splat") { session.start() }.buttonStyle(.borderedProminent).tint(.blue).foregroundStyle(.white).controlSize(.large)
-                .keyboardShortcut(.defaultAction)
-                .disabled(session.photos.count < 3 || session.isReading)
             note(Self.duration(session.estimate))
         }
     }
@@ -106,7 +103,7 @@ struct Sidebar: View, SettingControls
             VStack(alignment: .leading, spacing: 24) {
                 moment(
                     "Start", $session.clipStart, 0...max(movies.length - 0.5, 0.1), "Or drag the yellow part below.",
-                    "Where the moving splat begins, counted from when the last movie starts. The movies are lined up by \(movies.clock == .timecode ? "" : "their ")\(movies.clock.rawValue), and share \(Self.seconds(movies.length))."
+                    "Where the moving splat begins, counted from when the last movie starts. The movies have \(Self.seconds(movies.length)) in common."
                 )
                 moment(
                     "Length", $session.clipLength,
@@ -116,7 +113,7 @@ struct Sidebar: View, SettingControls
                 )
                 check(
                     "Cameras Moved", $session.camerasMove,
-                    session.camerasMove ? "Finds where each camera was at every frame." : "Takes each camera to stand still, and uses only the first lens of each.",
+                    session.camerasMove ? "Calculates the camera pose for every frame." : "Treats each camera as stationary, and uses only its first lens.",
                     "Turn this on if someone held the cameras, even if they tried to stand still. Leave it off for cameras on stands, which are found more exactly that way and may be farther apart. Movies of Gossamer Capture tell by themselves."
                 )
                 Divider()
@@ -141,9 +138,6 @@ struct Sidebar: View, SettingControls
                     "Needs \(memory.bytes.formatted(.byteCount(style: .memory))) for the frames, too much for this Mac. Choose a shorter length or a smaller image size."
                 ).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true).padding(.bottom, 4)
             }
-            wide("Make Moving Splat") { session.start() }.buttonStyle(.borderedProminent).tint(.blue).foregroundStyle(.white).controlSize(
-                .large
-            ).keyboardShortcut(.defaultAction).disabled(session.isReading || !memory.fits)
             note(Self.duration(session.estimate))
         }
     }
@@ -193,13 +187,13 @@ struct Sidebar: View, SettingControls
 
     @ViewBuilder private var working: some View
     {
-        Text(session.isOpening ? "Opening your splat" : session.isRefining ? "Training more" : "Making your splat").font(.title3.weight(.semibold))
+        Text(session.isOpening ? "Opening your splat" : session.isPaused ? "Paused" : session.isRefining ? "Training more" : "Making your splat").font(.title3.weight(.semibold))
         steps
         TimelineView(.periodic(from: session.began, by: 1)) { now in
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 5) {
                 row(
                     "Time so far",
-                    Duration.seconds(max(now.date.timeIntervalSince(session.began), 0)).formatted(.time(pattern: .minuteSecond)))
+                    Duration.seconds(max((session.pausedSince ?? now.date).timeIntervalSince(session.began), 0)).formatted(.time(pattern: .minuteSecond)))
                 if let progress = session.progress
                 {
                     row("Time left", Self.duration(progress.remaining))
@@ -222,7 +216,6 @@ struct Sidebar: View, SettingControls
         {
             hint
         }
-        wide(session.isRefining ? "Stop Here" : "Cancel") { session.cancel() }.controlSize(.large).keyboardShortcut(.cancelAction)
     }
 
     @ViewBuilder private var finished: some View
@@ -264,8 +257,7 @@ struct Sidebar: View, SettingControls
     private var steps: some View
     {
         VStack(alignment: .leading, spacing: 14) {
-            let titles =
-                session.movies != nil ? MovieStep.allCases.map { $0.title(isKnown: session.usedKnown) } : SplatStep.allCases.map { $0.title(refines: session.hasRecorded, isKnown: session.usedKnown) }
+            let titles = session.stepTitles
             ForEach(titles.indices, id: \.self) { step in
                 let current = session.progress?.step ?? 0
                 let isCurrent = step == current
@@ -379,7 +371,7 @@ struct Sidebar: View, SettingControls
     }
 
     /// Rounded as much as an estimate deserves.
-    private static func duration(_ seconds: Double) -> String
+    static func duration(_ seconds: Double) -> String
     {
         if seconds < 10
         {

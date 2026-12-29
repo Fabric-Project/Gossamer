@@ -29,4 +29,17 @@ import simd
         #expect(next.remaining > (total - planned) * 1.2 && next.remaining < (total - planned) * 2.1)
         #expect(estimate.progress(.training, 0.5, now: start + 20).remaining >= 0)
     }
+
+    @Test func followsTheClockOfTheJob()
+    {
+        let start = Date()
+        let remaining = [0.0, 1000].map { late in
+            Interruption.$clock.withValue({ start }) {
+                var estimate = Estimate(photos: [], longestSide: 1000)
+                _ = estimate.progress(.training, 0)
+                return Interruption.$clock.withValue({ start + late }) { estimate.progress(.training, 0.5).remaining }
+            }
+        }
+        #expect(remaining[1] > remaining[0] + 100)
+    }
 }

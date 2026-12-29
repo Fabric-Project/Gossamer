@@ -122,7 +122,7 @@ import UniformTypeIdentifiers
     private(set) var projectHasSplat = false
     private(set) var isOpening = false
     /// A splat that moves needs all its frames prepared to go on, which a project doesn't have.
-    private var wasOpened = false
+    private(set) var wasOpened = false
     private(set) var isExporting = false
     var exportError: String?
 
@@ -131,8 +131,11 @@ import UniformTypeIdentifiers
     @ObservationIgnored private var reading: Task<Void, Never>?
     @ObservationIgnored private var stills: Task<Void, Never>?
     @ObservationIgnored private var recording: Task<Void, Never>?
-    /// When the splat was started.
+    /// When the splat was started, moved on by the length of each pause.
     private(set) var began = Date()
+    /// Since when the work is paused
+    private(set) var pausedSince: Date?
+    var isPaused: Bool { pausedSince != nil }
 
     var isWorking: Bool { if case .working = phase { true } else { false } }
     var isFinished: Bool { if case .finished = phase { true } else { false } }
@@ -458,6 +461,7 @@ import UniformTypeIdentifiers
 
     private func forgetResult(keepsRecorded: Bool = false)
     {
+        resume()
         recording?.cancel()
         viewport.clear(keepsRecorded: keepsRecorded)
         viewport.showCameras(showsCameras)
@@ -785,6 +789,7 @@ import UniformTypeIdentifiers
             splatCount = count
             losses.append((share, loss))
         case .finished(let count, let match, let heldMatch, let loss):
+            resume()
             splatCount = count
             photoMatch = match
             self.heldMatch = heldMatch
@@ -794,6 +799,7 @@ import UniformTypeIdentifiers
             isOpening = false
             duration += Date().timeIntervalSince(began)
         case .failed(let message):
+            resume()
             phase = .failed(message)
             isRefining = false
             isOpening = false
@@ -841,6 +847,28 @@ import UniformTypeIdentifiers
         viewport.mark(Set(found.shots.filter { found.doubt($0) != nil }.map(\.photo)))
     }
 
+    /// Opening a project can't be paused.
+    func pause()
+    {
+        guard isWorking, !isOpening, !isPaused else
+        {
+            return
+        }
+        pausedSince = Date()
+        engine?.pause(true, draws: true)
+    }
+
+    func resume()
+    {
+        guard let pausedSince else
+        {
+            return
+        }
+        began += Date().timeIntervalSince(pausedSince)
+        self.pausedSince = nil
+        engine?.pause(false)
+    }
+
     /// Asks first if something would be lost. A finished splat that was trained more keeps what it learned.
     func askToCancel()
     {
@@ -862,6 +890,7 @@ import UniformTypeIdentifiers
         if isRefining, isWorking
         {
             engine?.stop()
+            resume()
             return
         }
         engine?.stop()

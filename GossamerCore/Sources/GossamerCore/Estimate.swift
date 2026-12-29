@@ -8,7 +8,7 @@ struct Estimate
     private(set) var planned: [Double]
     private var spent: [Double]
     private var current: Int?
-    private var began = Date()
+    private var began = Interruption.clock()
 
     /// Seconds for each step
     init(planned: [Double])
@@ -56,13 +56,13 @@ struct Estimate
 
     var total: Double { planned.reduce(0, +) }
 
-    mutating func progress(_ step: SplatStep, _ fraction: Double, now: Date = Date()) -> SplatProgress
+    mutating func progress(_ step: SplatStep, _ fraction: Double, now: Date = Interruption.clock()) -> SplatProgress
     {
         SplatProgress(step: step, fraction: fraction, remaining: remaining(step.rawValue, fraction, now: now))
     }
 
     /// Seconds until all is done, with this share of step `i` behind.
-    mutating func remaining(_ i: Int, _ fraction: Double, now: Date = Date()) -> Double
+    mutating func remaining(_ i: Int, _ fraction: Double, now: Date = Interruption.clock()) -> Double
     {
         if i != current
         {

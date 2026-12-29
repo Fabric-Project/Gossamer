@@ -16,7 +16,7 @@
         private var hasStarted = false
         private var latest: [Int: LensSample] = [:]
         /// Tells where the phone is. Nil if the GPU can't
-        private let follower = MTLCreateSystemDefaultDevice().flatMap { try? PoseFollower(device: $0) }
+        private let follower = TakeRecorder.makeFollower()
         /// How the phone was turned lately, in seconds of the movie
         private var turns: [MotionSample] = []
         /// When the last wide frame was taken, how long before that the latest depth was at most, and the tracker's last word on scale, for the log
@@ -38,6 +38,20 @@
                 cameras.output = .init(
                     video: { [unowned self] in video($0, $1) }, depth: { [unowned self] in measured($0, $1) },
                     sound: { [unowned self] in writer?.addSound($0) })
+            }
+        }
+
+        /// Nil if this phone can't tell where it is while it films. A Mac finds out later then.
+        private static func makeFollower() -> PoseFollower?
+        {
+            do
+            {
+                return try MTLCreateSystemDefaultDevice().map { try PoseFollower(device: $0) }
+            }
+            catch
+            {
+                CaptureLog.note("no poses while filming: \(error)")
+                return nil
             }
         }
 

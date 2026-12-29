@@ -16,7 +16,7 @@ public final class PoseFollower: @unchecked Sendable
 
     public init(device: MTLDevice) throws
     {
-        gpu = try GPU(device: device)
+        gpu = try GPU(device: device, isSimple: true)
         shrink = try gpu.pipeline("shrink", in: "Frames")
         var cache: CVMetalTextureCache?
         CVMetalTextureCacheCreate(nil, nil, device, nil, &cache)

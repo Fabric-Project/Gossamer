@@ -5,6 +5,7 @@ import simd
 struct ContentView: View
 {
     @Bindable var session: Session
+    @State private var width = 0.0
 
     var body: some View
     {
@@ -16,6 +17,9 @@ struct ContentView: View
             if let draft = session.draft { ImportScreen(session: session, draft: draft) }
         }
         .frame(minWidth: 820, minHeight: 560)
+        .toolbar(removing: .title)
+        .toolbar { MainToolbar(session: session, isNarrow: width < 1100) }
+        .onGeometryChange(for: Double.self) { $0.size.width } action: { width = $0 }
         .dropDestination(for: URL.self) { urls, _ in
             guard !session.isWorking else
             {

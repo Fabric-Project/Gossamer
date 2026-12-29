@@ -31,11 +31,7 @@ struct PhotoArea: View
                     CaptureLabel(file: first).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer()
-                if session.isReading
-                {
-                    ReadingBar(session: session)
-                }
-                else if session.found != nil
+                if session.found != nil
                 {
                     tally(.used, session.statuses.count { $0 == .used }, "used")
                     tally(.heldOut, session.heldCount, "held out")

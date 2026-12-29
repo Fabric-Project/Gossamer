@@ -13,6 +13,7 @@ struct GossamerApp: App
                 .onAppear { delegate.session = session }
         }
         .defaultSize(width: 1240, height: 860)
+        .windowToolbarStyle(.unified(showsTitle: false))
         .commands {
             CommandGroup(replacing: .appInfo) { AboutButton() }
             CommandGroup(replacing: .help) { Link("Gossamer on GitHub", destination: About.repository) }
@@ -24,7 +25,9 @@ struct GossamerApp: App
                 Button("Save Cameras…") { session.saveCameras() }.disabled(!session.canSaveCameras)
                 Button("Export Splat…") { session.export() }.keyboardShortcut("e").disabled(!session.isFinished || session.draft != nil)
             }
-            CommandGroup(after: .pasteboard) {
+            CommandMenu("Splat") {
+                RunButton(session: session).keyboardShortcut("r")
+                CancelButton(session: session).keyboardShortcut(".")
                 Divider()
                 Button("Train More") { session.trainMore() }.keyboardShortcut("t").disabled(!session.canTrainMore)
             }

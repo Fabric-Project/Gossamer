@@ -8,9 +8,9 @@ import simd
 struct CaptureView: View
 {
     @ObservedObject var model: CaptureModel
-    @State private var showsTakes = false
-    @State private var showsPhones = false
-    /// Whether a sheet is up, or still on its way down
+    @State private var showsSession = false
+    @State private var showsCameraSettings = false
+    /// Whether another view is up, or still on its way down
     @State private var isCovered = false
 
     var body: some View
@@ -44,74 +44,81 @@ struct CaptureView: View
             .animation(.default, value: model.notice)
         }
         .task { await model.start() }
-        .sheet(isPresented: $showsTakes, onDismiss: { isCovered = false }) { TakesView(model: model) }
-        .sheet(isPresented: $showsPhones, onDismiss: { isCovered = false }) {
-            PhonesView(model: model).presentationDetents([.medium, .large])
+        .sheet(isPresented: $showsSession, onDismiss: { isCovered = false }) {
+            SessionView(model: model).presentationDetents([.medium, .large])
         }
-        .modifier(JoinAlert(model: model, isClear: !isCovered && model.fresh == nil))
-        .fullScreenCover(item: $model.fresh) { take in
-            if #available(iOS 18, *)
-            {
-                SplatView(model: model, take: take)
-            }
+        .sheet(isPresented: $showsCameraSettings, onDismiss: { isCovered = false }) {
+            CameraSettingsView(model: model).presentationDetents([.medium, .large])
         }
+        .modifier(JoinAlert(model: model, isClear: !isCovered && !model.showsCameraRoll))
+        .fullScreenCover(isPresented: $model.showsCameraRoll, onDismiss: { isCovered = false }) { CameraRollView(model: model) }
     }
+
+    // MARK: Above
 
     private var top: some View
     {
         HStack(alignment: .top) {
-            VStack(alignment: .leading, spacing: 4) {
-                if let cameras = model.cameras
-                {
-                    ForEach(cameras.lenses, id: \.name) { lens in Text("\(lens.name.title) \(lens.width) × \(lens.height)") }
-                    Text(cameras.depth.map { "LiDAR \($0.width) × \($0.height)" } ?? "No LiDAR")
-                    if !cameras.hasSound
-                    {
-                        Text("No sound")
-                    }
+            if model.cameras != nil || model.summary != nil
+            {
+                status
+            }
+            Spacer()
+            otherCameras
+        }
+    }
+
+    private var status: some View
+    {
+        Button(action: openSession) {
+            StatusPanel(lens: model.cameras?.lenses.first, notes: notes, session: model.summary, phones: model.phones)
+        }
+        .buttonStyle(.plain).accessibilityHint("Opens the session")
+    }
+
+    private var notes: [String]
+    {
+        guard let cameras = model.cameras else
+        {
+            return []
+        }
+        return [cameras.depth == nil ? "No LiDAR" : nil, cameras.hasSound ? nil : "No sound"].compactMap { $0 }
+    }
+
+    private var otherCameras: some View
+    {
+        VStack(alignment: .trailing, spacing: 8) {
+            if let lens = model.cameras?.lenses.dropFirst().first
+            {
+                PictureInPicture(title: lens.name.title, width: Int(lens.width), height: Int(lens.height)) {
+                    CameraPreview(layer: model.camera.previews[1])
                 }
             }
-            .font(.caption.monospacedDigit())
-            .padding(8)
-            .background(.black.opacity(0.5), in: .rect(cornerRadius: 8))
-            Spacer()
-            VStack(alignment: .trailing, spacing: 8) {
-                if (model.cameras?.lenses.count ?? 0) > 1
-                {
-                    CameraPreview(layer: model.camera.previews[1]).frame(width: 96, height: 128).clipShape(.rect(cornerRadius: 10))
-                        .accessibilityLabel("Second camera")
-                }
-                if model.isBusy
-                {
-                    LiveWay(live: model.live)
-                }
-                if model.cameras?.depth != nil
-                {
-                    Toggle("LiDAR", systemImage: "circle.grid.3x3.fill", isOn: $model.showsDepth).toggleStyle(.button).font(.caption).tint(
-                        .orange
-                    ).background(.black.opacity(0.4), in: .capsule)
-                }
+            if let depth = model.cameras?.depth
+            {
+                lidar(depth)
+            }
+            if model.isBusy
+            {
+                LiveWay(live: model.live)
             }
         }
     }
 
-    @ViewBuilder private var sessionState: some View
+    private func lidar(_ size: CMVideoDimensions) -> some View
     {
-        VStack(spacing: 2) {
-            if let next = model.nextTake
-            {
-                Text("\(next.session) · Take \(next.number)").font(.callout.bold())
-                Text(model.phones.isEmpty ? "Waiting for others to join" : "With \(model.phones.map(\.status.name).formatted())")
-                    .font(.caption)
-            }
-            else if let leader = model.joined
-            {
-                Text(leader.session.name).font(.callout.bold())
-                Text(model.phones.isEmpty ? "Looking for \(leader.name)…" : "\(leader.name) starts the recording").font(.caption)
+        Button {
+            model.showsDepth.toggle()
+        } label: {
+            PictureInPicture(title: "LiDAR", width: Int(size.width), height: Int(size.height), isHighlighted: model.showsDepth) {
+                DepthView(live: model.live)
             }
         }
-        .multilineTextAlignment(.center)
+        .buttonStyle(.plain)
+        .accessibilityHint("Shows it over the main picture too").accessibilityAddTraits(model.showsDepth ? .isSelected : [])
     }
+
+    // MARK: Below
 
     private var bottom: some View
     {
@@ -124,37 +131,52 @@ struct CaptureView: View
             {
                 Text("Starting…").font(.title3)
             }
-            else if model.part != .alone
-            {
-                sessionState
-            }
-            if CaptureModel.makesSplats
-            {
-                Picker("Mode", selection: $model.mode) { ForEach(CaptureModel.Mode.allCases) { Text($0.rawValue).tag($0) } }
-                    .pickerStyle(.segmented).frame(width: 160).disabled(model.isBusy)
-            }
-            HStack {
-                Button {
-                    isCovered = true
-                    showsTakes = true
-                } label: {
-                    Image(systemName: "film.stack").font(.title2).frame(width: 56, height: 56)
-                }
-                .accessibilityLabel("Takes").disabled(model.isBusy)
-                Spacer()
+            HStack(spacing: 0) {
+                cameraRollButton.frame(maxWidth: .infinity, alignment: .leading)
                 RecordButton(model: model)
-                Spacer()
-                Button {
-                    isCovered = true
-                    showsPhones = true
-                } label: {
-                    Image(systemName: model.mode == .moving ? "iphone.gen3.radiowaves.left.and.right" : "slider.horizontal.3").font(.title2)
-                        .frame(width: 56, height: 56)
+                HStack(spacing: 0) {
+                    symbolButton("Camera", "slider.horizontal.3", action: openCameraSettings)
+                    symbolButton("Session", "iphone.gen3.radiowaves.left.and.right", action: openSession)
                 }
-                .accessibilityLabel(model.mode == .moving ? "Phones and settings" : "Settings")
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
         }
         .padding(12)
         .background(.black.opacity(0.4), in: .rect(cornerRadius: 24))
+    }
+
+    private var cameraRollButton: some View
+    {
+        Button {
+            isCovered = true
+            model.showsCameraRoll = true
+        } label: {
+            if let latest = model.latest
+            {
+                FilePicture(file: latest, side: 52)
+            }
+            else
+            {
+                Image(systemName: "photo.on.rectangle").font(.title2).frame(width: 52, height: 52)
+            }
+        }
+        .accessibilityLabel("Camera Roll").disabled(model.isBusy)
+    }
+
+    private func symbolButton(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View
+    {
+        Button(action: action) { Image(systemName: symbol).font(.title2).frame(width: 48, height: 56) }.accessibilityLabel(title)
+    }
+
+    private func openSession()
+    {
+        isCovered = true
+        showsSession = true
+    }
+
+    private func openCameraSettings()
+    {
+        isCovered = true
+        showsCameraSettings = true
     }
 }

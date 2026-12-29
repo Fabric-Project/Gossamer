@@ -10,6 +10,7 @@ extension CaptureModel
     {
         let url: URL, date: Date, bytes: Int64
         var id: URL { url }
+        var title: String { url.deletingPathExtension().lastPathComponent }
         var isSplat: Bool { url.pathExtension == "ply" }
     }
 }

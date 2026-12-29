@@ -1,7 +1,7 @@
 # Gossamer Capture: design
 
-**Goal:** an iPhone app that films a scene with two rear cameras and LiDAR, and either makes a splat of it on the phone (3D), or records one
-view of a moving scene together with other iPhones (4D), for Gossamer on a Mac to train.
+**Goal:** an iPhone app that films a scene with two rear cameras and LiDAR, alone or together with other iPhones. The movies are the same either way:
+one makes a splat on the phone, and those of a session become a still or a moving splat in Gossamer on a Mac.
 
 ## Decisions
 
@@ -51,7 +51,7 @@ track may stay silent: `CaptureWriter` ends samples of quiet tracks itself.
 
 ## Poses recorded while filming
 
-Takes in 3D mode record where the phone was at every wide frame. Gossamer starts from those cameras and goes straight to matching details and
+Takes record where the phone was at every wide frame. Gossamer starts from those cameras and goes straight to matching details and
 refining. The network isn't run, unless fewer than 3/4 of the frames can be placed that way. Then the better result of the two is used.
 
 1. `PoseTracker` follows corners of a small gray picture from frame to frame. The gyroscope tells how the phone turned, so the corners mostly
@@ -251,6 +251,15 @@ Only sharp frames, spread along the way, are used rather than all. At 30 frames 
 - The longest exposure can be 1/24 to 1/500 s, but never longer than a frame lasts.
 - Depth that comes before the writer is ready waits, instead of being dropped. A take from before that lacked 14% of its depth, one from after 2%.
 - If the encoder falls behind, frames are dropped and counted. The camera is never blocked.
+
+## The window
+
+- **Camera:** the panel at the top left has the main camera, the session, its take, and every other phone with what is wrong with it, if anything.
+  The other camera and LiDAR have pictures of their own. A tap on LiDAR's lays it over the main picture too.
+- **Camera Roll:** covers everything, and the cameras rest meanwhile. Others in the session see the phone as getting ready, and a take that starts
+  then is missed. After a take, the camera stays open.
+- **Splats** open from their `.ply`, which `SplatFileReader` reads. It only takes files as Gossamer writes them. Where to look from is saved next to the
+  picture of a splat. Without that, `Orbit(around:)` finds a place outside.
 
 ## Older iPhones
 

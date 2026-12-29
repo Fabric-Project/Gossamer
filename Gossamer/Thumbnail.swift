@@ -10,6 +10,8 @@ struct Thumbnail: View
     var longestSide = 320
     /// Shows what LiDAR measured instead
     var isDepth = false
+    /// Whether a mark tells that Gossamer Capture made it. It would be in the way of a caption.
+    var showsOrigin = true
     @State private var image: CGImage?
 
     /// Reading blocks, so it stays away from Swift's own threads.
@@ -48,7 +50,7 @@ struct Thumbnail: View
             }
             #if os(macOS) // On the phone, all are from Gossamer Capture.
                 .overlay(alignment: .bottomLeading) {
-                    if photo.capture != nil, !isDepth
+                    if photo.capture != nil, !isDepth, showsOrigin
                     {
                         Image(systemName: CaptureLabel.symbol).font(.system(size: 11)).foregroundStyle(.white).padding(5).shadow(radius: 1)
                     }

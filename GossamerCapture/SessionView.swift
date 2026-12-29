@@ -1,8 +1,8 @@
 import GossamerCapture
 import SwiftUI
 
-/// Who records together, and how.
-struct PhonesView: View
+/// Who records together.
+struct SessionView: View
 {
     @ObservedObject var model: CaptureModel
     @Environment(\.dismiss) private var dismiss
@@ -13,14 +13,10 @@ struct PhonesView: View
     {
         NavigationStack {
             Form {
-                if model.mode == .moving
-                {
-                    together
-                }
-                cameras
+                together
             }
             .disabled(model.isBusy)
-            .navigationTitle(model.mode == .moving ? "Phones" : "Settings")
+            .navigationTitle("Session")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .onAppear {
@@ -158,40 +154,6 @@ struct PhonesView: View
         }
         session = SessionName.from(session)
         model.renameSession(session)
-    }
-
-    private var cameras: some View
-    {
-        Section {
-            Picker("Second camera", selection: setting(\.second)) {
-                Text("Ultra wide").tag(RigSettings.Second.ultraWide)
-                Text("Telephoto").tag(RigSettings.Second.telephoto)
-                Text("None").tag(RigSettings.Second.none)
-            }
-            Picker("Frames per second", selection: setting(\.frameRate)) { ForEach([24, 30, 60], id: \.self) { Text("\($0)").tag($0) } }
-            Picker("Longest exposure", selection: setting(\.shutter)) {
-                ForEach([24, 30, 60, 120, 250, 500], id: \.self) { Text("1/\($0) s").tag($0) }
-            }
-        } header: {
-            Text("Cameras")
-        } footer: {
-            Text(
-                model.part == .following
-                    ? "The iPhone you follow decides."
-                    : "Shorter exposures blur less, but need more light. None is longer than a frame: 1/24 s takes 24 frames per second.")
-        }
-        .disabled(model.part == .following)
-    }
-
-    private func setting<T>(_ key: WritableKeyPath<RigSettings, T>) -> Binding<T>
-    {
-        Binding(
-            get: { model.settings[keyPath: key] },
-            set: {
-                var new = model.settings
-                new[keyPath: key] = $0
-                model.change(new)
-            })
     }
 
     private static func milliseconds(_ nanoseconds: Int64) -> String

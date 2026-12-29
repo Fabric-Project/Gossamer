@@ -11,6 +11,8 @@ extension CaptureModel
         case starting, ready, armed
         case recording(since: Date)
         case saving
+        /// The Camera Roll is open.
+        case paused
         case unavailable(String)
     }
 }

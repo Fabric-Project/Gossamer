@@ -348,7 +348,7 @@ import Synchronization
         }
     }
 
-    /// Also draws a small `picture` of a splat that stands still, if asked to.
+    /// Also draws a small `picture` of a splat that stands still, if asked to, and saves from where next to it.
     func export(to url: URL, picture: URL? = nil, done: @escaping @Sendable (String?) -> Void)
     {
         queue.async { [self] in
@@ -369,6 +369,7 @@ import Synchronization
                 if let picture, let front
                 {
                     try? trainer.render(front.camera(width: 320, height: 320)).writePNG(to: picture)
+                    try? JSONEncoder().encode(front).write(to: picture.deletingPathExtension().appendingPathExtension("json"))
                 }
                 done(nil)
             }

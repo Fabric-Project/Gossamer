@@ -2,14 +2,15 @@
 
 Papers and code to look at later, and what came of those we tried. Numbers are the authors' own, on NVIDIA GPUs, unless it says that
 we measured them. How Gossamer works today is in [Development](DEVELOPMENT.md). Splats that move have
-[their own page](4DGS.md). Last checked on 2026-12-25, after 0.1.
+[their own page](4DGS.md). Last checked on 2026-12-25, after 0.1, and ZIPP on 2026-12-29.
 
 ## Goal
 
 1. **VGGT-μ for the cameras.** Done, [in 0.1](#vggt-μ).
 2. **SprintGS in the trainer.** Tried, nothing kept, see [below](#sprintgs-and-the-longest-list). Timing it led to a bigger gain of our own.
-3. **LoMa or ZIPP in place of SIFT.** Next. Finding and matching details takes 13 to 49 s. Compare time, photos kept and held-out PSNR.
-   LoMa first: ZIPP needs depth, which VGGT-μ does not predict, and its weights are noncommercial.
+3. **ZIPP or LoMa for photos that SIFT can't place.** Next. SIFT itself stays: finding all cameras now takes 10 to 31 s, and [ZIPP would
+   be slower](#zipp). Compare photos kept and held-out PSNR on few photos and on little texture. ZIPP first: its weights are now MIT, it runs
+   once per photo rather than per pair, and Depth Anything 3, which we already have, can give it depth.
 4. **Anything else below** that could still add speed or quality. Say which rows to drop, and why.
 
 ## Finding cameras
@@ -18,14 +19,14 @@ we measured them. How Gossamer works today is in [Development](DEVELOPMENT.md). 
 |---|---|---|---|---|
 | [VGGT-μ](https://github.com/davnords/VGGT-Mu) ([paper](https://arxiv.org/abs/2611.36151), code MIT, its DINOv3 encoder under Meta's DINOv3 License) | Predicts only cameras, for hundreds of photos in one pass, from images 256 pixels wide. 120M parameters instead of VGGT-1B's 1,257M. Also says how sure it is of each pair. | Finds the rough cameras. It replaced VGGT-1B. | No depth. It was trained to imitate VGGT-Ω, whose license bars commercial use of its outputs, so ask before selling anything with it. | **In 0.1**, see [below](#vggt-μ) |
 | [Keystone](https://arxiv.org/abs/2611.39121) | Rough cameras from any network, then rounds of matching, triangulation and bundle adjustment. Finds that good refinement matters more than good starting cameras. | Close to what we do. VGGT-μ's own version uses LoMa and gets a pose AUC at 1° of about 83 on ETH3D in 5 s per scene. It only links matches that agree with the cameras in 3D, and tightens the limit from 16 to 4 pixels. | Nothing to port, only choices to compare with ours. | Abstract read |
-| [LoMa](https://github.com/davnords/LoMa) ([paper](https://arxiv.org/abs/2604.04931), code MIT and Apache-2.0) | Learned details and matcher, trained on far more data than LightGlue. | Replace SIFT where photos overlap little or a texture repeats: +18.6 points over ALIKED+LightGlue on the authors' hard pairs. [Weights trained only on commercially licensed data](https://github.com/davnords/storage/releases/tag/loma) exist. | A network per pair of photos, and we compare thousands of pairs. Its speed on a Mac is unknown. | **Next to try.** README and parts of the paper read |
+| [LoMa](https://github.com/davnords/LoMa) ([paper](https://arxiv.org/abs/2604.04931), code MIT and Apache-2.0) | Learned details and matcher, trained on far more data than LightGlue. | Replace SIFT where photos overlap little or a texture repeats: +18.6 points over ALIKED+LightGlue on the authors' hard pairs. [Weights trained only on commercially licensed data](https://github.com/davnords/storage/releases/tag/loma) exist. | A network per pair of photos, and we compare thousands of pairs. Its speed on a Mac is unknown. | After ZIPP. README and parts of the paper read |
 | [UltraMatch](https://arxiv.org/abs/2609.36980) | Matches without details to find first, and without comparing everything with everything. | 1.67 times as fast as SuperPoint+LightGlue in 0.44 GB, if LoMa is too slow. | Accuracy is "competitive", not better. License not checked. | Abstract read |
 | [GLUEMAP](https://github.com/colmap/gluemap) ([paper](https://arxiv.org/abs/2605.26103), CVPR 2026) | Many small network reconstructions, averaged into one, then bundle adjustment with SIFT and the network's own tracks. | Its extra tracks hold photos that SIFT can't. | Several stages, some of which VGGT-μ makes unnecessary. | Abstract read |
 | [MVDG](https://arxiv.org/abs/2610.01098) | Tells look-alike sides of a thing apart from VGGT's features, for all photos at once. | Truck's two sides looked alike to us too. | Needs features of VGGT-1B, which we no longer have. Our own checks now place all of Truck. | Abstract read |
-| [ZIPP](https://github.com/xth430/zipp) ([paper](https://arxiv.org/abs/2612.33552), code MIT, weights CC BY-NC 4.0) | Refines a network's cameras to pixel precision. A small CNN runs once per photo, sampled points are aligned around where they should appear, then bundle adjustment. | Replace finding and matching details. ETH3D, pose AUC at 1°: 23.3 to 87.1 from VGGT-Ω. | Starts from a camera and depth for every photo, or from a COLMAP model with points. VGGT-μ gives only cameras. Noncommercial weights, though training takes the authors 74 minutes on one GPU. | README and file formats read |
+| [ZIPP](https://github.com/xth430/zipp) ([paper](https://arxiv.org/abs/2612.33552), code MIT, [ZIPP-Commercial weights](https://huggingface.co/tianhanxu/zipp-commercial) MIT, original weights CC BY-NC 4.0) | Refines a network's cameras to pixel precision. A small CNN runs once per photo, sampled points are aligned around where they should appear, then bundle adjustment. | Place photos that SIFT leaves out. ETH3D, pose AUC at 1°: 23.3 to 87.1 from VGGT-Ω with the original weights, 5.6 to 77.3 from VGGT-1B-Commercial with the MIT ones. | Needs a rough depth for every photo, or a COLMAP model with points. VGGT-μ gives only cameras. Written for CUDA, so it has to be ported. | **Next to try**, see [below](#zipp). Paper and code read, not run |
 | [DMap](https://github.com/cvg/dmap) ([paper](https://arxiv.org/abs/2612.35478), code Apache-2.0, weights noncommercial) | Matches every pixel to 8 to 16 other photos, then solves for cameras and depth together. | Better cameras where there is little texture, and dense points to start training from. | Its matchers are trained on VGGT-Ω, Pi4 or LoopMap, not VGGT-μ. Several networks to port. | README and paper summary read |
 | [dmap-mlx](https://github.com/vanch007/dmap-mlx) (code Apache-2.0, [weights](https://huggingface.co/vanch007/DMap-Pi4-MLX) CC BY-NC 4.0) | DMap on Apple silicon, with MLX and Metal and no PyTorch, starting from Pi4. | Shows what DMap costs on a Mac, and is a reference to check a port of our own against. Its Metal kernels for matching could be a start. | On an M3 Max, 24 photos take 43 to 56 s and 32 take 92 to 94 s, mostly in Pi4 and the matcher's last step, in 3.7 GB. We place all 251 of Truck in 34 s on an M1 Max. Written in Python, with one focal length per camera and no lens distortion. | README and file list read, not run |
-| [Depth Anything 3](https://github.com/ByteDance-Seed/Depth-Anything-3), [MDA](https://github.com/biansy000/MDA) | Cameras and depth from any number of pictures. MDA adds clean edges. | Depth for [splats that move](4DGS.md#better-depth), where they come first. Also the depth that ZIPP needs. | See there. | READMEs read |
+| [Depth Anything 3](https://github.com/ByteDance-Seed/Depth-Anything-3), [MDA](https://github.com/biansy000/MDA) | Cameras and depth from any number of pictures. MDA adds clean edges. | Depth for [splats that move](4DGS.md#better-depth), where they come first. Also the depth that [ZIPP](#zipp) needs. | See there. | Depth Anything 3 is in use for splats that move, through MPS-DepthAnything3. MDA: README read |
 | [VGGT-Ω](https://github.com/facebookresearch/vggt-omega) (noncommercial research license) | Successor of VGGT-1B, with depth. | What ZIPP and DMap start from. | VGGT-μ's authors report better cameras than its, for far less work. Its license rules out commercial use, and its weights need an access request. | License read |
 
 ### VGGT-μ
@@ -42,6 +43,50 @@ Measured on 2026-12-25, when it replaced VGGT-1B, with every 8th photo held out.
 - It guesses at most 100 cameras. All 292 of Bonsai took 28 s longer and gave the same result. PSNR was measured with all of them.
 - The first two blocks of its encoder need 32-bit attention; scores reach 5 million there.
 - Its confidence per pair must not decide which photos are matched: on Stump that lost 109 of 125. Its encoder's descriptions do well.
+
+### ZIPP
+
+Looked at again on 2026-12-29, after its author [told us](https://github.com/Fabric-Project/Gossamer/issues/35) of ZIPP-Commercial, weights
+under the MIT license. They were trained on BlendedMVS, Hypersim and TartanAir V2 and do about as well as the original ones: 77.3 against
+77.4 on ETH3D (AUC at 1°), and 66.6 against 68.4 on Texture-Poor SfM (AUC at 3°), both from VGGT-1B-Commercial.
+
+**Not in place of SIFT.** On an M1 Max, a network of the same shape as ZIPP's CNN, with random weights in 16-bit floats, takes about 37 ms per
+photo at the default 624 x 416, and about 150 ms more for the high-resolution setting. Depth Anything 3 Base adds about 35 ms per photo at
+504 x 280. For Truck that makes about 18 s before anything is aligned, by calculation, where we now find all cameras in 14 s:
+
+| Seconds, one run each | Network | Matching, and waiting for details | First solve, placing | Last solve | All |
+|---|---|---|---|---|---|
+| Truck, 251 photos | 4.4 | 2.5 | 2.2 | 4.4 | 14.0 |
+| Stump, 125 photos | 4.6 | 2.4 | 1.2 | 1.0 | 9.7 |
+| Bonsai, 292 photos | 6.2 | 10.4 | 4.1 | 9.1 | 30.9 |
+
+**Not after our last solve either.** Starting from COLMAP's cameras and points, ZIPP reaches 84.6 on ETH3D, and COLMAP's own bundle adjustment
+with all intrinsics free 84.7. Ours frees focal lengths, distortion and centers already. Only with depth from MoGe-2 did ZIPP get further, to 86.7.
+
+**For photos that SIFT leaves out.** There VGGT-μ's guesses are good, but too few details match to confirm them:
+
+| Photos of Truck | Guessed cameras, rotation error | Placed today |
+|---|---|---|
+| 20 | 0.72° median, 1.24° at most | 10 |
+| 30 | 0.51° median, 1.21° at most | 21 |
+| 40 | 0.47° median, 1.18° at most | 40 |
+
+ZIPP needs no distinct details, only a start that is about right: in the paper, turning every camera by 8° costs it 1.5 points on ETH3D (84.1
+to 82.6), though 13 where there is little texture (68.8 to 55.4). For 20 photos, the CNN and depth would take about 1.5 s.
+
+To try, in this order:
+
+1. Depth from Depth Anything 3 Base, given VGGT-μ's cameras, so both have one scale. We know of no test of ZIPP with this pair. The paper used
+   Large and Giant, with their own cameras. MoGe-2's weights are noncommercial, says ZIPP's author.
+2. Port the CNN (44 MB, half of that in 16-bit floats) to MPSGraph and the alignment to a Metal kernel. Check both against the authors' code.
+3. Hand each sampled pixel and where it was found to `BundleAdjuster` as a track. It weighs all observations alike; ZIPP gives each its own
+   uncertainty, which may have to be added.
+4. Run it only if photos are left out. Keep it if more of Truck's 20 and 30 photos are placed, as exactly as the others, and Truck, Stump and
+   Bonsai in full stay as they are. A wrongly placed photo is worse than one left out, so our checks for look-alike sides have to hold.
+
+**Later:** takes of Gossamer Capture come with poses and LiDAR depth, which is all that ZIPP starts from, without Depth Anything 3.
+
+The other license to settle before selling anything is still [VGGT-μ's](#finding-cameras), not ZIPP's.
 
 ### The center of each photo
 

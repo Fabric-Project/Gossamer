@@ -51,6 +51,8 @@ Training used at most 6.2 GB of GPU memory (Stump).
 
 It needs a Mac with Apple silicon and macOS 15 or later.
 
+[Join the Fabric Discord for Gossamer feedback, support and ideas](https://discord.gg/CrG92BG7xp)
+
 ### Developers
 
 You need a Mac with Apple silicon, macOS 15, Xcode and [Git LFS](https://git-lfs.com).

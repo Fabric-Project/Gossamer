@@ -30,7 +30,7 @@ xcodebuild -project Gossamer.xcodeproj -scheme Gossamer -configuration Release -
 
 ## Benchmarks
 
-One run each, on an M1 Max. Every 8th photo is held out of training and compared with a render from the same camera. LPIPS is not
+One run each with Gossamer 0.3 on an M1 Max, but two for Truck from photos alone. Every 8th photo is held out of training and compared with a render from the same camera. LPIPS is not
 measured. The scenes are Stump at 1/4 size, Bonsai at 1/2 size and Truck.
 
 ### From photos alone
@@ -45,9 +45,9 @@ With Pose Match Count at Fast. Rotation errors are against COLMAP's cameras:
 
 | Scene | Photos placed | Largest rotation error | Cameras | Training | PSNR | SSIM |
 |---|---|---|---|---|---|---|
-| Truck | 251 of 251 | 0.57° | 28 s | 20 s | 27.18 | 0.906 |
-| Stump | 125 of 125 | 0.37° | 19 s | 38 s | 28.09 | 0.825 |
-| Bonsai | 292 of 292 | 0.58° | 58 s | 37 s | 32.98 | 0.954 |
+| Truck | 251 of 251 | 0.57° | 14 s | 16 s | 27.12 | 0.906 |
+| Stump | 125 of 125 | 0.37° | 10 s | 31 s | 28.09 | 0.825 |
+| Bonsai | 292 of 292 | 0.58° | 30 s | 30 s | 32.97 | 0.954 |
 
 Training used up to 6.2 GB of GPU memory (Stump).
 
@@ -71,9 +71,9 @@ Measured before details were spread over the photo, and with centers assumed in 
 
 | Scene | Gossamer PSNR | InstantGS PSNR | Gossamer SSIM | InstantGS SSIM | Splats | Training |
 |---|---|---|---|---|---|---|
-| Stump (1/4 size) | 27.10 | 27.14 | 0.798 | 0.800 | 2.01M | 25 s |
-| Bonsai (1/2 size) | 30.67 | 30.72 | 0.935 | 0.937 | 0.83M | 22 s |
-| Truck | 25.47 | 25.36 | 0.890 | 0.889 | 0.99M | 21 s |
+| Stump (1/4 size) | 27.09 | 27.14 | 0.797 | 0.800 | 2.02M | 19 s |
+| Bonsai (1/2 size) | 30.68 | 30.72 | 0.935 | 0.937 | 0.83M | 17 s |
+| Truck | 25.45 | 25.36 | 0.890 | 0.889 | 0.99M | 16 s |
 
 With the options InstantGS uses for each scene:
 

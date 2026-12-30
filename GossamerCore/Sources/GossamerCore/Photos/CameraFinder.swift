@@ -134,6 +134,9 @@ public final class CameraFinder
         log = []
         let rigs = Self.rigs(infos)
         let pairs: [(Int, Int)]
+        var features: BackgroundJob<[Features]>?
+        // If the network fails or the job is stopped, this must not go on.
+        defer { features?.cancel() }
         if let poses
         {
             guesses = poses.enumerated().map { ($0, $1.camera) }
@@ -141,7 +144,7 @@ public final class CameraFinder
         }
         else
         {
-            let (chosen, embeddings) = try guess(photos, guessing)
+            let (chosen, embeddings) = try guess(photos, guessing) { features = self.startFindingFeatures(photos) }
             pairs = CameraRefiner.similar(embeddings, core: chosen, neighbors: settings.neighbors, apart: rigs, videos: videos)
         }
         let show = { (cameras: [(photo: Int, camera: Camera)], points: [ColmapScene.Point]) in
@@ -158,11 +161,32 @@ public final class CameraFinder
         let found = try refiner.refine(
             shots(photos, rigs, sensed), pairs: pairs, bends: true, count: settings.matches, retries: poses == nil ? settings.retries : 0,
             keepsGroups: videos != nil, // Cameras of the same moment may stand on opposite sides, and none can be done without.
-            progress: placing, watch: { cameras, points in show(infos.indices.compactMap { i in cameras[i].map { (i, $0) } }, points) }
+            progress: placing, watch: { cameras, points in show(infos.indices.compactMap { i in cameras[i].map { (i, $0) } }, points) },
+            found: features
         ) { try photos.resized(Array(infos.indices), longestSide: self.settings.matchingSize, $0) }
         timings += refiner.timings
         log = refiner.log
         return reconstruction(found, infos, sensed)
+    }
+
+    /// Finds details while the network runs, on a queue of its own. Nil if there is no memory for both, or if photos would have to be read again.
+    private func startFindingFeatures(_ photos: PhotoSet) -> BackgroundJob<[Features]>?
+    {
+        let device = refiner.gpu.device
+        guard StageOverlap.hasRoom(on: device), let gpu = try? GPU(device: device), let shared = try? photos.shared(on: gpu) else
+        {
+            return nil
+        }
+        let longestSide = settings.matchingSize
+        let limit = settings.matches.details
+        return BackgroundJob {
+            let finder = try FeatureFinder(gpu: gpu)
+            var features: [Features] = []
+            try shared.resized(Array(shared.infos.indices), longestSide: longestSide) {
+                features += try finder.find($0.map(\.image), limit: limit)
+            }
+            return features
+        }
     }
 
     /// Points about where the things are that the cameras see
@@ -190,8 +214,11 @@ public final class CameraFinder
         }
     }
 
-    /// Asks the network for the cameras of some photos, which go to `guesses`, and for what each photo looks like.
-    func guess(_ photos: PhotoSet, _ guessing: @escaping (Double) throws -> Void) throws -> (chosen: [Int], embeddings: [[Float]])
+    /// Asks the network for the cameras of some photos, which go to `guesses`, and for what each photo looks like. `whenRead` is called once
+    /// all photos are read, before the network runs.
+    func guess(_ photos: PhotoSet, _ guessing: @escaping (Double) throws -> Void, whenRead: () -> Void = {}) throws -> (
+        chosen: [Int], embeddings: [[Float]]
+    )
     {
         let infos = photos.infos
         // Of a panorama or fisheye photo, only the front
@@ -208,6 +235,7 @@ public final class CameraFinder
             images += batch.map(\.image)
         }
         add("read photos", Date().timeIntervalSince(start))
+        whenRead()
         let core = min(settings.core ?? VGGTMu.typicalCount, able.count)
         let chosen = (0..<core).map { able[$0 * able.count / core] }
         try Interruption.check()

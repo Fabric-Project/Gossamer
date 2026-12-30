@@ -23,15 +23,18 @@ extension Densifier
             }
             else if 0.8 * opacity >= 0.005
             {
-                next.children += halves(of: splat, opacity: opacity).map { .init(parent: Int32(index), splat: $0) }
+                let (first, second) = halves(of: splat, opacity: opacity)
+                next.children.append(.init(parent: Int32(index), splat: first))
+                next.children.append(.init(parent: Int32(index), splat: second))
             }
         }
         try state.rebuild(survivors: next.survivors, children: next.children, step: step)
+        let rebuilt = state.densityRecords
         for index in 0..<state.model.count
         {
-            state.densityRecords[index].gradientSum = 0
-            state.densityRecords[index].absoluteGradientSum = 0
-            state.densityRecords[index].views = 0
+            rebuilt[index].gradientSum = 0
+            rebuilt[index].absoluteGradientSum = 0
+            rebuilt[index].views = 0
         }
     }
 
@@ -73,7 +76,7 @@ extension Densifier
     }
 
     /// Two smaller splats side by side along the longest axis
-    private static func halves(of splat: Splat, opacity: Float) -> [Splat]
+    private static func halves(of splat: Splat, opacity: Float) -> (Splat, Splat)
     {
         var axis = 0
         for k in 1..<3 where splat.logScale[k] > splat.logScale[axis]
@@ -85,9 +88,9 @@ extension Densifier
         half.logScale += 0.5 * log(1 - 0.45 * 0.45)
         half.logScale[axis] = splat.logScale[axis] + log(0.55)
         half.opacityLogit = logit(0.8 * opacity)
-        return [Float(1), -1].map { side in
-            half.position = splat.position + side * offset
-            return half
-        }
+        var otherHalf = half
+        half.position = splat.position + offset
+        otherHalf.position = splat.position - offset
+        return (half, otherHalf)
     }
 }

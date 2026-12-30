@@ -10,7 +10,7 @@ import simd
     let device = MTLCreateSystemDefaultDevice()!
 
     /// Splats on a line, told apart by their dc color. Moments and harmonics hold recognizable values.
-    func state(_ splats: [Splat]) throws -> TrainingState
+    func state(_ splats: [Splat], reusesMemory: Bool = true) throws -> TrainingState
     {
         let named = splats.enumerated().map { i, s in
             var s = s
@@ -18,7 +18,8 @@ import simd
             return s
         }
         let state = try TrainingState(
-            device: device, geometry: named.flatMap(\.floats), rest: (0..<splats.count * 45).map { Float($0 / 45) }, step: 0)
+            device: device, geometry: named.flatMap(\.floats), rest: (0..<splats.count * 45).map { Float($0 / 45) }, step: 0,
+            reusesMemory: reusesMemory)
         let moments = state.moments.contents().assumingMemoryBound(to: Float.self)
         for i in 0..<splats.count * 14
         {
@@ -179,5 +180,52 @@ import simd
         Densifier.decayOpacity(state, step: 250)
         #expect(abs(sigmoid(splats(state).first { $0.dc.x == 0 }!.opacityLogit) - 0.45) < 1e-5)
         #expect(state.moments.array(of: Float.self, count: 28).allSatisfy { $0 == 0 } && state.momentsZeroedStep == 250)
+    }
+
+    /// Old memory is reused, so whatever was in it must not show.
+    @Test func reusingMemoryChangesNothing() throws
+    {
+        let results = try [true, false].map { reuses -> [[Float]] in
+            let state = try state((0..<200).map { splat(Float($0), scale: [0.0005, 0.0005, 0.0005]) }, reusesMemory: reuses)
+            for step in [200, 240, 280]
+            {
+                for i in 0..<state.model.count
+                {
+                    state.densityRecords[i].everVisible = 1
+                    state.densityRecords[i].views = 1
+                    state.densityRecords[i].absoluteGradientSum = Float(i % 3) * 4e-4
+                    state.densityRecords[i].gradientSum = Float(i % 3) * 4e-4
+                    state.detailRecords[i].views = 10
+                }
+                if step == 240
+                {
+                    try Densifier.restructure(state, step: step, radius: 1, removing: 0.25)
+                }
+                else
+                {
+                    try Densifier.splitLongAxes(state, step: step)
+                }
+            }
+            #expect((state.spares.bytes > 0) == reuses)
+            let count = state.model.count
+            return [
+                state.model.geometry.array(of: Float.self, count: count * 14), state.model.rest.array(of: Float.self, count: count * 45),
+                state.moments.array(of: Float.self, count: count * 14), state.squares.array(of: Float.self, count: count * 12),
+                state.restMoments.array(of: Float.self, count: count * 45),
+                (0..<count).map { Float(state.detailRecords[$0].views) }
+            ]
+        }
+        #expect(results[0] == results[1])
+    }
+
+    /// Later splits and prunes work without it.
+    @Test func detailIsForgottenOnceNoLongerMeasured() throws
+    {
+        let state = try state([splat(0), splat(10, opacity: 0.04), splat(20)])
+        try state.forgetDetail()
+        #expect(state.detail.length + state.probes.length < 64)
+        try Densifier.prune(state)
+        #expect(splats(state).map(\.dc.x).sorted() == [0, 2])
+        #expect(state.detail.length + state.probes.length < 64)
     }
 }

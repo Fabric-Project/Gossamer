@@ -64,6 +64,17 @@ struct Schedule: Sendable
         !refines && i * 1000 <= 600 * iterations && i % 20 == 0
     }
 
+    /// Whether anything will still add, split or remove splats
+    func changesCount(after i: Int) -> Bool
+    {
+        (i + 1..<iterations).contains { ![nil, .opacityDecay].contains(event($0)) }
+    }
+    /// Whether detail will still be measured, or decide about splats
+    func needsDetail(after i: Int) -> Bool
+    {
+        (i + 1..<iterations).contains { collectsDetailStatistics($0) || event($0) == .structure }
+    }
+
     func rates(_ i: Int, radius: Float) -> LearningRates
     {
         let t = refines ? 1 : Float(i) / Float(iterations)

@@ -250,6 +250,7 @@ public final class Trainer
         {
             try gpu.commit(wait: true)
             try carryOut(event, step: i)
+            try giveBackMemory(after: i)
         }
         if i == schedule.averagingStart
         {
@@ -314,6 +315,19 @@ public final class Trainer
         }
     }
 
+    /// Lets go of what no later step needs.
+    private func giveBackMemory(after step: Int) throws
+    {
+        if !schedule.needsDetail(after: step)
+        {
+            try state.forgetDetail()
+        }
+        if !schedule.changesCount(after: step)
+        {
+            state.spares.forget()
+        }
+    }
+
     /// Grows by the same factor each time, for early on it is not yet known where many splats are needed.
     private func splitLongAxes(step: Int) throws
     {
@@ -333,7 +347,7 @@ public final class Trainer
     {
         let usual = 1.2 * Double(splatCount) * Double(splatCount) / Double(max(restructured, 1))
         // Training takes about 2 KB per splat, and for a moment some more.
-        let others = Double(gpu.device.currentAllocatedSize) - 2000 * Double(splatCount)
+        let others = Double(gpu.device.currentAllocatedSize) - 2000 * Double(splatCount) - Double(state.spares.bytes)
         let room = (0.8 * Double(gpu.device.recommendedMaxWorkingSetSize) - others) / 2200
         return min(Int(min(usual * TrainingOptions.splatShare(density: options.density), max(room, usual))), most)
     }
@@ -559,6 +573,17 @@ public final class Trainer
         }
         return Photo(width: camera.width, height: camera.height, rgba: bytes)
     }
+}
+
+/// Runs `body` on all cores, and returns its results in order.
+func concurrentValues<T: Sendable>(_ count: Int, _ body: @Sendable (Int) -> T) -> [T]
+{
+    var results = [T?](repeating: nil, count: count)
+    results.withUnsafeMutableBufferPointer { buffer in
+        nonisolated(unsafe) let output = buffer
+        DispatchQueue.concurrentPerform(iterations: count) { output[$0] = body($0) }
+    }
+    return results.map { $0! }
 }
 
 func concurrentMap<T: Sendable>(_ count: Int, _ body: @Sendable (Int) throws -> T) throws -> [T]

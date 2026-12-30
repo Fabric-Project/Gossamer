@@ -68,4 +68,17 @@ import Testing
         #expect([200, 201, 202, 299, 300, 301].map { schedule.penalties($0).entropy } == [0, 0.03, 0, 0.03, 0, 0])
         #expect(schedule.penalties(700).scale == 1e-7 && schedule.penalties(701).scale == 0)
     }
+
+    /// Memory for what is over is given back.
+    @Test(arguments: [500, 1000, 1700, 3000])
+    func knowsWhenDetailAndCountsAreSettled(iterations: Int)
+    {
+        let schedule = Schedule(iterations: iterations)
+        let last = { (event: Schedule.Event) in (1..<iterations).last { schedule.event($0) == event }! }
+        let structure = last(.structure)
+        #expect(schedule.needsDetail(after: structure - 1) && !schedule.needsDetail(after: structure))
+        #expect((structure + 1..<iterations).allSatisfy { !schedule.collectsDetailStatistics($0) })
+        let end = max(last(.prune), last(.longAxisSplit))
+        #expect(schedule.changesCount(after: end - 1) && !schedule.changesCount(after: end))
+    }
 }

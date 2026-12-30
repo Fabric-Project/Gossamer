@@ -17,7 +17,8 @@ public final class Rasterizer
 
     let gpu: GPU
     private let primitives: Primitives
-    private let project, count, emit, findRanges, countSlices, cutSlices, joinSlices, renderTiles, backward, backwardStatistics,
+    private var projections: [Projection: MTLComputePipelineState] = [:]
+    private let count, emit, findRanges, countSlices, cutSlices, joinSlices, renderTiles, backward, backwardStatistics,
         writeGradients: MTLComputePipelineState
 
     /// GPU time of each stage of the last call.
@@ -41,7 +42,6 @@ public final class Rasterizer
             values.setConstantValue(&statistics, type: .bool, index: 0)
             return try gpu.pipeline(name, in: "Rasterizer", constants: values)
         }
-        project = try make("projectSplats")
         count = try make("countPairs")
         emit = try make("emitPairs")
         findRanges = try make("findTileRanges")
@@ -52,6 +52,28 @@ public final class Rasterizer
         backward = try make("backwardTiles")
         backwardStatistics = try make("backwardTiles", statistics: true)
         writeGradients = try make("writeGradients")
+    }
+
+    /// What projecting has to do. Each kind has its own shader.
+    private struct Projection: Hashable
+    {
+        let moves: Bool
+        let degree: Int
+    }
+
+    private func pipeline(_ projection: Projection) throws -> MTLComputePipelineState
+    {
+        if let pipeline = projections[projection]
+        {
+            return pipeline
+        }
+        let constants = MTLFunctionConstantValues()
+        var (moves, degree) = (projection.moves, UInt32(projection.degree))
+        constants.setConstantValue(&moves, type: .bool, index: 1)
+        constants.setConstantValue(&degree, type: .uint, index: 2)
+        let pipeline = try gpu.pipeline("projectSplats", in: "Rasterizer", constants: constants)
+        projections[projection] = pipeline
+        return pipeline
     }
 
     /// Row-major pixels: RGB, and the transmittance left over for the background in w.
@@ -132,6 +154,7 @@ public final class Rasterizer
         let offsets = try gpu.buffer("offsets.\(slot)", length: (n + 1) * 4)
         let visible = try gpu.buffer("visible.\(slot)", length: 4)
         var pass = Pass(uniforms: uniforms, slot: slot, order: order, offsets: offsets, visible: visible)
+        let project = try pipeline(Projection(moves: model.moves, degree: degree))
 
         try gpu.run("project") {
             try $0.clear(visible, length: 4)

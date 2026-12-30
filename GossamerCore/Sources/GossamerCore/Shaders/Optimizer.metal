@@ -1,5 +1,10 @@
 // Turns the per-view sums of the backward pass into parameter gradients and applies one Adam step in place.
 
+// The compiler leaves out what a kind of step doesn't need.
+constant bool kMoving [[function_constant(0)]];
+constant bool kCollectsStatistics [[function_constant(1)]]; // Only of the views that show colors, which come first
+constant uint kDegree [[function_constant(2)]];
+
 struct StepUniforms {
     float beta1, beta2, epsilon;
     float correction1, correction2; // 1 / (1 - beta1^step) and 1 / sqrt(1 - beta2^step)
@@ -8,7 +13,7 @@ struct StepUniforms {
     float shortestLogDuration, longestLogDuration;
     float scalePenalty, entropyPenalty;
     float fade, longestLogScale;
-    uint views, collectsStatistics; // Only of the views that show colors, which come first
+    uint views;
 };
 
 /// First moments follow the layout of the parameters. Second moments share one value per color.
@@ -41,12 +46,14 @@ kernel void adamStep(constant StepUniforms& s [[buffer(0)]], constant Uniforms* 
                      device Rest* restMoments [[buffer(6)]], device RestSquare* restSquares [[buffer(7)]],
                      device DensityStatistics* statistics [[buffer(8)]], device const Projected* projected [[buffer(9)]],
                      device const Sums* sums [[buffer(10)]], device const uint* visibleCounts [[buffer(11)]],
-                     device Motion* motion [[buffer(12)]], device Motion* motionMoments [[buffer(13)]],
-                     device Motion* motionSquares [[buffer(14)]],
+                     device Motion* motion [[buffer(12), function_constant(kMoving)]],
+                     device Motion* motionMoments [[buffer(13), function_constant(kMoving)]],
+                     device Motion* motionSquares [[buffer(14), function_constant(kMoving)]],
                      uint i [[thread_position_in_grid]]) {
-    const uint n = views[0].splatCount, coefficients = restCount(views[0].degree);
+    const uint n = views[0].splatCount, coefficients = restCount(kDegree);
     Splat splat = splats[i];
-    const Motion path = motion[i];
+    Motion path = { packed_float3(0), 0, 2 * kStill };
+    if (kMoving) path = motion[i];
     SplatGradient total = {};
     MotionGradient totalMotion = {};
     float3 restGradient[kRestCoefficients];
@@ -63,7 +70,7 @@ kernel void adamStep(constant StepUniforms& s [[buffer(0)]], constant Uniforms* 
             ++seen;
         }
         Sums sum = sums[k * n + i];
-        if (s.collectsStatistics && isColor) {
+        if (kCollectsStatistics && isColor) {
             float2 half_ = float2(views[k].size) / 2;
             statistics[i].gradientSum += length(conicMatrix(flat) * float2(sum.ed) * half_);
             statistics[i].absoluteGradientSum += length(float2(sum.absolute) * half_);
@@ -74,10 +81,12 @@ kernel void adamStep(constant StepUniforms& s [[buffer(0)]], constant Uniforms* 
         hasGradient = true;
         Moved moved = moveSplat(views[k], splat, path);
         SplatGradient g = splatGradient(views[k], moved.splat, rest[i], flat, sum);
-        MotionGradient d = motionGradient(g, splat, path, moved);
-        totalMotion.velocity += d.velocity;
-        totalMotion.time += d.time;
-        totalMotion.logDuration += d.logDuration;
+        if (kMoving) {
+            MotionGradient d = motionGradient(g, splat, path, moved);
+            totalMotion.velocity += d.velocity;
+            totalMotion.time += d.time;
+            totalMotion.logDuration += d.logDuration;
+        }
         total.position += g.position;
         total.logScale += g.logScale;
         total.rotation += g.rotation;
@@ -105,7 +114,7 @@ kernel void adamStep(constant StepUniforms& s [[buffer(0)]], constant Uniforms* 
     }
     if (!hasGradient) return;
 
-    if (path.logDuration <= kStill) {
+    if (kMoving && path.logDuration <= kStill) {
         Motion m = motionMoments[i], v = motionSquares[i];
         float3 m3 = m.velocity, v3 = v.velocity, g = totalMotion.velocity;
         motion[i].velocity = float3(path.velocity) - s.velocityRate * change(s, g, m3, v3, g * g);

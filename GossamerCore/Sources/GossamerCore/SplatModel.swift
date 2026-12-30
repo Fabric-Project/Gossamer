@@ -10,10 +10,13 @@ final class SplatModel
 
     var geometry, rest, motion: MTLBuffer
     var count: Int
+    /// Whether any splat may move or fade
+    let moves: Bool
 
     init(device: MTLDevice, geometry: [Float], rest: [Float]?, motion: [Motion]? = nil) throws
     {
         count = geometry.count / Splat.floatCount
+        moves = motion != nil
         precondition(motion == nil || motion!.count == count)
         precondition(rest == nil || rest!.count == count * Self.restCount)
         guard let g = device.makeBuffer(length: max(geometry.count * 4, 4), options: .storageModeShared),

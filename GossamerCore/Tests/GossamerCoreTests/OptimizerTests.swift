@@ -65,6 +65,69 @@ import Testing
         #expect(stats[0].gradientSum > 0)
     }
 
+    /// Geometry, harmonics and motion after two steps
+    private func trained(degree: Int, motion: [Motion]?, collectsStatistics: Bool) throws -> [[Float]]
+    {
+        let rasterizer = try Rasterizer(gpu: gpu)
+        let loss = try Loss(gpu: gpu)
+        let optimizer = try Optimizer(gpu: gpu)
+        let count = 40
+        let state = try TrainingState(
+            device: gpu.device, geometry: RasterizerTests.scene(count: count).flatMap(\.floats), rest: RasterizerTests.rest(count: count),
+            motion: motion, step: 0)
+        let settings = RenderSettings()
+        let target = try target(rasterizer, Self.cameras[0], settings)
+        let rates = LearningRates(
+            position: 1e-3, scale: 0.04, rotation: 0.004, opacity: 0.05, dc: 0.0025, rest: 6.5e-4, velocity: 0.01, time: 0.01, duration: 0.01)
+        for step in 1...2
+        {
+            var passes = [
+                try rasterizer.encodeProjection(state.model, camera: Self.cameras[0], degree: degree, settings: settings, slot: 0, slots: 1)
+            ]
+            passes[0].collectsStatistics = collectsStatistics
+            let image = try rasterizer.encodeRender(&passes)[0]
+            let gradient = try loss.encodeGradient(
+                image: image, target: gpu.upload(target.rgba, as: "target"), width: 43, height: 35, weights: LossWeights(l1: 0.35, l2: 6, dssim: 0.65), slot: 0)
+            _ = try rasterizer.encodeBackward(passes, imageGradients: [gradient])
+            try optimizer.encodeStep(
+                state, passes: passes, rasterizer: rasterizer, step: step, rates: rates, penalties: Penalties(scale: 0, entropy: 0),
+                collectsStatistics: collectsStatistics)
+        }
+        return [
+            state.model.geometry.array(of: Float.self, count: count * Splat.floatCount),
+            state.model.rest.array(of: Float.self, count: count * SplatModel.restCount),
+            state.model.motion.array(of: Float.self, count: count * Motion.floatCount)
+        ]
+    }
+
+    /// Each kind of step has its own shader. Splats that could move but don't must learn the same as those that can't.
+    @Test(arguments: 0...3) func kindsOfStepsAgree(degree: Int) throws
+    {
+        let start = RasterizerTests.rest(count: 40)
+        let still = try trained(degree: degree, motion: nil, collectsStatistics: true)
+        for other in [
+            try trained(degree: degree, motion: [Motion](repeating: .still, count: 40), collectsStatistics: true),
+            try trained(degree: degree, motion: nil, collectsStatistics: false)
+        ]
+        {
+            for (one, two) in zip(still, other)
+            {
+                #expect(zip(one, two).allSatisfy { abs($0 - $1) <= 1e-5 * max(abs($0), 1) })
+            }
+        }
+        // Only harmonics up to the degree learn.
+        let learned = Set(start.indices.filter { still[1][$0] != start[$0] }.map { $0 % SplatModel.restCount / 3 })
+        #expect(learned == Set(0..<degree * (degree + 2)))
+    }
+
+    @Test func movingSplatsLearnTheirWay() throws
+    {
+        let motion = Motion(velocity: [0.1, 0, 0], time: 0, logDuration: 0)
+        let moved = try trained(degree: 1, motion: [Motion](repeating: motion, count: 40), collectsStatistics: true)[2]
+        #expect((0..<40).contains { moved[$0 * Motion.floatCount] != 0.1 })
+        #expect((0..<40).contains { moved[$0 * Motion.floatCount + 4] != 0 })
+    }
+
     private func target(_ rasterizer: Rasterizer, _ camera: Camera, _ settings: RenderSettings) throws -> Photo
     {
         let image = try rasterizer.render(RasterizerTests.scene(count: 40, seed: 77), camera: camera, settings: settings)

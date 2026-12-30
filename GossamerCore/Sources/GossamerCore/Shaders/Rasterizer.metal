@@ -5,6 +5,9 @@
 // reduces a splat's gradient over the whole tile.
 
 constant bool kStatistics [[function_constant(0)]];
+// For projection, so that the compiler leaves out what is not needed.
+constant bool kMoving [[function_constant(1)]];
+constant uint kDegree [[function_constant(2)]];
 constant float kUnobstructed = 0.9f; // Transmittance above which a splat counts as seen, for `Sums.hit`.
 
 // MARK: Tile coverage
@@ -104,10 +107,10 @@ static bool projectSplat(constant Uniforms& u, Splat s, device const Rest& rest,
     if (count == 0) return false;
 
     float3 color = 0.5f + kSH0 * float3(s.dc);
-    if (u.degree > 0) {
+    if (kDegree > 0) {
         float basis[kRestCoefficients];
         shBasis(normalize(float3(s.position) - u.eye.xyz), basis);
-        for (uint k = 0; k < restCount(u.degree); ++k) color += basis[k] * float3(rest.c[k]);
+        for (uint k = 0; k < restCount(kDegree); ++k) color += basis[k] * float3(rest.c[k]);
     }
     p.color = u.nearness > 0 ? float3(u.nearness / v.t.z, 0, 0) : max(color, 0.0f);
     projected = p;
@@ -120,9 +123,12 @@ kernel void projectSplats(constant Uniforms& u [[buffer(0)]], device const Splat
                           device Projected* projected [[buffer(2)]], device uint* tileCounts [[buffer(3)]],
                           device uint* depthKeys [[buffer(4)]], device uint* order [[buffer(5)]],
                           device const Rest* rest [[buffer(6)]], device atomic_uint& visible [[buffer(7)]],
-                          device const Motion* motion [[buffer(8)]], uint i [[thread_position_in_grid]]) {
+                          device const Motion* motion [[buffer(8), function_constant(kMoving)]],
+                          uint i [[thread_position_in_grid]]) {
     order[i] = i;
-    bool isVisible = projectSplat(u, moveSplat(u, splats[i], motion[i]).splat, rest[i], projected[i], tileCounts[i], depthKeys[i]);
+    Splat splat = splats[i];
+    if (kMoving) splat = moveSplat(u, splat, motion[i]).splat;
+    bool isVisible = projectSplat(u, splat, rest[i], projected[i], tileCounts[i], depthKeys[i]);
     uint count = simd_sum(uint(isVisible));
     if (simd_is_first()) atomic_fetch_add_explicit(&visible, count, memory_order_relaxed);
 }

@@ -115,8 +115,8 @@ public final class CaptureWriter
                 AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2
             ],
             AVVideoCompressionPropertiesKey: [
-                // About three times what the Camera app uses: training sees single frames, not motion.
-                AVVideoAverageBitRateKey: Int(Double(width * height * rate) * 0.4),
+                // About six times what the Camera app uses: training sees single frames, not motion, and noise takes up many of the bits.
+                AVVideoAverageBitRateKey: Int(Double(width * height * rate) * 0.8),
                 AVVideoExpectedSourceFrameRateKey: rate,
                 // Reordering would hold on to the camera's buffers for longer.
                 AVVideoAllowFrameReorderingKey: false,

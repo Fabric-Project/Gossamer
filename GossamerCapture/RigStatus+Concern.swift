@@ -5,7 +5,8 @@ import SwiftUI
 extension RigStatus
 {
     private static let lowBattery: Float = 0.2
-    private static let littleSpace: Int64 = 2_000_000_000
+    /// About 3 minutes of two cameras at 1920 x 1440, or 1 minute at 3840 x 2160
+    private static let littleSpace: Int64 = 4_000_000_000
 
     /// The most pressing thing to look after on that phone, in few words
     var concern: String?

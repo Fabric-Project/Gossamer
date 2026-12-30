@@ -34,7 +34,7 @@ copying takes from phone to phone, the second camera in splats that move (Gossam
 
 One `.mov` per phone and take. Other apps see an ordinary movie, for only the first track is enabled.
 
-1. Wide video, HEVC. No frame reordering, a key frame every second, SDR.
+1. Wide video, HEVC. No frame reordering, a key frame every second, SDR, 0.8 bits per pixel: 66 Mbit/s at 1920 x 1440 and 30.
 2. Ultra wide or telephoto video, the same.
 3. LiDAR depth, `hdep`, unfiltered: unknown is NaN or 0.
 4. Sound.
@@ -260,6 +260,9 @@ Only sharp frames, spread along the way, are used rather than all. At 30 frames 
 - Stabilization is off, for it bends the picture. Focus, exposure and white balance are locked while recording.
 - The longest exposure can be 1/24 to 1/500 s, but never longer than a frame lasts.
 - Depth that comes before the writer is ready waits, instead of being dropped. A take from before that lacked 14% of its depth, one from after 2%.
+- Video has 0.8 bits per pixel, without a limit: 66 Mbit/s for a camera at 1920 x 1440 and 30, 199 at 3840 x 2160 and 30. It was 0.4 before, and
+  every take used all of it. Encoded on a Mac, stills with some noise kept 92% of their fine detail at 0.4, 96% at 0.8 and 98% at 1.6;
+  with much noise, 84 to 87%, 88% and 96%. No phone has recorded at 0.8 yet: the figures above for an iPhone 14 Pro are from 0.4.
 - If the encoder falls behind, frames are dropped and counted. The camera is never blocked.
 
 ## The window

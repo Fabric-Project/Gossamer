@@ -193,8 +193,10 @@ public final class Rig: @unchecked Sendable
         {
             return
         }
+        // The clock estimate may have changed since arming. A cancelled countdown has zero duration at minimum.
+        let start = same?.start ?? take.start - offset.0
         let local = LocalTake(
-            take: take, start: same?.start ?? take.start - offset.0, stop: take.stop.map { $0 - offset.0 }, error: same?.error ?? offset.1)
+            take: take, start: start, stop: take.stop.map { max(start, $0 - offset.0) }, error: same?.error ?? offset.1)
         told = local
         takeChanged?(local)
     }

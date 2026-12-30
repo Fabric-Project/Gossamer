@@ -3,10 +3,12 @@ import Metal
 final class Loss
 {
     private let gpu: GPU
-    private let windows, gradient, depth: MTLComputePipelineState
+    private let gradient, depth: MTLComputePipelineState
     /// Parts of the sum of all losses
     private let totals: MTLBuffer
     private static let totalCount = 4096
+    /// These match Loss.metal: the sides of a block of pixels, also with the border it needs of its neighbors, and bytes per pixel there.
+    private static let block = 16, windowSide = 18, fetchedSide = 20, windowStride = 36, fetchedStride = 16
 
     init(gpu: GPU) throws
     {
@@ -17,7 +19,6 @@ final class Loss
         }
         self.totals = totals
         memset(totals.contents(), 0, totals.length)
-        windows = try gpu.pipeline("lossWindows", in: "Loss")
         gradient = try gpu.pipeline("lossGradient", in: "Loss")
         depth = try gpu.pipeline("depthLossGradient", in: "Loss")
     }
@@ -51,15 +52,16 @@ final class Loss
     {
         var uniforms = Uniforms(size: [UInt32(width), UInt32(height)], l1: weights.l1, l2: weights.l2, dssim: weights.dssim)
         let pixels = width * height
-        let scratch = try gpu.buffer("lossWindows", length: pixels * 36)
         let output = try gpu.buffer("lossGradient.\(slot)", length: pixels * 16)
         try gpu.run("loss") {
             try $0.compute { encoder in
                 encoder.setBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 0)
-                encoder.set(windows, [1: image, 2: target, 3: scratch, 4: totals])
-                encoder.dispatch(threads: pixels)
-                encoder.set(gradient, [1: image, 2: target, 3: scratch, 4: output])
-                encoder.dispatch(threads: pixels)
+                encoder.set(gradient, [1: image, 2: target, 3: output, 4: totals])
+                encoder.setThreadgroupMemoryLength(Self.fetchedSide * Self.fetchedSide * Self.fetchedStride, index: 0)
+                encoder.setThreadgroupMemoryLength(Self.windowSide * Self.windowSide * Self.windowStride, index: 1)
+                encoder.dispatchThreadgroups(
+                    MTLSize(width: (width + Self.block - 1) / Self.block, height: (height + Self.block - 1) / Self.block, depth: 1),
+                    threadsPerThreadgroup: MTLSize(width: Self.block * Self.block, height: 1, depth: 1))
             }
         }
         return output

@@ -47,30 +47,40 @@ import Testing
         return sum / Double(3 * width * height)
     }
 
-    @Test func gradientMatchesFiniteDifferences() throws
+    /// The larger size needs several blocks each way. Some of its photo shows nothing, where the image counts as right.
+    @Test(arguments: [(width: 13, height: 9, hidden: 0..<0), (width: 37, height: 18, hidden: 300..<340)])
+    func gradientMatchesFiniteDifferences(width: Int, height: Int, hidden: Range<Int>) throws
     {
-        let width = 13
-        let height = 9
         var rng = SeededGenerator(state: 5)
         // The rendered image can exceed 1, and is not clamped.
-        let image = (0..<width * height * 3).map { _ in Double.random(in: 0...1.2, using: &rng) }
+        let rendered = (0..<width * height * 3).map { _ in Double.random(in: 0...1.2, using: &rng) }
         let target = Photo(
-            width: width, height: height, rgba: (0..<width * height * 4).map { $0 % 4 == 3 ? 255 : .random(in: 0...255, using: &rng) })
+            width: width, height: height,
+            rgba: (0..<width * height * 4).map { $0 % 4 == 3 ? (hidden.contains($0 / 4) ? 0 : 255) : .random(in: 0...255, using: &rng) })
         let y = (0..<width * height * 3).map { Double(target.rgba[$0 / 3 * 4 + $0 % 3]) / 255 }
+        let image = rendered.indices.map { hidden.contains($0 / 3) ? y[$0] : rendered[$0] }
         let weights = LossWeights(l1: 0.35, l2: 6, dssim: 0.65)
 
-        let pixels = (0..<width * height).map { SIMD4(Float(image[$0 * 3]), Float(image[$0 * 3 + 1]), Float(image[$0 * 3 + 2]), 0) }
+        let pixels = (0..<width * height).map {
+            SIMD4(Float(rendered[$0 * 3]), Float(rendered[$0 * 3 + 1]), Float(rendered[$0 * 3 + 2]), 0)
+        }
         let loss = try Loss(gpu: gpu)
         let output = try loss.encodeGradient(
             image: gpu.upload(pixels, as: "test image"), target: gpu.upload(target.rgba, as: "test target"),
             width: width, height: height, weights: weights)
-        #expect(abs(Double(loss.takeTotal()) - Self.reference(image, y, width: width, height: height, weights: weights)) < 1e-4)
+        let total = Double(loss.takeTotal())
+        #expect(!hidden.isEmpty || abs(total - Self.reference(image, y, width: width, height: height, weights: weights)) < 1e-4)
         #expect(loss.takeTotal() == 0, "each loss counts once")
         let actual = output.array(of: SIMD4<Float>.self, count: width * height)
         var worst = 0.0
         var largest = 0.0
         for k in image.indices
         {
+            guard !hidden.contains(k / 3) else
+            {
+                #expect(actual[k / 3] == .zero)
+                continue
+            }
             var up = image
             var down = image
             up[k] += 1e-6

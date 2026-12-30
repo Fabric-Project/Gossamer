@@ -269,7 +269,10 @@ import simd
         {
             let results = try [true, false].map { usesGPU -> [[UInt8]] in
                 let state = try state((0..<500).map { splat(Float($0 * 37 % 101)) })
-                state.gatherer = usesGPU ? try SplatGatherer(gpu: GPU(device: device)) : nil
+                // As in training, all moves are encoded before the first one runs.
+                let gpu = try GPU(device: device)
+                gpu.isDeferred = true
+                state.gatherer = usesGPU ? try SplatGatherer(gpu: gpu) : nil
                 fill(state)
                 let children = parents.flatMap { parent in
                     [1, 2].map { TrainingState.Child(parent: parent, splat: splat(Float(parent) + 0.25 * $0)) }

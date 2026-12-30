@@ -21,7 +21,7 @@ final class TrainingState
 
     /// Old buffers for the next change of the number of splats
     let spares: SpareBuffers
-    /// Moves data on the GPU if there, or else on all CPU cores. All arrays are moved in one go, so for a moment more memory is needed.
+    /// Moves data on the GPU if there, or else on all CPU cores. All arrays are moved in one go, so it is only used while memory is plentiful.
     var gatherer: SplatGatherer?
     /// Whether `detail` and `probes` are there
     private var remembersDetail = true
@@ -65,7 +65,7 @@ final class TrainingState
     var probeRecords: UnsafeMutablePointer<DetailProbe> { probes.contents().assumingMemoryBound(to: DetailProbe.self) }
 
     /// Replaces the splats by `survivors`, which keep all their data unless `history` restarts, and `children`, which start without any
-    /// history. The result is in Morton order. The GPU must be idle.
+    /// history. The result is in Morton order. The GPU must be idle. If this throws, the state can't be used anymore.
     func rebuild(survivors: [Int32], children: [Child], step: Int, history: History = .kept) throws
     {
         let plan = RebuildPlan(survivors: survivors, children: children, order: mortonOrder(positions(survivors, children)).map(Int32.init))
@@ -79,7 +79,7 @@ final class TrainingState
                 output.storeBytes(of: DensityStatistics(momentStart: Int32(step)), as: DensityStatistics.self)
             }
         }
-        let load = try gatherer?.load(plan)
+        let load = spares.hasRoom ? try gatherer?.load(plan) : nil
         try move(&model.rest, plan, load, stride: SplatModel.restCount * 4, children: .parent)
         try move(&model.motion, plan, load, stride: Motion.floatCount * 4, children: .parent)
         if history == .kept

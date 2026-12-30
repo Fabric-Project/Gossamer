@@ -32,14 +32,16 @@ final class SpareBuffers
         buffers.reduce(0) { $0 + $1.length }
     }
 
+    /// Whether there is memory for old and new arrays at the same time
+    var hasRoom: Bool
+    {
+        isEnabled && device.currentAllocatedSize <= mostAllocated
+    }
+
     /// The GPU must be done with it, or whoever takes it must only write to it on the GPU, later.
     func keep(_ buffer: MTLBuffer)
     {
-        guard isEnabled else
-        {
-            return
-        }
-        guard device.currentAllocatedSize <= mostAllocated else
+        guard hasRoom else
         {
             forget()
             return

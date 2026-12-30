@@ -2,8 +2,7 @@
 
 **State-of-the-art Gaussian splat training, optimized for Apple silicon.**
 
-Drop in photos or a movie and get a 3D Gaussian splat, trained on your Mac, at warp speed. Drop in several movies of the same
-moment, and get one that moves.
+Drop in photos or a movie and get a 4D (experimental) or 3D Gaussian splat, trained on your Mac, at warp speed.
 
 Gossamer is a native app written in Swift and Metal.
 

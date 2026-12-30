@@ -10,6 +10,9 @@ final class SplatModel
 
     var geometry, rest, motion: MTLBuffer
     var count: Int
+    /// Where each 32 splats are, for the rasterizer, which finds out if this is nil. The optimizer keeps it right. Whoever else moves splats
+    /// must forget it.
+    var boxes: MTLBuffer?
     /// Whether any splat may move or fade
     let moves: Bool
 
@@ -21,13 +24,13 @@ final class SplatModel
         precondition(rest == nil || rest!.count == count * Self.restCount)
         guard let g = device.makeBuffer(length: max(geometry.count * 4, 4), options: .storageModeShared),
             let m = device.makeBuffer(length: max(count * Motion.floatCount * 4, 4), options: .storageModeShared),
-            let r = device.makeBuffer(length: max(count * Self.restCount * 4, 4), options: .storageModeShared)
+            let r = device.makeBuffer(length: max(count * Self.restStride, 4), options: .storageModeShared)
         else
         {
             throw GossamerError.gpu("cannot allocate \(count) splats")
         }
         geometry.withUnsafeBytes { if $0.count > 0 { g.contents().copyMemory(from: $0.baseAddress!, byteCount: $0.count) } }
-        rest?.withUnsafeBytes { if $0.count > 0 { r.contents().copyMemory(from: $0.baseAddress!, byteCount: $0.count) } }
+        rest.map { Self.write($0, to: r) }
         let floats = m.contents().assumingMemoryBound(to: Float.self)
         for i in 0..<count
         {

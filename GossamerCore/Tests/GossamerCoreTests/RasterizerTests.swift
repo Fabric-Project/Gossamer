@@ -40,6 +40,12 @@ import simd
         return (0..<count * 45).map { _ in .random(in: -0.3...0.3, using: &rng) }
     }
 
+    /// The same as splats keep them, in 16 bits
+    static func keptRest(count: Int, seed: UInt64 = 21) -> [Float]
+    {
+        rest(count: count, seed: seed).map { Float(Float16($0)) }
+    }
+
     /// Cutoffs off, so the GPU computes the same function as the reference.
     static let exact: RenderSettings = {
         var settings = RenderSettings()
@@ -48,6 +54,9 @@ import simd
         settings.stopTransmittance = 0
         return settings
     }()
+
+    /// The most that 16-bit colors and opacities may change a pixel. A step of an 8-bit picture is 0.004.
+    static let rounding = 1.5e-3
 
     static let reference = ReferenceRenderer(camera: camera, background: [0.2, 0.4, 0.6])
 
@@ -75,7 +84,7 @@ import simd
         let splats = Self.scene()
         let rest = Self.rest(count: splats.count)
         let image = try rasterizer.render(splats, rest: rest, camera: Self.camera, settings: Self.exact)
-        #expect(Self.worstError(image, Self.reference.render(Self.doubles(splats, rest: rest))) < 2e-5)
+        #expect(Self.worstError(image, Self.reference.render(Self.doubles(splats, rest: rest))) < Self.rounding)
     }
 
     @Test func defaultCutoffsStayCloseToReference() throws
@@ -132,7 +141,7 @@ import simd
             let largest = indices.map { abs(expected[$0]) }.max()!
             let worst = indices.map { abs(expected[$0] - Double(actual[$0])) }.max()!
             #expect(largest > 1e-3, "\(name) gradient is too small to test")
-            #expect(worst / largest < 1e-3, "\(name): worst error \(worst), largest gradient \(largest)")
+            #expect(worst / largest < 4e-3, "\(name): worst error \(worst), largest gradient \(largest)")
         }
     }
 
@@ -152,12 +161,12 @@ import simd
                 image = $0
                 return zip($0, target).map { SIMD4($0.x - Float($1.x), 0, 0, 0) }
             })
-        #expect(Self.worstError(image, reference.render(Self.doubles(splats))) < 2e-5)
+        #expect(Self.worstError(image, reference.render(Self.doubles(splats))) < Self.rounding)
         for (name, range) in ["position": 0..<3, "logScale": 3..<6, "rotation": 6..<10, "opacity": 10..<11]
         {
             let indices = expected.indices.filter { range.contains($0 % ReferenceRenderer.width) }
             let largest = indices.map { abs(expected[$0]) }.max()!
-            #expect(largest > 1e-3 && indices.allSatisfy { abs(expected[$0] - Double(actual[$0])) < 1e-3 * largest }, "\(name)")
+            #expect(largest > 1e-3 && indices.allSatisfy { abs(expected[$0] - Double(actual[$0])) < 4e-3 * largest }, "\(name)")
         }
         #expect(actual.enumerated().allSatisfy { $0.offset % ReferenceRenderer.width < 11 || $0.element == 0 })
     }
@@ -182,9 +191,51 @@ import simd
         #expect(rasterizer.pairCount > 1000)
         let whole = results[0]
         let cut = results[1]
-        #expect(zip(whole.image, cut.image).allSatisfy { simd_reduce_max(simd_abs($0 - $1)) < 1e-5 })
+        #expect(zip(whole.image, cut.image).allSatisfy { Double(simd_reduce_max(simd_abs($0 - $1))) < 2 * Self.rounding })
         let largest = whole.gradients.map { abs($0) }.max()!
-        #expect(largest > 0 && zip(whole.gradients, cut.gradients).allSatisfy { abs($0 - $1) < 1e-4 * largest })
+        #expect(largest > 0 && zip(whole.gradients, cut.gradients).allSatisfy { abs($0 - $1) < 4e-3 * largest })
+    }
+
+    /// Views skip 32 splats at once where a box says that they see none of them. Many thin ones here just reach into the frame.
+    @Test(arguments: [Float(1), 0.25]) func boxesHideNothingThatShows(coverage: Float) throws
+    {
+        let device = rasterizer.gpu.device
+        var splats = Self.scene(count: 4000, seed: 5).map { splat in
+            var splat = splat
+            splat.position = splat.position * [6, 6, 2] - [0, 0, 4]
+            splat.logScale.x += 1
+            return splat
+        }
+        splats.sort { ($0.position.x * 2).rounded() * 100 + $0.position.y < ($1.position.x * 2).rounded() * 100 + $1.position.y }
+        let model = try SplatModel(device: device, geometry: splats.flatMap(\.floats), rest: nil)
+        var settings = RenderSettings()
+        settings.coverage = coverage
+        var skipped = 0
+        for turn in 0..<12
+        {
+            let camera = Camera(
+                rotation: ([cos(Float(turn) / 2), 0, sin(Float(turn) / 2)], [0, 1, 0], [-sin(Float(turn) / 2), 0, cos(Float(turn) / 2)]),
+                translation: [0.1, -0.05, 0.3], focal: [45, 48], center: [21, 17], width: 43, height: 35)
+            let (pass, image) = try rasterizer.render(model, camera: camera, degree: 0, settings: settings)
+            let pixels = image.array(of: SIMD4<Float>.self, count: 43 * 35)
+            let seen = pass.visibleCount
+            let boxes = model.boxes
+            let floats = model.boxes!.contents().assumingMemoryBound(to: Float.self)
+            let endless = try #require(device.makeBuffer(length: boxes!.length))
+            for box in 0...model.count / 32
+            {
+                let row = endless.contents().assumingMemoryBound(to: Float.self) + box * 7
+                row.update(from: floats + box * 7, count: 6)
+                row[6] = .infinity
+            }
+            model.boxes = endless
+            let (all, expected) = try rasterizer.render(model, camera: camera, degree: 0, settings: settings)
+            #expect(seen == all.visibleCount && seen > 0)
+            #expect(pixels == expected.array(of: SIMD4<Float>.self, count: 43 * 35))
+            model.boxes = boxes
+            skipped += model.count - seen
+        }
+        #expect(skipped > 4000)
     }
 
     /// A long diagonal splat touches few of the tiles in its bounding box.

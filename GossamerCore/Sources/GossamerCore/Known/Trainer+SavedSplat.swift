@@ -38,7 +38,8 @@ extension Trainer
             (0..<saved.count).map { Motion(at: floats.baseAddress! + $0 * Motion.floatCount) }
         }
         try replace(
-            TrainingState(device: gpu.device, geometry: parts[0], rest: parts[1], motion: motion, step: 0),
+            TrainingState(
+                device: gpu.device, geometry: parts[0], rest: parts[1], motion: motion.allSatisfy(\.isStill) ? nil : motion, step: 0),
             cameras: saved.look.map { try PPISP(gpu: gpu, learned: $0) })
     }
 
@@ -55,12 +56,17 @@ extension Trainer
         let file = try FileHandle(forWritingTo: url)
         defer { try? file.close() }
         let model = state.model
-        for (buffer, floats) in [
-            (model.geometry, Splat.floatCount), (model.rest, SplatModel.restCount), (model.motion, Motion.floatCount)
-        ]
+        func write(_ buffer: MTLBuffer, _ floats: Int) throws
         {
-            try file.write(
-                contentsOf: Data(bytesNoCopy: buffer.contents(), count: model.count * floats * 4, deallocator: .none))
+            try file.write(contentsOf: Data(bytesNoCopy: buffer.contents(), count: model.count * floats * 4, deallocator: .none))
         }
+        try write(model.geometry, Splat.floatCount)
+        let piece = 1 << 16
+        for first in stride(from: 0, to: model.count, by: piece)
+        {
+            let harmonics = model.harmonics(first..<min(first + piece, model.count))
+            try harmonics.withUnsafeBytes { try file.write(contentsOf: Data($0)) }
+        }
+        try write(model.motion, Motion.floatCount)
     }
 }

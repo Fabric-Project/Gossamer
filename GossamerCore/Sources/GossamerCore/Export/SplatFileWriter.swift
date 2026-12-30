@@ -84,7 +84,7 @@ struct SplatFileWriter: @unchecked Sendable // Only reads the buffers of `model`
     private func fillRecord(_ record: UnsafeMutablePointer<Float>, with splat: Int)
     {
         let geometry = model.geometry.contents().assumingMemoryBound(to: Float.self) + splat * Splat.floatCount
-        let harmonics = model.rest.contents().assumingMemoryBound(to: Float.self) + splat * Self.storedHarmonicsPerSplat
+        let harmonics = SplatModel.halves(model.rest.contents(), splat)
 
         record.update(from: geometry, count: 3)
         (record + scaleOffset).update(from: geometry + 3, count: 3)
@@ -96,12 +96,12 @@ struct SplatFileWriter: @unchecked Sendable // Only reads the buffers of `model`
     }
 
     /// The file groups harmonics by color, the model by harmonic.
-    private func fillHarmonics(_ output: UnsafeMutablePointer<Float>, from harmonics: UnsafePointer<Float>)
+    private func fillHarmonics(_ output: UnsafeMutablePointer<Float>, from harmonics: UnsafePointer<Float16>)
     {
         for index in 0..<3 * harmonicsPerColor
         {
             let (color, harmonic) = index.quotientAndRemainder(dividingBy: harmonicsPerColor)
-            output[index] = harmonics[harmonic * 3 + color]
+            output[index] = Float(harmonics[harmonic * 3 + color])
         }
     }
 }

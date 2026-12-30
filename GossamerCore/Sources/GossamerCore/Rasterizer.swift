@@ -13,12 +13,13 @@ import simd
 public final class Rasterizer
 {
     static let sumStride = 12 * 4
-    static let projectedStride = 9 * 4
+    static let projectedStride = 7 * 4
+    private static let boxStride = 7 * 4, splatsPerBox = 32
 
     let gpu: GPU
     private let primitives: Primitives
     private var projections: [Projection: MTLComputePipelineState] = [:]
-    private let count, emit, findRanges, countSlices, cutSlices, joinSlices, renderTiles, backward, backwardStatistics,
+    private let box, count, emit, findRanges, countSlices, cutSlices, joinSlices, renderTiles, backward, backwardStatistics,
         writeGradients: MTLComputePipelineState
 
     /// GPU time of each stage of the last call.
@@ -42,6 +43,7 @@ public final class Rasterizer
             values.setConstantValue(&statistics, type: .bool, index: 0)
             return try gpu.pipeline(name, in: "Rasterizer", constants: values)
         }
+        box = try make("boxSplats")
         count = try make("countPairs")
         emit = try make("emitPairs")
         findRanges = try make("findTileRanges")
@@ -155,13 +157,17 @@ public final class Rasterizer
         let visible = try gpu.buffer("visible.\(slot)", length: 4)
         var pass = Pass(uniforms: uniforms, slot: slot, order: order, offsets: offsets, visible: visible)
         let project = try pipeline(Projection(moves: model.moves, degree: degree))
+        let boxes = try boxes(of: model)
 
         try gpu.run("project") {
             try $0.clear(visible, length: 4)
             try $0.compute { encoder in
                 encoder.set(
                     project,
-                    [1: model.geometry, 2: projected, 3: tileCounts, 4: depths, 5: order, 6: model.rest, 7: visible, 8: model.motion],
+                    [
+                        1: model.geometry, 2: projected, 3: tileCounts, 4: depths, 5: order, 6: model.rest, 7: visible, 8: model.motion,
+                        9: boxes
+                    ],
                     offsets: [2: pass.projectedOffset()])
                 bind(encoder)
                 encoder.dispatch(threads: n)
@@ -186,6 +192,27 @@ public final class Rasterizer
             }
         }
         return pass
+    }
+
+    private func boxes(of model: SplatModel) throws -> MTLBuffer
+    {
+        if let boxes = model.boxes
+        {
+            return boxes
+        }
+        let length = (model.count / Self.splatsPerBox + 1) * Self.boxStride
+        guard let boxes = gpu.device.makeBuffer(length: length, options: .storageModeShared) else
+        {
+            throw GossamerError.gpu("cannot allocate \(length) bytes for boxes")
+        }
+        try gpu.run("box splats") {
+            try $0.compute { encoder in
+                encoder.set(box, [0: model.geometry, 1: model.motion, 2: boxes])
+                encoder.dispatch(threads: model.count)
+            }
+        }
+        model.boxes = boxes
+        return boxes
     }
 
     /// Steps 2 and 3 for all views of a batch. Returns the images: RGB, and transmittance in w.

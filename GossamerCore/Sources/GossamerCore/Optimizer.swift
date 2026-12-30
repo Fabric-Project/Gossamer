@@ -71,7 +71,7 @@ final class Optimizer
                     [
                         2: state.model.geometry, 3: state.model.rest, 4: state.moments, 5: state.squares,
                         6: state.restMoments, 7: state.restSquares, 8: state.statistics, 9: projected, 10: sums, 11: visible,
-                        12: state.model.motion, 13: state.motionMoments, 14: state.motionSquares
+                        12: state.model.motion, 13: state.motionMoments, 14: state.motionSquares, 15: state.model.boxes!
                     ])
                 encoder.setBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 0)
                 encoder.setBytes(&views, length: MemoryLayout<ViewUniforms>.stride * views.count, index: 1)

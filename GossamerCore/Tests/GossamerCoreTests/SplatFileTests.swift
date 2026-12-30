@@ -10,7 +10,7 @@ import Testing
     @Test func writesTheStandardLayout() throws
     {
         let splats = RasterizerTests.scene(count: 3)
-        let rest = RasterizerTests.rest(count: 3)
+        let rest = RasterizerTests.keptRest(count: 3)
         let model = try SplatModel(device: MTLCreateSystemDefaultDevice()!, geometry: splats.flatMap(\.floats), rest: rest)
         let url = FileManager.default.temporaryDirectory.appending(path: "gossamer-\(UUID().uuidString).ply")
         defer { try? FileManager.default.removeItem(at: url) }
@@ -47,7 +47,7 @@ import Testing
         let count = 70_000
         let floats = Splat.floatCount
         let geometry = (0..<count * floats).map { Float($0) }
-        let rest = (0..<count * 45).map { Float($0) }
+        let rest = (0..<count * 45).map { Float($0 % 2039) } // 16 bits hold these exactly.
         let model = try SplatModel(device: MTLCreateSystemDefaultDevice()!, geometry: geometry, rest: rest)
         let url = FileManager.default.temporaryDirectory.appending(path: "gossamer-\(UUID().uuidString).ply")
         defer { try? FileManager.default.removeItem(at: url) }
@@ -95,7 +95,7 @@ import Testing
     @Test(arguments: [0, 1, 2]) func leavesOutHigherHarmonics(degree: Int) throws
     {
         let splats = RasterizerTests.scene(count: 3)
-        let rest = RasterizerTests.rest(count: 3)
+        let rest = RasterizerTests.keptRest(count: 3)
         let rests = degree * (degree + 2)
         let model = try SplatModel(device: MTLCreateSystemDefaultDevice()!, geometry: splats.flatMap(\.floats), rest: rest)
         let url = FileManager.default.temporaryDirectory.appending(path: "gossamer-\(UUID().uuidString).ply")

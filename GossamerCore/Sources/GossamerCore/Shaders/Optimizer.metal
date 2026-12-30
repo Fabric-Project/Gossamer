@@ -16,9 +16,11 @@ struct StepUniforms {
     uint views;
 };
 
-/// First moments follow the layout of the parameters. Second moments share one value per color.
+/// First moments follow the layout of the parameters. Second moments share one value per color. Those of harmonics have 32 bits, for they
+/// change by so little per step that rounding could stop them.
 struct Moment { packed_float3 position, logScale; packed_float4 rotation; float opacity; packed_float3 dc; };
 struct Square { packed_float3 position, logScale; packed_float4 rotation; float opacity, dc; };
+constant float kMomentScale = 16384; // Moves first moments of harmonics to where 16 bits are precise.
 struct RestSquare { float c[kRestCoefficients]; };
 
 struct DensityStatistics {
@@ -40,16 +42,12 @@ static T penalty(constant StepUniforms& s, T g, T v) {
     return clamp(g / (sqrt(v) * s.correction2 + s.epsilon), -10.0f, 10.0f);
 }
 
-kernel void adamStep(constant StepUniforms& s [[buffer(0)]], constant Uniforms* views [[buffer(1)]],
-                     device Splat* splats [[buffer(2)]], device Rest* rest [[buffer(3)]],
-                     device Moment* moments [[buffer(4)]], device Square* squares [[buffer(5)]],
-                     device Rest* restMoments [[buffer(6)]], device RestSquare* restSquares [[buffer(7)]],
-                     device DensityStatistics* statistics [[buffer(8)]], device const Projected* projected [[buffer(9)]],
-                     device const Sums* sums [[buffer(10)]], device const uint* visibleCounts [[buffer(11)]],
-                     device Motion* motion [[buffer(12), function_constant(kMoving)]],
-                     device Motion* motionMoments [[buffer(13), function_constant(kMoving)]],
-                     device Motion* motionSquares [[buffer(14), function_constant(kMoving)]],
-                     uint i [[thread_position_in_grid]]) {
+/// Returns whether the splat may have moved or changed its shape.
+static bool updateSplat(constant StepUniforms& s, constant Uniforms* views, device Splat* splats, device Rest* rest,
+                        device Moment* moments, device Square* squares, device Rest* restMoments, device RestSquare* restSquares,
+                        device DensityStatistics* statistics, device const Projected* projected, device const Sums* sums,
+                        device const uint* visibleCounts, device Motion* motion, device Motion* motionMoments,
+                        device Motion* motionSquares, uint i) {
     const uint n = views[0].splatCount, coefficients = restCount(kDegree);
     Splat splat = splats[i];
     Motion path = { packed_float3(0), 0, 2 * kStill };
@@ -96,7 +94,7 @@ kernel void adamStep(constant StepUniforms& s [[buffer(0)]], constant Uniforms* 
         shBasis(g.direction, basis);
         for (uint c = 0; c < coefficients; ++c) restGradient[c] += basis[c] * g.color;
     }
-    if (share == 0 && !hasGradient) return;
+    if (share == 0 && !hasGradient) return false;
 
     if (hasGradient || s.entropyPenalty > 0) {
         float m = moments[i].opacity, v = squares[i].opacity;
@@ -112,7 +110,7 @@ kernel void adamStep(constant StepUniforms& s [[buffer(0)]], constant Uniforms* 
         float p = pow(s.fade, float(seen)) / (1 + exp(-splats[i].opacityLogit));
         splats[i].opacityLogit = log(max(p, 1e-6f) / (1 - p));
     }
-    if (!hasGradient) return;
+    if (!hasGradient) return false;
 
     if (kMoving && path.logDuration <= kStill) {
         Motion m = motionMoments[i], v = motionSquares[i];
@@ -154,11 +152,26 @@ kernel void adamStep(constant StepUniforms& s [[buffer(0)]], constant Uniforms* 
         squares[i].dc = v.x;
     }
     for (uint c = 0; c < coefficients; ++c) {
-        float3 g = restGradient[c], m = restMoments[i].c[c], v = restSquares[i].c[c];
-        rest[i].c[c] = float3(rest[i].c[c]) - s.restRate * change(s, g, m, v, float3(dot(g, g) / 3));
-        restMoments[i].c[c] = m;
+        float3 g = restGradient[c], m = float3(restMoments[i].c[c]) / kMomentScale, v = restSquares[i].c[c];
+        rest[i].c[c] = half3(float3(rest[i].c[c]) - s.restRate * change(s, g, m, v, float3(dot(g, g) / 3)));
+        restMoments[i].c[c] = half3(m * kMomentScale);
         restSquares[i].c[c] = v.x;
     }
+    return true;
+}
+
+kernel void adamStep(constant StepUniforms& s [[buffer(0)]], constant Uniforms* views [[buffer(1)]],
+                     device Splat* splats [[buffer(2)]], device Rest* rest [[buffer(3)]],
+                     device Moment* moments [[buffer(4)]], device Square* squares [[buffer(5)]],
+                     device Rest* restMoments [[buffer(6)]], device RestSquare* restSquares [[buffer(7)]],
+                     device DensityStatistics* statistics [[buffer(8)]], device const Projected* projected [[buffer(9)]],
+                     device const Sums* sums [[buffer(10)]], device const uint* visibleCounts [[buffer(11)]],
+                     device Motion* motion [[buffer(12)]], device Motion* motionMoments [[buffer(13), function_constant(kMoving)]],
+                     device Motion* motionSquares [[buffer(14), function_constant(kMoving)]],
+                     device SplatBox* boxes [[buffer(15)]], uint i [[thread_position_in_grid]]) {
+    bool changed = updateSplat(s, views, splats, rest, moments, squares, restMoments, restSquares, statistics, projected, sums,
+                               visibleCounts, motion, motionMoments, motionSquares, i);
+    if (simd_any(changed)) keepBox(boxes, i, splats[i], kMoving ? motion[i].logDuration : INFINITY);
 }
 
 /// Moving average of log scales (xyz) and opacity logits (w), which replaces them at the end of training.

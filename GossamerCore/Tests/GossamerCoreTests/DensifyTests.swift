@@ -69,7 +69,7 @@ import simd
         #expect(abs(children[0].position.y + 0.4) < 1e-6 && abs(children[1].position.y - 0.4) < 1e-6)
         #expect(simd_distance(simd.exp(children[0].logScale), SIMD3<Float>(0.1 * 0.89303, 0.4 * 0.55, 0.2 * 0.89303)) < 1e-4)
         #expect(abs(sigmoid(children[0].opacityLogit) - 0.4) < 1e-5)
-        let rest = state.model.rest.array(of: Float.self, count: 5 * 45)
+        let rest = state.model.harmonics(0..<5)
         let moments = state.moments.array(of: Float.self, count: 5 * 14)
         for i in 0..<5
         {
@@ -220,9 +220,9 @@ import simd
             #expect((state.spares.bytes > 0) == reuses)
             let count = state.model.count
             return [
-                state.model.geometry.array(of: Float.self, count: count * 14), state.model.rest.array(of: Float.self, count: count * 45),
+                state.model.geometry.array(of: Float.self, count: count * 14), state.model.harmonics(0..<count),
                 state.moments.array(of: Float.self, count: count * 14), state.squares.array(of: Float.self, count: count * 12),
-                state.restMoments.array(of: Float.self, count: count * 45),
+                state.restMoments.array(of: Float.self, count: count * SplatModel.restStride / 4),
                 (0..<count).map { Float(state.detailRecords[$0].views) }
             ]
         }
@@ -244,9 +244,9 @@ import simd
     private func contents(_ state: TrainingState) -> [[UInt8]]
     {
         let sizes = [
-            (state.model.geometry, Splat.floatCount * 4), (state.model.rest, SplatModel.restCount * 4), (state.model.motion, Motion.floatCount * 4),
+            (state.model.geometry, Splat.floatCount * 4), (state.model.rest, SplatModel.restStride), (state.model.motion, Motion.floatCount * 4),
             (state.moments, TrainingState.momentCount * 4), (state.squares, TrainingState.squareCount * 4),
-            (state.restMoments, SplatModel.restCount * 4), (state.restSquares, TrainingState.restSquareCount * 4),
+            (state.restMoments, SplatModel.restStride), (state.restSquares, TrainingState.restSquareCount * 4),
             (state.motionMoments, state.model.moves ? Motion.floatCount * 4 : 0),
             (state.motionSquares, state.model.moves ? Motion.floatCount * 4 : 0),
             (state.statistics, MemoryLayout<DensityStatistics>.stride), (state.detail, MemoryLayout<DetailStatistics>.stride),

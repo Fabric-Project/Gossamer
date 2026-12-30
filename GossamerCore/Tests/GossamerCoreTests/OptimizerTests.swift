@@ -33,7 +33,8 @@ import Testing
         let state = try TrainingState(device: gpu.device, geometry: splats.flatMap(\.floats), rest: rest, step: 0)
         let start = RasterizerTests.doubles(splats, rest: rest)
         var reference = AdamReference(parameters: start, splatCount: splats.count, hidden: 3)
-        let rates = LearningRates(position: 1e-3, scale: 0.04, rotation: 0.004, opacity: 0.05, dc: 0.0025, rest: 6.5e-4)
+        // Harmonics learn 10 times as fast as in training, so that rounding to 16 bits hides no mistakes.
+        let rates = LearningRates(position: 1e-3, scale: 0.04, rotation: 0.004, opacity: 0.05, dc: 0.0025, rest: 6.5e-3)
         for step in 1...3
         {
             let gradient = try summedGradient(rasterizer, loss, reference, targets, settings, weights)
@@ -93,17 +94,28 @@ import Testing
                 state, passes: passes, rasterizer: rasterizer, step: step, rates: rates, penalties: Penalties(scale: 0, entropy: 0),
                 collectsStatistics: collectsStatistics)
         }
+        try expectRightBoxes(rasterizer, state.model, settings)
         return [
             state.model.geometry.array(of: Float.self, count: count * Splat.floatCount),
-            state.model.rest.array(of: Float.self, count: count * SplatModel.restCount),
+            state.model.harmonics(0..<count),
             state.model.motion.array(of: Float.self, count: count * Motion.floatCount)
         ]
+    }
+
+    /// The optimizer moves the boxes along with the splats.
+    private func expectRightBoxes(_ rasterizer: Rasterizer, _ model: SplatModel, _ settings: RenderSettings) throws
+    {
+        let floats = (model.count + 31) / 32 * 7
+        let kept = try #require(model.boxes).array(of: Float.self, count: floats)
+        model.boxes = nil
+        _ = try rasterizer.render(model, camera: Self.cameras[0], degree: 0, settings: settings)
+        #expect(try kept == #require(model.boxes).array(of: Float.self, count: floats))
     }
 
     /// Each kind of step has its own shader. Splats that could move but don't must learn the same as those that can't.
     @Test(arguments: 0...3) func kindsOfStepsAgree(degree: Int) throws
     {
-        let start = RasterizerTests.rest(count: 40)
+        let start = RasterizerTests.rest(count: 40).map { Float(Float16($0)) }
         let still = try trained(degree: degree, motion: nil, collectsStatistics: true)
         for other in [
             try trained(degree: degree, motion: [Motion](repeating: .still, count: 40), collectsStatistics: true),
@@ -163,8 +175,8 @@ import Testing
         let count = state.model.count
         let width = AdamReference.width
         let geometry = state.model.geometry.array(of: Float.self, count: count * 14)
-        let rest = state.model.rest.array(of: Float.self, count: count * 45)
-        for (name, range) in ["position": 0..<3, "scale": 3..<6, "rotation": 6..<10, "opacity": 10..<11, "color": 11..<59]
+        let rest = state.model.harmonics(0..<count)
+        for (name, range) in ["position": 0..<3, "scale": 3..<6, "rotation": 6..<10, "opacity": 10..<11, "color": 11..<14, "harmonics": 14..<59]
         {
             var worst = 0.0
             var largest = 0.0

@@ -46,7 +46,7 @@ final class TrainingState
         }
         moments = try zeros(Self.momentCount * 4)
         squares = try zeros(Self.squareCount * 4)
-        restMoments = try zeros(SplatModel.restCount * 4)
+        restMoments = try zeros(SplatModel.restStride)
         restSquares = try zeros(Self.restSquareCount * 4)
         motionMoments = try zeros(model.moves ? Motion.floatCount * 4 : 0)
         motionSquares = try zeros(model.moves ? Motion.floatCount * 4 : 0)
@@ -75,7 +75,7 @@ final class TrainingState
         // Otherwise the CPU does it.
         let load = spares.hasRoom ? try gatherer?.load(plan) : nil
         try moveSplats(plan, load, history == .kept ? DensityStatistics(momentStart: Int32(step)) : nil)
-        try move(&model.rest, plan, load, stride: SplatModel.restCount * 4, children: .parent)
+        try move(&model.rest, plan, load, stride: SplatModel.restStride, children: .parent)
         try move(&model.motion, plan, load, stride: Motion.floatCount * 4, children: .parent)
         if history == .kept
         {
@@ -87,6 +87,7 @@ final class TrainingState
         }
         try load?.wait()
         model.count = plan.order.count
+        model.boxes = nil
     }
 
     /// The splats, and their statistics if new ones get `fresh`
@@ -170,7 +171,7 @@ final class TrainingState
     {
         try move(&moments, plan, load, stride: Self.momentCount * 4, children: .zero)
         try move(&squares, plan, load, stride: Self.squareCount * 4, children: .zero)
-        try move(&restMoments, plan, load, stride: SplatModel.restCount * 4, children: .zero)
+        try move(&restMoments, plan, load, stride: SplatModel.restStride, children: .zero)
         try move(&restSquares, plan, load, stride: Self.restSquareCount * 4, children: .zero)
         if model.moves
         {
@@ -245,7 +246,7 @@ final class TrainingState
         momentsZeroedStep = step
         try restart(&moments, count, stride: Self.momentCount * 4, load)
         try restart(&squares, count, stride: Self.squareCount * 4, load)
-        try restart(&restMoments, count, stride: SplatModel.restCount * 4, load)
+        try restart(&restMoments, count, stride: SplatModel.restStride, load)
         try restart(&restSquares, count, stride: Self.restSquareCount * 4, load)
         if model.moves
         {
@@ -292,7 +293,7 @@ final class TrainingState
     {
         momentsZeroedStep = step
         for (buffer, floats) in [
-            (moments, Self.momentCount), (squares, Self.squareCount), (restMoments, SplatModel.restCount),
+            (moments, Self.momentCount), (squares, Self.squareCount), (restMoments, SplatModel.restStride / 4),
             (restSquares, Self.restSquareCount), (motionMoments, model.moves ? Motion.floatCount : 0), (motionSquares, model.moves ? Motion.floatCount : 0)
         ]
         {

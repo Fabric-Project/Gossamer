@@ -178,11 +178,7 @@ import simd
         let placement = Placement(scale: 1.7, turn: simd_quatd(angle: 1.1, axis: simd_normalize([1, 2, 3])), shift: [3, -2, 1])
         let moved = try model.moved(by: placement, device: device)
         let back = try moved.moved(by: placement.inverse, device: device)
-        func floats(_ model: SplatModel) -> [Float]
-        {
-            Array(UnsafeBufferPointer(start: model.rest.contents().assumingMemoryBound(to: Float.self), count: 200 * 45))
-        }
-        #expect(zip(floats(model), floats(back)).allSatisfy { abs($0 - $1) < 1e-4 * max(1, abs($0)) })
+        #expect(zip(model.harmonics(0..<200), back.harmonics(0..<200)).allSatisfy { abs($0 - $1) < 5e-4 })
         let gpu = try GPU(device: device)
         let rasterizer = try Rasterizer(gpu: gpu)
         let camera = Camera(translation: [0, 0, 4], focal: [200, 200], center: [80, 60], width: 160, height: 120)

@@ -30,28 +30,64 @@ final class FeatureMatcher
     func match(_ photoPairs: [(Int, Int)], progress: (Double) throws -> Void = { _ in }) throws -> [[Match]]
     {
         var matches: [[Match]] = []
+        var running: Batch?
+        var last: MTLCommandBuffer?
+        // Also after an error, nothing may go on. The last batch ends last.
+        defer { last?.waitUntilCompleted() }
         for batchStart in stride(from: 0, to: photoPairs.count, by: Self.pairsPerBatch)
         {
             try progress(Double(batchStart) / Double(photoPairs.count))
             let batchEnd = min(batchStart + Self.pairsPerBatch, photoPairs.count)
-            matches += try matchBatch(photoPairs[batchStart..<batchEnd])
+            // The GPU goes on with this batch while the CPU looks at what it found in the last.
+            let next = try submit(photoPairs[batchStart..<batchEnd], slot: batchStart / Self.pairsPerBatch % 2)
+            last = next.commands
+            matches += try running.map(finish) ?? []
+            running = next
         }
-        return matches
+        return try matches + (running.map(finish) ?? [])
     }
 
-    private func matchBatch(_ photoPairs: ArraySlice<(Int, Int)>) throws -> [[Match]]
+    /// What the GPU works on
+    private struct Batch
     {
+        let commands: MTLCommandBuffer
+        let pairs: [FeaturePair]
+        let records: MTLBuffer
+    }
+
+    /// The last batch of the same `slot` must be finished.
+    private func submit(_ photoPairs: ArraySlice<(Int, Int)>, slot: Int) throws -> Batch
+    {
+        try Interruption.check()
         let pairs = locateRecords(of: photoPairs)
-        let buffers = try FeatureMatchingBuffers(gpu: gpu, pairs: pairs)
-        try gpu.run("match") {
-            try $0.compute { encoder in
-                for pair in pairs where !pair.isEmpty
+        let buffers = try FeatureMatchingBuffers(gpu: gpu, pairs: pairs, slot: slot)
+        let commands = try gpu.makeCommands()
+        let some = pairs.filter { !$0.isEmpty }
+        try commands.compute(.concurrent) { encoder in
+            for start in stride(from: 0, to: some.count, by: buffers.places)
+            {
+                let group = some[start..<min(start + buffers.places, some.count)]
+                for (place, pair) in group.enumerated()
                 {
-                    encodeComparison(of: pair, buffers, encoder)
+                    encodeTiles(of: pair, buffers, encoder, place: place)
                 }
+                encoder.memoryBarrier(scope: .buffers)
+                for (place, pair) in group.enumerated()
+                {
+                    encodeJoining(of: pair, buffers, encoder, place: place)
+                }
+                encoder.memoryBarrier(scope: .buffers)
             }
         }
-        nonisolated(unsafe) let records = buffers.records.contents().assumingMemoryBound(to: SimilarityRecord.self)
+        commands.commit()
+        return Batch(commands: commands, pairs: pairs, records: buffers.records)
+    }
+
+    private func finish(_ batch: Batch) throws -> [[Match]]
+    {
+        try gpu.wait(for: batch.commands, "match")
+        let pairs = batch.pairs
+        nonisolated(unsafe) let records = batch.records.contents().assumingMemoryBound(to: SimilarityRecord.self)
         return try concurrentMap(pairs.count) { Self.mutualMatches(of: pairs[$0], in: records) }
     }
 
@@ -68,24 +104,32 @@ final class FeatureMatcher
         }
     }
 
-    /// Finds what each feature of either photo is most similar to in the other.
-    private func encodeComparison(of pair: FeaturePair, _ buffers: FeatureMatchingBuffers, _ encoder: MTLComputeCommandEncoder)
+    /// Finds what each feature of either photo is most similar to in each tile of the other's.
+    private func encodeTiles(of pair: FeaturePair, _ buffers: FeatureMatchingBuffers, _ encoder: MTLComputeCommandEncoder, place: Int)
     {
         encoder.set(
             matchTiles, [0: descriptors.short, 1: descriptors.short, 3: buffers.partials],
-            offsets: [0: descriptors.shortOffset(ofPhoto: pair.firstPhoto), 1: descriptors.shortOffset(ofPhoto: pair.secondPhoto)])
+            offsets: [
+                0: descriptors.shortOffset(ofPhoto: pair.firstPhoto), 1: descriptors.shortOffset(ofPhoto: pair.secondPhoto),
+                3: buffers.partialOffset(ofPlace: place)
+            ])
         encoder.setConstant(pair.size, index: 2)
         encoder.setThreadgroupMemoryLength(Self.tileMemory, index: 0)
         encoder.dispatchThreadgroups(
             MTLSize(width: pair.tilesAcross, height: pair.tilesDown, depth: 1),
             threadsPerThreadgroup: MTLSize(width: FeatureDescriptorBuffer.featuresPerTile, height: 1, depth: 1))
+    }
 
+    /// Finds the most similar one in the whole photo.
+    private func encodeJoining(of pair: FeaturePair, _ buffers: FeatureMatchingBuffers, _ encoder: MTLComputeCommandEncoder, place: Int)
+    {
         encoder.set(
             joinTiles, [0: descriptors.exact, 1: descriptors.exact, 3: buffers.partials, 4: buffers.records],
             offsets: [
                 0: descriptors.exactOffset(ofPhoto: pair.firstPhoto), 1: descriptors.exactOffset(ofPhoto: pair.secondPhoto),
-                4: pair.recordOffset
+                3: buffers.partialOffset(ofPlace: place), 4: pair.recordOffset
             ])
+        encoder.setConstant(pair.size, index: 2)
         encoder.dispatch(threads: pair.recordCount)
     }
 

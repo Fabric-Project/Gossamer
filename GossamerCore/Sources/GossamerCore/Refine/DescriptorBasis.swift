@@ -16,7 +16,8 @@ struct DescriptorBasis
     /// Each has 128 values, one direction after another.
     let directions: [Float]
 
-    init(_ features: [Features])
+    /// Has as many directions as it takes to hold nearly everything, or `wanted`, a multiple of 8.
+    init(_ features: [Features], count wanted: Int? = nil)
     {
         let size = Features.descriptorSize
         var vectors = Self.products(of: Self.samples(features))
@@ -29,7 +30,7 @@ struct DescriptorBasis
         }
 
         // The most important ones come last.
-        let count = Self.directionCount(shares.reversed())
+        let count = wanted ?? Self.directionCount(shares.reversed())
         self.count = count
         directions = (0..<count).flatMap { direction in
             vectors[(size - 1 - direction) * size..<(size - direction) * size].map { Float($0) }

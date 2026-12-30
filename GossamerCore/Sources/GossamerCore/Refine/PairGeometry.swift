@@ -30,7 +30,8 @@ enum PairGeometry
             }
         }
         let last = distances.last!
-        let kept = matches.indices.filter { abs(matches.error(motion.essential, motion.scale, $0)) < last }
+        let lines = PairLines(motion)
+        let kept = matches.indices.filter { abs(matches.error(lines, $0)) < last }
         return kept.count >= 15 && kept.count * 4 > matches.indices.count ? kept : []
     }
 }

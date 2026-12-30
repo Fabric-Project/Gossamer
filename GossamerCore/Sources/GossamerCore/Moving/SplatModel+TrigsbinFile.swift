@@ -28,13 +28,13 @@ extension SplatModel
     private func shapes(_ rows: [Int], _ file: inout TrigsbinFile) -> [String: Any]
     {
         let floats = geometry.contents().assumingMemoryBound(to: Float.self)
-        let harmonics = rest.contents().assumingMemoryBound(to: Float.self)
+        let harmonics = harmonics(0..<count)
         let gather = { (offset: Int, width: Int) in rows.flatMap { i in (0..<width).map { floats[i * Splat.floatCount + offset + $0] } } }
         let turns = rows.flatMap { i -> [Float] in
             let turn = simd_normalize(Splat(at: floats + i * Splat.floatCount).rotation)
             return [turn.x, turn.y, turn.z, turn.w]
         }
-        let detail = rows.flatMap { i in (0..<45).map { harmonics[i * 45 + $0] } }
+        let detail = rows.flatMap { i in (0..<Self.restCount).map { harmonics[i * Self.restCount + $0] } }
         return [
             "means": file.add(gather(0, 3), [rows.count, 3]),
             "scales": file.addHalves(gather(3, 3), [rows.count, 3]),

@@ -7,11 +7,11 @@ extension SplatModel
     /// A copy in another space, with everything that depends on it: places, sizes, turns, shine and speeds
     func moved(by placement: Placement, device: MTLDevice) throws -> SplatModel
     {
-        let copy = try SplatModel(device: device, geometry: floats(geometry, Splat.floatCount), rest: floats(rest, Self.restCount), motion: paths)
-        nonisolated(unsafe) let splats = copy.geometry.contents().assumingMemoryBound(to: Float.self)
-        nonisolated(unsafe) let harmonics = copy.rest.contents().assumingMemoryBound(to: Float.self)
-        nonisolated(unsafe) let motions = copy.motion.contents().assumingMemoryBound(to: Float.self)
         let turn = HarmonicTurn(placement.turn)
+        let copy = try SplatModel(
+            device: device, geometry: geometry.array(of: Float.self, count: count * Splat.floatCount), rest: harmonics(turnedBy: turn), motion: paths)
+        nonisolated(unsafe) let splats = copy.geometry.contents().assumingMemoryBound(to: Float.self)
+        nonisolated(unsafe) let motions = copy.motion.contents().assumingMemoryBound(to: Float.self)
         let growth = Float(log(placement.scale))
         concurrentChunks(count) { chunk in
             for index in chunk
@@ -24,7 +24,6 @@ extension SplatModel
                 splat.logScale += growth
                 splat.rotation = [new.real, new.imag.x, new.imag.y, new.imag.z]
                 splat.write(to: splats + index * Splat.floatCount)
-                turn.apply(to: harmonics + index * Self.restCount)
                 let velocity = motions + index * Motion.floatCount
                 let speed = placement.scale * placement.turn.act(SIMD3(Double(velocity[0]), Double(velocity[1]), Double(velocity[2])))
                 for axis in 0..<3
@@ -36,8 +35,18 @@ extension SplatModel
         return copy
     }
 
-    private func floats(_ buffer: MTLBuffer, _ each: Int) -> [Float]
+    private func harmonics(turnedBy turn: HarmonicTurn) -> [Float]
     {
-        Array(UnsafeBufferPointer(start: buffer.contents().assumingMemoryBound(to: Float.self), count: count * each))
+        var result = harmonics(0..<count)
+        result.withUnsafeMutableBufferPointer { buffer in
+            nonisolated(unsafe) let floats = buffer
+            concurrentChunks(count) { chunk in
+                for index in chunk
+                {
+                    turn.apply(to: floats.baseAddress! + index * Self.restCount)
+                }
+            }
+        }
+        return result
     }
 }

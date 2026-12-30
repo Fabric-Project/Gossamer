@@ -11,6 +11,6 @@ extension FixedCameraRefiner
     {
         var a, b, count, index: UInt32
         var low, width: SIMD2<Float>
-        var band, similarity: Float
+        var band, similarity, ratio: Float
     }
 }

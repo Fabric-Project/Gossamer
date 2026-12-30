@@ -1,6 +1,7 @@
-import GossamerCore
 import Metal
 import Testing
+
+@testable import GossamerCore
 
 @Suite struct PrimitivesTests
 {
@@ -37,5 +38,17 @@ import Testing
         let keys = (0..<50_000).map { _ in UInt32.random(in: 0..<300, using: &rng) }
         let order = keys.indices.sorted { (keys[$0], $0) < (keys[$1], $1) }
         #expect(try primitives.sort(keys: keys, values: Array(0..<50_000), bits: 9).values == order.map { UInt32($0) })
+    }
+
+    /// Sizes and shares straddle block sizes, so that what is left needs fewer levels than there is room for.
+    @Test(arguments: [1, 2049, 300_007, 3_000_000], [0, 0.001, 0.4, 1])
+    func sortDropsWhatIsNotKept(count: Int, share: Double) throws
+    {
+        var rng = SeededGenerator(state: 4)
+        let keys = (0..<count).map { _ in
+            Double.random(in: 0..<1, using: &rng) < share ? UInt32.random(in: 0..<1 << 31, using: &rng) : Primitives.dropped
+        }
+        let order = RadixOrder(codes: keys.map(UInt64.init)).sorted().filter { keys[$0] != Primitives.dropped }
+        #expect(try primitives.sortKept(keys: keys, values: Array(0..<UInt32(count))) == order.map(UInt32.init))
     }
 }

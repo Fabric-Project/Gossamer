@@ -12,7 +12,7 @@ import Testing
     {
         defer { try? FileManager.default.removeItem(at: url) }
         let geometry = RasterizerTests.scene(count: 50).flatMap(\.floats)
-        let rest = RasterizerTests.rest(count: 50)
+        let rest = RasterizerTests.keptRest(count: 50)
         try SplatModel(device: MTLCreateSystemDefaultDevice()!, geometry: geometry, rest: rest).writePLY(to: url, degree: degree)
 
         let file = try SplatFileReader(url: url)

@@ -4,6 +4,23 @@ using namespace metal;
 // Prefix sum and radix sort. Every pass finishes before the next starts: Metal does not guarantee that
 // threadgroups make progress while others wait on them, so nothing here spins on another threadgroup.
 
+// MARK: How much there is to do, when only the GPU knows
+
+struct WorkStep { int source; uint times, plus, block; };
+
+/// Groups to dispatch, and how many things they handle.
+struct Work { packed_uint3 groups; uint count; };
+
+kernel void planWork(device const uint& counted [[buffer(0)]], device Work* table [[buffer(1)]],
+                     constant WorkStep* steps [[buffer(2)]], constant uint& count [[buffer(3)]]) {
+    for (uint i = 0; i < count; ++i) {
+        WorkStep step = steps[i];
+        uint things = (step.source < 0 ? counted : table[step.source].groups[0]) * step.times + step.plus;
+        table[i].groups = packed_uint3((things + step.block - 1) / step.block, 1, 1);
+        table[i].count = things;
+    }
+}
+
 // MARK: Exclusive prefix sum. 256 threads x 4 values = 1024 values per block.
 
 constant uint kScanSimds = 8;
@@ -58,6 +75,11 @@ constant uint kSortPerSimd = 32 * kSortRounds;
 constant uint kSortBlock = kSortSimds * kSortPerSimd;
 constant uint kDigits = 256;
 
+/// Whether to leave out what has the key `kDropped`.
+constant bool kDropping [[function_constant(0)]];
+constant bool kDrops = is_function_constant_defined(kDropping) && kDropping;
+constant uint kDropped = 0xffffffff;
+
 kernel void sortHistogram(device const uint* keys [[buffer(0)]], device uint* histogram [[buffer(1)]],
                           constant uint& count [[buffer(2)]], constant uint& shift [[buffer(3)]],
                           uint block [[threadgroup_position_in_grid]], uint blocks [[threadgroups_per_grid]],
@@ -66,7 +88,7 @@ kernel void sortHistogram(device const uint* keys [[buffer(0)]], device uint* hi
     threadgroup_barrier(mem_flags::mem_threadgroup);
     for (uint r = 0; r < kSortRounds; ++r) {
         uint i = block * kSortBlock + r * kDigits + t;
-        if (i < count) atomic_fetch_add_explicit(&bins[(keys[i] >> shift) & 255], 1, memory_order_relaxed);
+        if (i < count && !(kDrops && keys[i] == kDropped)) atomic_fetch_add_explicit(&bins[(keys[i] >> shift) & 255], 1, memory_order_relaxed);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     histogram[t * blocks + block] = atomic_load_explicit(&bins[t], memory_order_relaxed);
@@ -89,7 +111,9 @@ kernel void sortScatter(device const uint* keysIn [[buffer(0)]], device uint* ke
     for (uint r = 0; r < kSortRounds; ++r) {
         uint i = first + r * 32;
         bool valid = i < count;
-        uint key = valid ? keysIn[i] : 0, digit = (key >> shift) & 255;
+        uint key = valid ? keysIn[i] : 0;
+        valid = valid && !(kDrops && key == kDropped);
+        uint digit = (key >> shift) & 255;
         uint same = uint(simd_vote::vote_t(simd_ballot(valid)));
         for (uint b = 0; b < 8; ++b) {
             bool bit = (digit >> b) & 1;
@@ -114,6 +138,7 @@ kernel void sortScatter(device const uint* keysIn [[buffer(0)]], device uint* ke
     for (uint r = 0; r < kSortRounds; ++r) {
         uint i = first + r * 32;
         if (i >= count) break;
+        if (kDrops && keys[r] == kDropped) continue;
         uint digit = (keys[r] >> shift) & 255;
         uint out = offsets[digit * blocks + block] + own[digit] + ranks[r];
         keysOut[out] = keys[r];

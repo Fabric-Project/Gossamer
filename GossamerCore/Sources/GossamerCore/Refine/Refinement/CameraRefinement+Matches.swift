@@ -94,12 +94,18 @@ extension CameraRefinement
     {
         var moved = tracks
         tracks = []
-        for track in moved.indices
-        {
-            for index in moved[track].observations.indices
-            {
-                let observation = moved[track].observations[index]
-                moved[track].observations[index].position = idealPositions[observation.photo][observation.feature]
+        let positions = idealPositions
+        moved.withUnsafeMutableBufferPointer { buffer in
+            nonisolated(unsafe) let moved = buffer
+            concurrentChunks(moved.count, size: 2048) { range in
+                for track in range
+                {
+                    for index in moved[track].observations.indices
+                    {
+                        let observation = moved[track].observations[index]
+                        moved[track].observations[index].position = positions[observation.photo][observation.feature]
+                    }
+                }
             }
         }
         tracks = moved

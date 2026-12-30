@@ -119,78 +119,123 @@ kernel void joinTiles(device const uchar4 *first [[buffer(0)]], // Whole descrip
 
 // Along lines, for cameras that are about known: where in the other photo a feature must be is then a line.
 
-constant uint strips = 64;
+constant uint kNoted = 16; // Features that a thread finds before it compares them exactly
+constant uint strips = 64, cells = 64; // Cells along each strip. Match `LineSearch` in Swift.
 
 struct Search {
     uint a, b;  // Where the features of both photos start
     uint count; // Features of the second photo
     uint index; // Of the second photo's strips
-    float2 low, width; // Where its strips start, and how wide they are: upright ones and level ones
+    float2 low, width; // Where its strips start, and how wide they are: upright ones and level ones. The ones are cells of the others.
     float band; // Largest distance from the line
-    float similarity;
+    float similarity; // The least that counts
+    float ratio;      // The largest share of the distance to the runner-up that counts
 };
 
-/// For each feature, the most similar one near its line, and the runner-up at another place. The second photo is cut into strips, whose
-/// features are sorted along them. So the line only passes a short part of each strip.
+/// The parts of a descriptor that alongLines compares first: how far it goes in the first directions of the basis, and the length of the rest
+kernel void shortenAlongLines(device const uchar4 *descriptors [[buffer(0)]], // 32 per feature
+                              device const float4 *basis [[buffer(1)]],       // 32 per direction
+                              device half4 *values [[buffer(2)]],
+                              device float *rests [[buffer(3)]],
+                              uint id [[thread_position_in_grid]]) {
+    device const uchar4 *own = descriptors + id * 32;
+    float rest = 0;
+    for (uint k = 0; k < 32; k++) { rest += dot(float4(own[k]), float4(own[k])); } // Exact, being a sum of whole numbers
+    rest /= 262144;
+    for (uint i = 0; i < kShortLength; i++) {
+        float sum = 0;
+        for (uint k = 0; k < 32; k++) { sum += dot(float4(own[k]), basis[i * 32 + k]); }
+        half value = sum / 512;
+        values[id * (kShortLength / 4) + i / 4][i % 4] = value;
+        rest -= float(value) * float(value);
+    }
+    rests[id] = sqrt(max(rest, 0.0f));
+}
+
+/// Puts the short descriptors of a photo in the order of its strips, as reading what lies together is several times faster.
+kernel void sortShort(device const half4 *shorts [[buffer(0)]], device const float4 *places [[buffer(1)]], device half4 *output [[buffer(2)]],
+                      uint2 id [[thread_position_in_grid]]) {
+    const uint length = kShortLength / 4;
+    output[id.y * length + id.x] = shorts[as_type<uint>(places[id.y].z) * length + id.x];
+}
+
+/// For each feature, the most similar one near its line, and the runner-up at another place. Matches that don't count, for `similarity` or
+/// `ratio`, may come out as other ones that don't. The second photo is cut into strips, whose
+/// features are sorted along them, and `starts` tells where each cell of a strip begins. So the line only passes a short part of each strip.
 kernel void alongLines(device const uchar4 *descriptors [[buffer(0)]], // 32 per feature
-                       device const float4 *places [[buffer(1)]],      // Of all in upright strips, then of all in level ones; z is which feature
+                       device const float4 *places [[buffer(1)]],      // Of all in upright strips, then of all in level ones; z is which feature, w the length of its rest
                        device const float4 *lines [[buffer(2)]],
                        device Match *matches [[buffer(3)]],
                        constant Search &search [[buffer(4)]],
                        device const uint *starts [[buffer(5)]],
                        constant uint &all [[buffer(6)]],
+                       device const half4 *shorts [[buffer(7)]], // See `ShortDescriptors`. In the order of the places
                        uint turn [[thread_position_in_grid]]) {
     // From place to place in the first photo, so that threads that run together need about the same features of the second
-    uint id = as_type<uint>(places[all + search.a + turn].z);
+    device const float4 &here = places[all + search.a + turn];
+    uint id = as_type<uint>(here.z);
     float3 line = lines[id].xyz;
     device const uchar4 *first = descriptors + (search.a + id) * 32, *second = descriptors + search.b * 32;
+    const uint length = kShortLength / 4;
+    half4 own[32]; // Enough for all 128 numbers
+    for (uint k = 0; k < length; k++) { own[k] = shorts[(all + search.a + turn) * length + k]; }
     // Upright strips for lines that are more level than upright
     uint way = abs(line.x) > abs(line.y);
     device const float4 *there = places + way * all + search.b;
-    device const uint *start = starts + (search.index * 2 + way) * (strips + 1);
+    device const half4 *shortThere = shorts + (way * all + search.b) * length;
+    device const uint *start = starts + (search.index * 2 + way) * (strips * cells + 1);
     float across = line[way], along = line[1 - way], width = search.width[way];
     float reach = (search.band + abs(across) * width / 2) / abs(along);
 
     Match match = {0, -1, -1};
     float2 best = 0;
+    float needed = search.similarity; // What is less similar doesn't count
+    const float margin = 0.002f;      // More than rounding can add up to
     // The second round is for the runner-up, which only matters to good matches.
     for (uint round = 0; round < 2; round++) {
+        if (round == 1) { needed = 1 - (1 - match.best) / (search.ratio * search.ratio); }
         uint strip = 0, i = 0, end = 0;
         float last = 0;
-        while (true) {
-            // Every thread looks for its next feature before any compares, as comparing takes longest.
-            bool isNear = false;
-            while (!isNear) {
+        bool isDone = false;
+        while (!isDone) {
+            // Threads run in step, so one that compares exactly holds up the others. So all first note which features may be similar enough.
+            uint noted[kNoted], count = 0;
+            while (count < kNoted) {
                 if (i >= end) {
-                    if (strip == strips) { break; }
+                    if (strip == strips) { isDone = true; break; }
                     float middle = -(line.z + across * (search.low[way] + (strip + 0.5f) * width)) / along;
-                    i = start[strip];
-                    end = start[++strip];
-                    for (uint high = end; i < high;) {
-                        uint half_ = (i + high) / 2;
-                        if (there[half_][1 - way] < middle - reach) { i = half_ + 1; } else { high = half_; }
-                    }
+                    // A little early, for rounding
+                    float cell = (middle - reach - search.low[1 - way]) / search.width[1 - way] - 0.01f;
+                    i = start[strip * cells + uint(clamp(cell, 0.0f, cells - 1.0f))];
+                    end = start[++strip * cells];
                     last = middle + reach;
                     continue;
                 }
                 float2 at = there[i].xy;
                 if (at[1 - way] > last) { i = end; continue; }
-                isNear = abs(dot(line.xy, at) + line.z) < search.band && (round == 0 || distance_squared(at, best) > 64);
-                if (!isNear) { i++; }
+                if (abs(dot(line.xy, at) + line.z) < search.band && (round == 0 || distance_squared(at, best) > 64)) {
+                    float most = here.w * there[i].w + margin;
+                    for (uint k = 0; k < length; k++) { most += dot(float4(own[k]), float4(shortThere[i * length + k])); }
+                    if (most >= needed) { noted[count++] = i; }
+                }
+                i++;
             }
-            if (!isNear) { break; }
-            uint index = as_type<uint>(there[i].z);
-            device const uchar4 *other = second + index * 32;
-            float similarity = 0; // Exact, being a sum of whole numbers
-            for (uint k = 0; k < 32; k++) { similarity += dot(float4(first[k]), float4(other[k])); }
-            similarity /= 262144;
-            if (round == 1) { match.second = max(match.second, similarity); }
-            else if (similarity > match.best || (similarity == match.best && index < match.index)) {
-                match.best = similarity;
-                match.index = index;
-                best = there[i].xy;
+            for (uint n = 0; n < count; n++) {
+                uint index = as_type<uint>(there[noted[n]].z);
+                device const uchar4 *other = second + index * 32;
+                float similarity = 0; // Exact, being a sum of whole numbers
+                for (uint k = 0; k < 32; k++) { similarity += dot(float4(first[k]), float4(other[k])); }
+                similarity /= 262144;
+                if (round == 1) {
+                    match.second = max(match.second, similarity);
+                    if (match.second > needed + margin) { isDone = true; break; } // Too similar already
+                } else if (similarity > match.best || (similarity == match.best && index < match.index)) {
+                    match.best = similarity;
+                    match.index = index;
+                    best = there[noted[n]].xy;
+                    needed = max(needed, similarity);
+                }
             }
-            i++;
         }
         if (match.best <= search.similarity) { break; }
     }

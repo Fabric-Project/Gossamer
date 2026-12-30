@@ -113,6 +113,8 @@ public final class Trainer
                 return (Target(photo: 0, lens: 0, exposure: 0, camera: map.camera, pixels: .memory(buffer)), nearness)
             } : []
         state = try TrainingState(device: gpu.device, geometry: splats.flatMap(\.floats), rest: nil, motion: motion, step: 0)
+        // Phones are short of the memory it takes.
+        state.gatherer = SpareBuffers.isWorthwhile ? try SplatGatherer(gpu: gpu) : nil
     }
 
     /// Each photo at 1/1, 1/2 and 1/4 size
@@ -346,9 +348,9 @@ public final class Trainer
     private func goalForDensity() -> Int
     {
         let usual = 1.2 * Double(splatCount) * Double(splatCount) / Double(max(restructured, 1))
-        // Training takes about 2 KB per splat, and for a moment some more.
-        let others = Double(gpu.device.currentAllocatedSize) - 2000 * Double(splatCount) - Double(state.spares.bytes)
-        let room = (0.8 * Double(gpu.device.recommendedMaxWorkingSetSize) - others) / 2200
+        // Training takes about 1.8 KB per splat, and for a moment some more.
+        let others = Double(gpu.device.currentAllocatedSize) - 1800 * Double(splatCount) - Double(state.spares.bytes)
+        let room = (0.8 * Double(gpu.device.recommendedMaxWorkingSetSize) - others) / 2000
         return min(Int(min(usual * TrainingOptions.splatShare(density: options.density), max(room, usual))), most)
     }
 
@@ -367,6 +369,7 @@ public final class Trainer
             }
             state.splats[i * Splat.floatCount + 10] = values[i].w
         }
+        state.model.boxes = nil
         averages = nil
     }
 

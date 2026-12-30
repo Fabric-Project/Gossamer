@@ -10,6 +10,6 @@ extension Optimizer
         var velocityRate, timeRate, durationRate, shortestLogDuration, longestLogDuration: Float
         var scalePenalty, entropyPenalty: Float
         var fade, longestLogScale: Float
-        var views, collectsStatistics: UInt32
+        var views: UInt32
     }
 }

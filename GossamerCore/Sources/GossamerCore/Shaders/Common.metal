@@ -31,7 +31,8 @@ struct Splat {
 };
 static_assert(sizeof(Splat) == kSplatFloats * 4, "Splat must match Splat.floats in Swift");
 
-struct Rest { packed_float3 c[kRestCoefficients]; };
+/// Matches `SplatModel.restStride`.
+struct Rest { packed_half3 c[kRestCoefficients]; half unused; };
 
 /// How a splat moves and when it shows: position + velocity * (t - time), and a Gaussian fade around `time`.
 struct Motion {
@@ -56,12 +57,28 @@ static inline Moved moveSplat(constant Uniforms& u, Splat s, Motion m) {
     return { s, dt, inverseVariance };
 }
 
+/// Where 32 splats next to each other in memory are, so that a view that sees none of them can tell at once.
+struct SplatBox {
+    packed_float3 low, high; // Of their centers
+    float reach;             // The largest standard deviation along any axis. Infinite if any of them moves.
+};
+
+/// All threads of a SIMD group must take part, each with one of the 32 splats.
+static inline void keepBox(device SplatBox* boxes, uint i, Splat s, float logDuration) {
+    float3 position = s.position, scale = exp(float3(s.logScale));
+    float reach = logDuration > kStill ? max3(scale.x, scale.y, scale.z) : INFINITY;
+    SplatBox box = { simd_min(position), simd_max(position), simd_max(reach) };
+    if (simd_is_first()) boxes[i / 32] = box;
+}
+
+/// Rendering reads these all over the place, so they are kept small.
 struct Projected {
     packed_float2 mean;
     packed_float3 conic; // Inverse 2D covariance: xx, xy, yy.
-    float opacity;       // 0 for splats this view does not see.
-    packed_float3 color;
+    half opacity;        // 0 for splats this view does not see.
+    packed_half3 color;
 };
+static_assert(sizeof(Projected) == 28, "Projected must match Rasterizer.projectedStride");
 
 struct View {
     float3 t;       // Splat center in camera space.

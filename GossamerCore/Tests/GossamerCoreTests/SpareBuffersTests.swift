@@ -32,6 +32,7 @@ import Testing
         let buffer = try #require(device.makeBuffer(length: 1000))
         for spares in [SpareBuffers(device: device, isEnabled: false), SpareBuffers(device: device, isEnabled: true, mostAllocated: 0)]
         {
+            #expect(!spares.hasRoom)
             spares.keep(buffer)
             #expect(spares.bytes == 0)
         }

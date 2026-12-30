@@ -113,7 +113,29 @@ InstantGS is already newer and faster than nearly everything here, so only parts
 | [SprintGS](https://arxiv.org/abs/2611.33796) | Computes loss and gradient in one pass, gives splats a smaller footprint early on, and removes finished, nearly clear splats. | Three separate changes to try. Each shortened training in the paper, and the loss barely affects quality. 2.15 times as fast as FastGS in total. | Measured on FastGS, and InstantGS already does some of this. The gain for us is unknown. | Tried 2026-12-25, dropped |
 | [SHrank](https://arxiv.org/abs/2611.38391) | An optimizer that keeps far less state for view-dependent color. | 1.7 times less peak memory at equal quality, for full-size photos on small Macs. | We just cut training memory by more than half, so it is not urgent. | Abstract read |
 | [EDGS](https://arxiv.org/abs/2504.13204) (CVPR 2026) | Starts from dense matched points, so no splats have to be added later. | Sharper fine detail. | Its matching alone took about 76 s on an A100. A [later study](https://arxiv.org/abs/2603.20714) finds that dense starts bring no consistent gain in looks when splats are added well, as InstantGS does, though shapes get more accurate. | Parts read |
-| [3DGS²-TR](https://arxiv.org/abs/2602.00395), [sampled second-order](https://arxiv.org/abs/2611.33698) | Better steps than Adam's, so fewer are needed. | Half the iterations in the first paper. | Compared with thousands of Adam steps. We take 1,000. | Abstracts read |
+| [3DGS²-TR](https://arxiv.org/abs/2602.00395), [sampled second-order](https://arxiv.org/abs/2611.33698) | Better steps than Adam's, so fewer are needed. | Half the iterations in the first paper. | Neither adds splats while training. The first reports nothing below 7,000 steps, the second sees 64 views per step. | Tried 2026-12-30, dropped |
+
+### Second-order steps
+
+Tried on 2026-12-30 with 500 steps instead of 1,000, on Truck. The diagonal of J^T J came from a backward pass over random images of -1 and 1, squared, which needs no forward derivatives and agreed with finite differences. Steps were the mean gradient divided by it, with a limit. Not the papers' code, and L1 and SSIM only entered as a constant.
+
+| Optimizer | Held-out photos |
+|---|---|
+| Adam, 1,000 steps | 25.43 dB |
+| Adam, 500 steps | 24.73 dB |
+| Adam, 500 steps, 1.4 and 2 times the rates | 24.63 and 24.26 dB |
+| Second-order for everything, best of 6 settings | 24.29 dB |
+| Second-order for one kind of parameter, best and worst | 24.69 and 24.53 dB |
+| Positions limited by each splat's own size, best of 6 settings | 24.75 dB |
+
+Runs differ by about 0.02 dB. On Stump, second-order positions, scales and rotations were no better than Adam either: 26.65 dB at best, against 26.69. The extra backward pass was run at every step, which took a third longer.
+
+### 16 bits, and what else was tried for speed
+
+16-bit colors and harmonics, and boxes around every 32 splats, are in. These brought nothing on 2026-12-30:
+
+- Padding projected splats from 28 to 32 bytes: 1 to 2% slower. Aligning harmonics to 16 bytes, 96 instead of 92 each: no faster.
+- Running the optimizer over a list of only the splats that were seen: no faster.
 
 ### SprintGS, and the longest list
 
@@ -135,6 +157,32 @@ memory would not have helped, since the pixels being blended already stay in reg
 | Truck | 29.6 s (2 runs) | 19.2 s (3 runs) | 25.38 | 25.39 |
 | Stump | 34.7 s | 31.7 s | 27.16 | 27.15 |
 | Bonsai | 33.8 s | 29.1 s | 31.11 | 31.11 |
+
+### What the backward pass wastes
+
+The backward pass is the largest stage, so on 2026-12-30 temporary counters looked for work it could skip, at 7 steps from 50 to 900, one run each.
+
+| | Truck | Stump | Bonsai | Worth a change from |
+|---|---|---|---|---|
+| Splats visited in a tile that change none of its pixels | 12 to 22% | 1 to 9% | 6 to 10% | 30% |
+| Share of all atomic adds that go to the 1% of splats in the most tiles | 9 to 24% | 9 to 16% | 9 to 22% | 30% |
+
+So neither a list of useful pairs from the forward pass nor separate sums for large splats is likely to pay for itself. Where a splat does change
+a tile, it only reaches 6 to 19 of the 32 columns of 4 pixels, but smaller groups would need more atomic adds.
+
+Other tile shapes were tried on 2026-12-30 on an M1 Max, each with one SIMD group per tile. Seconds to train, one run each; differences of
+0.2 s are noise. PSNR stayed within 0.1 dB.
+
+| Tile | Truck | Stump | Bonsai | Backward pass on Truck |
+|---|---|---|---|---|
+| **16 x 8** | 14.9 | 16.6 | 14.9 | 5.2 s |
+| 8 x 16 | 14.9 | 16.6 | 14.8 | 5.3 s |
+| 8 x 8 | 15.7 | 17.0 | 20.8 | 5.7 s |
+| 16 x 16 | 16.1 | 18.8 | 16.2 | 6.3 s |
+| 32 x 4 | 15.8 | 17.2 | 16.4 | |
+
+So 16 x 8 stays. Smaller tiles waste fewer pixels but list each splat more often. No shape wins by more than 2% in any phase of
+training either, so choosing one by image size is not worth it.
 
 ## Difficult photos
 

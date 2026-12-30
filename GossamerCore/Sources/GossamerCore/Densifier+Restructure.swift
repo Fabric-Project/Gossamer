@@ -33,16 +33,16 @@ extension Densifier
     /// Marks the `wanted` splats that matter least, but never all that may be removed.
     private static func pruneLeastNeeded(_ decisions: inout [Decision], _ wanted: Int)
     {
-        var candidates = decisions.indices.filter { decisions[$0].score < .infinity }
+        let candidates = decisions.indices.filter { decisions[$0].score < .infinity }
         let removed = min(wanted, candidates.count - 1)
         guard removed > 0 else
         {
             return
         }
-        candidates.sort { decisions[$0].score < decisions[$1].score }
-        for index in candidates[..<removed]
+        // Scores are not negative, so their bits sort as they do.
+        for place in RadixOrder(codes: candidates.map { UInt64(max(decisions[$0].score, 0).bitPattern) }).sorted()[..<removed]
         {
-            decisions[index].prune = true
+            decisions[candidates[place]].prune = true
         }
     }
 

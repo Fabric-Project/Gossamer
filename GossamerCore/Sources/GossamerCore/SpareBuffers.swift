@@ -32,7 +32,7 @@ final class SpareBuffers
         buffers.reduce(0) { $0 + $1.length }
     }
 
-    /// The GPU must be done with it.
+    /// The GPU must be done with it, or whoever takes it must only write to it on the GPU, later.
     func keep(_ buffer: MTLBuffer)
     {
         guard isEnabled else

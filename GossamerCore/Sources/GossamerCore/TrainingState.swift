@@ -21,6 +21,8 @@ final class TrainingState
 
     /// Old buffers for the next change of the number of splats
     let spares: SpareBuffers
+    /// Moves data on the GPU if there, or else on all CPU cores. All arrays are moved in one go, so for a moment more memory is needed.
+    var gatherer: SplatGatherer?
     /// Whether `detail` and `probes` are there
     private var remembersDetail = true
     private let device: MTLDevice
@@ -66,50 +68,89 @@ final class TrainingState
     /// history. The result is in Morton order. The GPU must be idle.
     func rebuild(survivors: [Int32], children: [Child], step: Int, history: History = .kept) throws
     {
-        let old = splats
-        let positions = survivors.map { Splat(at: old + Int($0) * Splat.floatCount).position } + children.map(\.splat.position)
-        let plan = RebuildPlan(survivors: survivors, children: children, order: mortonOrder(positions).map(Int32.init))
-        // One array after another, so that only one is there twice.
+        let plan = RebuildPlan(survivors: survivors, children: children, order: mortonOrder(positions(survivors, children)).map(Int32.init))
+        // The CPU's part comes first, for then it must wait for the GPU to be done with these buffers.
         try gather(&model.geometry, plan, stride: Splat.floatCount * 4) { output, child, _ in
             child.splat.write(to: output.assumingMemoryBound(to: Float.self))
         }
-        try gather(&model.rest, plan, stride: SplatModel.restCount * 4) {
-            $0.copyMemory(from: $2 + Int($1.parent) * SplatModel.restCount * 4, byteCount: SplatModel.restCount * 4)
-        }
-        try gather(&model.motion, plan, stride: Motion.floatCount * 4) {
-            $0.copyMemory(from: $2 + Int($1.parent) * Motion.floatCount * 4, byteCount: Motion.floatCount * 4)
-        }
-        switch history
+        if history == .kept
         {
-        case .kept: try gatherHistory(plan, step: step)
-        case .restarted: try restartHistory(count: plan.order.count, step: step)
+            try gather(&statistics, plan, stride: MemoryLayout<DensityStatistics>.stride) { output, _, _ in
+                output.storeBytes(of: DensityStatistics(momentStart: Int32(step)), as: DensityStatistics.self)
+            }
+        }
+        let load = try gatherer?.load(plan)
+        try move(&model.rest, plan, load, stride: SplatModel.restCount * 4, children: .parent)
+        try move(&model.motion, plan, load, stride: Motion.floatCount * 4, children: .parent)
+        if history == .kept
+        {
+            try moveHistory(plan, load)
+        }
+        try load?.wait()
+        if history == .restarted
+        {
+            try restartHistory(count: plan.order.count, step: step)
         }
         model.count = plan.order.count
     }
 
-    private func gatherHistory(_ plan: RebuildPlan, step: Int) throws
+    /// Of the survivors, then of the children
+    private func positions(_ survivors: [Int32], _ children: [Child]) -> [SIMD3<Float>]
     {
-        try gatherHistory(&moments, plan, stride: Self.momentCount * 4)
-        try gatherHistory(&squares, plan, stride: Self.squareCount * 4)
-        try gatherHistory(&restMoments, plan, stride: SplatModel.restCount * 4)
-        try gatherHistory(&restSquares, plan, stride: Self.restSquareCount * 4)
-        try gatherHistory(&motionMoments, plan, stride: Motion.floatCount * 4)
-        try gatherHistory(&motionSquares, plan, stride: Motion.floatCount * 4)
-        try gather(&statistics, plan, stride: MemoryLayout<DensityStatistics>.stride) { output, _, _ in
-            output.storeBytes(of: DensityStatistics(momentStart: Int32(step)), as: DensityStatistics.self)
+        nonisolated(unsafe) let old = splats
+        let count = survivors.count + children.count
+        return [SIMD3<Float>](unsafeUninitializedCapacity: count) { buffer, filled in
+            nonisolated(unsafe) let positions = buffer
+            concurrentChunks(count) { range in
+                for i in range
+                {
+                    let isChild = i >= survivors.count
+                    let position =
+                        isChild ? children[i - survivors.count].splat.position : Splat(at: old + Int(survivors[i]) * Splat.floatCount).position
+                    positions.initializeElement(at: i, to: position)
+                }
+            }
+            filled = count
         }
+    }
+
+    /// All but the statistics
+    private func moveHistory(_ plan: RebuildPlan, _ load: SplatGatherer.Load?) throws
+    {
+        try move(&moments, plan, load, stride: Self.momentCount * 4, children: .zero)
+        try move(&squares, plan, load, stride: Self.squareCount * 4, children: .zero)
+        try move(&restMoments, plan, load, stride: SplatModel.restCount * 4, children: .zero)
+        try move(&restSquares, plan, load, stride: Self.restSquareCount * 4, children: .zero)
+        try move(&motionMoments, plan, load, stride: Motion.floatCount * 4, children: .zero)
+        try move(&motionSquares, plan, load, stride: Motion.floatCount * 4, children: .zero)
         guard remembersDetail else
         {
             return
         }
-        try gatherHistory(&detail, plan, stride: MemoryLayout<DetailStatistics>.stride)
-        try gatherHistory(&probes, plan, stride: Self.probeStride)
+        try move(&detail, plan, load, stride: MemoryLayout<DetailStatistics>.stride, children: .zero)
+        try move(&probes, plan, load, stride: Self.probeStride, children: .zero)
     }
 
-    /// New splats start with zeros.
-    private func gatherHistory(_ buffer: inout MTLBuffer, _ plan: RebuildPlan, stride: Int) throws
+    /// With a `load`, the GPU only does it by the time its `wait` returns.
+    private func move(
+        _ buffer: inout MTLBuffer, _ plan: RebuildPlan, _ load: SplatGatherer.Load?, stride: Int, children: SplatGatherer.Children
+    ) throws
     {
-        try gather(&buffer, plan, stride: stride) { output, _, _ in memset(output, 0, stride) }
+        guard let load else
+        {
+            return try gather(&buffer, plan, stride: stride) { output, child, old in
+                switch children
+                {
+                case .zero: memset(output, 0, stride)
+                case .parent: output.copyMemory(from: old + Int(child.parent) * stride, byteCount: stride)
+                }
+            }
+        }
+        let target = try spares.take(length: max(plan.order.count * stride, 4))
+        try load.move(buffer, to: target, stride: stride, children: children)
+        // A later move may write to it, for the GPU does one after another.
+        spares.keep(buffer)
+        buffer = target
     }
 
     /// `child` writes the data of a new splat, and also gets the old buffer.

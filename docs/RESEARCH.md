@@ -91,6 +91,18 @@ memory would not have helped, since the pixels being blended already stay in reg
 | Stump | 34.7 s | 31.7 s | 27.16 | 27.15 |
 | Bonsai | 33.8 s | 29.1 s | 31.11 | 31.11 |
 
+### What the backward pass wastes
+
+The backward pass is the largest stage, so on 2026-12-30 temporary counters looked for work it could skip, at 7 steps from 50 to 900, one run each.
+
+| | Truck | Stump | Bonsai | Worth a change from |
+|---|---|---|---|---|
+| Splats visited in a tile that change none of its pixels | 12 to 22% | 1 to 9% | 6 to 10% | 30% |
+| Share of all atomic adds that go to the 1% of splats in the most tiles | 9 to 24% | 9 to 16% | 9 to 22% | 30% |
+
+So neither a list of useful pairs from the forward pass nor separate sums for large splats is likely to pay for itself. Where a splat does change
+a tile, it only reaches 6 to 19 of the 32 columns of 4 pixels, but smaller groups would need more atomic adds.
+
 ## Difficult photos
 
 | | What it does | What it could do for Gossamer | Catch | Status |

@@ -7,6 +7,7 @@ struct ReceiveShootView: View
     @State private var choosing = false
     @State private var receiver: ShootReceiver?
     @State private var folder: URL?
+    @State private var latestShoot: URL?
     @State private var status: [String: String] = [:]
 
     var body: some View
@@ -25,6 +26,10 @@ struct ReceiveShootView: View
                 Button("Choose Folder…") { choosing = true }
             }
             if let folder { Text(folder.path).foregroundStyle(.secondary).textSelection(.enabled) }
+            if let latestShoot
+            {
+                Button("Open Received Shoot in Finder") { NSWorkspace.shared.open(latestShoot) }
+            }
             List(status.keys.sorted(), id: \.self) { key in
                 LabeledContent(key, value: status[key] ?? "")
             }
@@ -37,7 +42,10 @@ struct ReceiveShootView: View
                 let directory = try result.get()
                 folder = directory
                 status = [:]
-                receiver = try ShootReceiver(folder: directory) { name, message in status[name] = message }
+                latestShoot = nil
+                receiver = try ShootReceiver(folder: directory, verified: { latestShoot = $0 }) { name, message in
+                    status[name] = message
+                }
             }
             catch { status["Receiver"] = error.localizedDescription }
         }

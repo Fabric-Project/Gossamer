@@ -4,6 +4,7 @@ import GossamerCapture
 import GossamerCore
 import UIKit
 import Network
+import os
 
 /// What the window shows and what its buttons do.
 @MainActor final class CaptureModel: ObservableObject
@@ -188,7 +189,13 @@ import Network
                 }
                 result = "Verified \(movies.count) recordings on \(receiver)"
             }
-            catch { result = "Transfer failed. \(error.localizedDescription)" }
+            catch
+            {
+                let failure = error as NSError
+                Logger(subsystem: "graphics.fabric.gossamer", category: "ingest")
+                    .error("[ingest] Send failed: \(failure.domain, privacy: .public) \(failure.code)")
+                result = "Transfer failed. \(error.localizedDescription)"
+            }
             guard let self, self.request == token else { return }
             self.request = nil
             self.transfer = nil

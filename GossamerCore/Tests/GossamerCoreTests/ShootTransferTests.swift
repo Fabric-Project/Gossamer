@@ -5,6 +5,16 @@ import Testing
 
 struct ShootTransferTests
 {
+    @Test func refusedAlternatePathIsNotARecordingFailure()
+    {
+        let refusal = NWError.posix(.ECONNREFUSED)
+        #expect(!ShootReceiver.shouldReport(refusal, hasManifest: false))
+        #expect(ShootReceiver.shouldReport(refusal, hasManifest: true))
+        #expect(ShootReceiver.shouldReport(NWError.posix(.ECONNRESET), hasManifest: true))
+        #expect(ShootReceiver.shouldReport(NWError.tls(-9846), hasManifest: false))
+        #expect(ShootReceiver.shouldReport(ShootError("Bad manifest"), hasManifest: false))
+    }
+
     @Test func resumeAndVerify() throws
     {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -45,7 +55,8 @@ extension ShootTransferTests
         let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let receiver = try ShootReceiver(folder: root, advertise: false) { _, _ in }
+        var verifiedFolders: [URL] = []
+        let receiver = try ShootReceiver(folder: root, advertise: false, verified: { verifiedFolders.append($0) }) { _, _ in }
         defer { receiver.stop() }
         for _ in 0..<100 where receiver.port == nil { try await Task.sleep(for: .milliseconds(20)) }
         let endpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: try #require(receiver.port))
@@ -63,8 +74,13 @@ extension ShootTransferTests
         try ShootStore.directory(folder)
         let partial = try ShootStore(folder, phone, ShootEntry(movie))
         try partial.append(bytes.prefix(57_001))
-        try await send(receiver.code)
-        try await send(receiver.code)
+        #expect(verifiedFolders.isEmpty)
+        for count in 1...2
+        {
+            try await send(receiver.code)
+            for _ in 0..<100 where verifiedFolders.count < count { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(verifiedFolders.map(\.path) == Array(repeating: folder.path, count: count))
+        }
         let files = try #require(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil))
         let received = files.compactMap { $0 as? URL }.filter { $0.lastPathComponent == "\(phone).mov" }
         #expect(received.count == 1)

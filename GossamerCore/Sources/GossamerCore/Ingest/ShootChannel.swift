@@ -1,6 +1,25 @@
 import Foundation
 import Network
 import Security
+import os
+
+enum ShootLog
+{
+    private static let logger = Logger(subsystem: "graphics.fabric.gossamer", category: "ingest")
+
+    // Keep pairing codes, file paths and device names out of public logs.
+    static func note(_ message: String)
+    {
+        logger.notice("[ingest] \(message, privacy: .public)")
+    }
+
+    static func describe(_ error: any Error) -> String
+    {
+        if let network = error as? NWError { return network.debugDescription }
+        let failure = error as NSError
+        return "\(failure.domain) \(failure.code)"
+    }
+}
 
 /// One connection per phone. Length-prefixed JSON control frames alternate with exact-length movie payloads.
 final class ShootChannel: Sendable
@@ -22,18 +41,39 @@ final class ShootChannel: Sendable
         return parameters
     }
 
-    init(_ connection: NWConnection)
+    private let tag: String
+
+    func log(_ message: String)
     {
+        ShootLog.note("\(tag) · \(message)")
+    }
+
+    init(_ connection: NWConnection, role: String)
+    {
+        let tag = "\(role) \(UUID().uuidString.prefix(6))"
+        self.tag = tag
+        ShootLog.note("\(tag) · Starting TLS")
         self.connection = connection
         let queue = DispatchQueue(label: "graphics.fabric.gossamer.ingest")
         timeout = DispatchSource.makeTimerSource(queue: queue)
-        timeout.setEventHandler { connection.cancel() }
+        timeout.setEventHandler {
+            ShootLog.note("\(tag) · Transfer timed out")
+            connection.cancel()
+        }
         timeout.schedule(deadline: .now() + 30)
         timeout.resume()
         // TLS authentication failures can enter waiting instead of failed. Retrying
         // the same key cannot resolve that, so unblock outstanding reads and writes.
         connection.stateUpdateHandler = { [weak connection] state in
-            if case .waiting(.tls) = state { connection?.cancel() }
+            switch state
+            {
+            case .ready: ShootLog.note("\(tag) · TLS ready")
+            case .failed(let error): ShootLog.note("\(tag) · Failed: \(error)")
+            case .waiting(let error):
+                ShootLog.note("\(tag) · Waiting: \(error)")
+                if case .tls = error { connection?.cancel() }
+            default: break
+            }
         }
         queue.asyncAfter(deadline: .now() + 25) { [weak connection] in
             guard let connection, connection.state != .ready else { return }

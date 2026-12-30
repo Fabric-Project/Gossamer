@@ -32,10 +32,11 @@ public enum ShootTransfer
     ) async throws
     {
         guard valid(code), !movies.isEmpty else { throw ShootError("Check the pairing code and recordings.") }
+        ShootLog.note("Preparing \(movies.count) recordings")
         progress("Checking \(movies.count) recordings…")
         let entries = try movies.map(ShootEntry.init)
         try Task.checkCancellation()
-        let channel = ShootChannel(NWConnection(to: endpoint, using: ShootChannel.parameters(code)))
+        let channel = ShootChannel(NWConnection(to: endpoint, using: ShootChannel.parameters(code)), role: "Sender")
         defer { channel.close() }
         try await withTaskCancellationHandler {
             progress("Connecting…")
@@ -44,6 +45,7 @@ public enum ShootTransfer
             {
                 let offset = try await channel.receive(Int64.self)
                 guard (0...entry.bytes).contains(offset) else { throw ShootError("Invalid resume offset.") }
+                channel.log("Sending take \(entry.number), \(entry.bytes) bytes, offset \(offset)")
                 let file = try FileHandle(forReadingFrom: movie.url)
                 defer { try? file.close() }
                 try file.seek(toOffset: UInt64(offset))
@@ -60,6 +62,7 @@ public enum ShootTransfer
                     report.update(entry, sent, progress)
                 }
                 guard try await channel.receive(UUID.self) == entry.take else { throw ShootError("Missing confirmation.") }
+                channel.log("Mac confirmed take \(entry.number)")
             }
             // Let the receiver know the last receipt arrived before it closes the connection.
             try await channel.send(true)
@@ -69,7 +72,7 @@ public enum ShootTransfer
     static func receive(
         _ manifest: ShootManifest, into root: URL, over channel: ShootChannel,
         progress: @escaping @Sendable (String) -> Void
-    ) async throws
+    ) async throws -> URL
     {
         guard !manifest.movies.isEmpty, manifest.name.utf8.count <= 512,
             Set(manifest.movies.map(\.take)).count == manifest.movies.count else { throw ShootError("Invalid shoot manifest.") }
@@ -81,6 +84,7 @@ public enum ShootTransfer
         {
             try Task.checkCancellation()
             let store = try ShootStore(folder, manifest.phone, entry)
+            channel.log("Receiving take \(entry.number), \(entry.bytes) bytes, offset \(store.offset)")
             try await channel.send(store.offset)
             var report = Reporter()
             while store.offset < entry.bytes
@@ -90,9 +94,11 @@ public enum ShootTransfer
                 report.update(entry, store.offset, progress)
             }
             try store.finish()
+            channel.log("Verified take \(entry.number) by SHA-256")
             try await channel.send(entry.take)
         }
         _ = try await channel.receive(Bool.self)
+        return folder
     }
 
     private struct Reporter

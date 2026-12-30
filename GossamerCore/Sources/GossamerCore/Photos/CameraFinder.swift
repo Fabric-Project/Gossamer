@@ -157,6 +157,7 @@ public final class CameraFinder
         show(guesses, [])
         let found = try refiner.refine(
             shots(photos, rigs, sensed), pairs: pairs, bends: true, count: settings.matches, retries: poses == nil ? settings.retries : 0,
+            keepsGroups: videos != nil, // Cameras of the same moment may stand on opposite sides, and none can be done without.
             progress: placing, watch: { cameras, points in show(infos.indices.compactMap { i in cameras[i].map { (i, $0) } }, points) }
         ) { try photos.resized(Array(infos.indices), longestSide: self.settings.matchingSize, $0) }
         timings += refiner.timings

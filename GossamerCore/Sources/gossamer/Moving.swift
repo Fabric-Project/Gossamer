@@ -39,7 +39,16 @@ func makeMovingSplat(_ arguments: [String]) throws
     let job = try MovieJob(device: device, movies: movies, cameraModel: URL(fileURLWithPath: model), settings: settings, known: known)
     let seconds = MovieJob.estimate(movies: movies, settings: settings)
     print(String(format: "%d frames at %.2f per second, estimated %.0f s", job.frameCount, job.frameRate, seconds))
-    let found = try job.findCameras()
+    let found: Reconstruction
+    do
+    {
+        found = try job.findCameras()
+    }
+    catch
+    {
+        job.log.forEach { print("  " + $0) }
+        throw error
+    }
     printCameras(found, try movies.stills(at: 0), Date().timeIntervalSince(start))
     if let path = values["--cameras"]
     {

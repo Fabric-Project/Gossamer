@@ -17,6 +17,8 @@ final class CameraRefinement
     let bends: Bool
     /// Whether all photos know from the start where they were taken
     let isPosed: Bool
+    /// Whether sets of photos that see too little of each other all stay
+    let keepsGroups: Bool
     /// The approximate cameras this began with
     let startCameras: [Camera?]
     let report: (Double) throws -> Void
@@ -53,7 +55,7 @@ final class CameraRefinement
     var looseCount = 0
 
     init(
-        _ layout: PhotoLayout, pairs: [(Int, Int)], bends: Bool, report: @escaping (Double) throws -> Void,
+        _ layout: PhotoLayout, pairs: [(Int, Int)], bends: Bool, keepsGroups: Bool, report: @escaping (Double) throws -> Void,
         watch: (([Camera?], [ColmapScene.Point]) -> Void)?
     )
     {
@@ -62,6 +64,7 @@ final class CameraRefinement
         self.bends = bends
         self.report = report
         self.watch = watch
+        self.keepsGroups = keepsGroups
         isPosed = layout.shots.allSatisfy { $0.sensed?.pose != nil }
         startCameras = layout.shots.map(\.start)
         cameras = startCameras

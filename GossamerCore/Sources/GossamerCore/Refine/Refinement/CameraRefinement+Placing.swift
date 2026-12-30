@@ -45,7 +45,7 @@ extension CameraRefinement
         try solve(Array(Self.exactRounds.suffix(1)), until: 1e-5, shifts: true, share: 0.95...1)
         logTurns()
         // The phone knows where parts are that see too little of each other.
-        let dropped = try release(limit: 2, keepsGroups: isPosed)
+        let dropped = try release(limit: 2, keepsGroups: isPosed || keepsGroups)
         if dropped > 0
         {
             log.append("released \(dropped) photos")

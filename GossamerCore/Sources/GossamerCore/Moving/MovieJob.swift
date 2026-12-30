@@ -126,12 +126,14 @@
                 return known
             }
             let seconds = (0..<frameCount).map { settings.start + Double($0) / frameRate }
-            let found = try withoutActuallyEscaping(report) { report in
+            // Also if it fails, for then it is what tells why.
+            defer {
+                timings = finder.timings
+                log = finder.log
+            }
+            return try withoutActuallyEscaping(report) { report in
                 try finder.findPaths(movies, at: seconds) { try self.report(.findingCameras, $0, to: report) }
             }
-            timings = finder.timings
-            log = finder.log
-            return found
         }
 
         /// Cameras from a file are compared with the empty rooms first. Those that were found here fit already.

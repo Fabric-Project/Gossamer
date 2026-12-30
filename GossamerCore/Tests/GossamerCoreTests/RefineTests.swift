@@ -365,6 +365,25 @@ import simd
         }
     }
 
+    /// Real photos in two halves that are never compared, as cameras on opposite sides of a stage see nothing in common.
+    @Test(arguments: [false, true]) func keepsHalvesThatShareNothing(keepsGroups: Bool) throws
+    {
+        let scene = try ColmapScene(folder: Self.folder, images: "images", holdOut: false)
+        let views = (0..<12).map { scene.train[$0] }
+        let processor = try ImageProcessor(gpu: GPU(device: MTLCreateSystemDefaultDevice()!))
+        let shots = views.map { CameraRefiner.Shot(url: $0.url, start: $0.camera, guess: $0.camera) }
+        let pairs: [(Int, Int)] = (0..<12).flatMap { i in
+            let halfEnd = i < 6 ? 6 : 12
+            return (i + 1..<halfEnd).map { (i, $0) }
+        }
+        let refiner = try CameraRefiner(device: MTLCreateSystemDefaultDevice()!)
+        let result = try refiner.refine(shots, pairs: pairs, bends: false, keepsGroups: keepsGroups) { body in
+            let images = try views.map { try processor.upload(try Photo(contentsOf: $0.url)) }
+            try body(images.enumerated().map { ($0.offset, $0.element) })
+        }
+        #expect(result.leftOut.count == (keepsGroups ? 0 : 6), "\(refiner.log)")
+    }
+
     /// Real photos, made brighter, darker, warmer and cooler by known amounts, as an automatic camera would.
     @Test func measuresExposureAndWhiteBalance() throws
     {

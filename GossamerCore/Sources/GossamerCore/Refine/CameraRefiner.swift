@@ -47,9 +47,9 @@ public final class CameraRefiner
     /// Photos without a camera are placed one group after another, from the points that already placed photos agree on.
     /// Only `pairs` of photos are compared. `load` passes on the photos at the size of their cameras, a few at a time.
     /// With `bends`, also finds how the lenses distort. Photos that end up apart from the rest are placed again up to `retries`
-    /// times. `watch` sees the cameras and points as they improve.
+    /// times, or stay if they hold together by themselves and `keepsGroups` is on. `watch` sees the cameras and points as they improve.
     func refine(
-        _ shots: [Shot], pairs: [(Int, Int)], bends: Bool, count: MatchCount = .fast, retries: Int = 1,
+        _ shots: [Shot], pairs: [(Int, Int)], bends: Bool, count: MatchCount = .fast, retries: Int = 1, keepsGroups: Bool = false,
         progress report: @escaping (Double) throws -> Void = { _ in }, watch: (([Camera?], [ColmapScene.Point]) -> Void)? = nil,
         load: (([(photo: Int, image: PixelImage)]) throws -> Void) throws -> Void
     ) throws -> Result
@@ -59,7 +59,7 @@ public final class CameraRefiner
         {
             shots[index].start = start
         }
-        let refinement = CameraRefinement(PhotoLayout(shots), pairs: pairs, bends: bends, report: report, watch: watch)
+        let refinement = CameraRefinement(PhotoLayout(shots), pairs: pairs, bends: bends, keepsGroups: keepsGroups, report: report, watch: watch)
         defer {
             timings = refinement.timings
             log = refinement.log

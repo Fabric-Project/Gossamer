@@ -160,6 +160,13 @@ extension CameraRefinement
         }
         let groups = CameraRefiner.rigidGroups(layout.members.count, seen)
         let firm = (keepsGroups ? groups : Array(groups.prefix(1))).reduce(into: Set<Int>()) { $0.formUnion($1) }
+        if keepsGroups, groups.count > 1
+        {
+            let others = groups.dropFirst().reduce(into: Set<Int>()) { $0.formUnion($1) }
+            let shared = seen.count { !groups[0].isDisjoint(with: $0) && !others.isDisjoint(with: $0) }
+            let sizes = groups.map { "\($0.count)" }.joined(separator: ", ")
+            log.append("\(groups.count) sets hold together by themselves, of \(sizes) photos, tied by \(shared) points")
+        }
         let loose = cameras.indices.filter { cameras[$0] != nil && !firm.contains(layout.groupOf[$0]) }
         guard !loose.isEmpty else
         {

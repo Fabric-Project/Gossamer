@@ -7,8 +7,7 @@ moment, and get one that moves.
 
 Gossamer is a native app written in Swift and Metal.
 
-<img width="1556" height="1233" alt="image" src="https://github.com/user-attachments/assets/fea29cb2-3de1-4b91-9d31-9f1a57f811fc" />
-
+<img width="1797" height="1292" alt="image" src="https://github.com/user-attachments/assets/700cb5a1-5346-4379-ae2a-dd0078a7b3c0" />
 
 ## Features
 

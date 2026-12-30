@@ -41,7 +41,7 @@ import simd
 
     /// `bends` is per cut. Every third photo starts without a camera.
     private static func refine(
-        _ places: [Place], _ cuts: [Cut], fisheye: Fisheye?, using random: inout SeededRandom,
+        _ places: [Place], _ cuts: [Cut], fisheye: Fisheye?, using random: inout SeededRandom, overlaps: Bool = false,
         bend: @Sendable (Cut, SIMD3<Float>) -> SIMD3<Float>?
     ) throws -> CameraRefiner.Result
     {
@@ -64,7 +64,7 @@ import simd
         let pairs = shots.indices.flatMap { a in
             shots.indices.filter { $0 > a && shots[$0].rig != shots[a].rig }.map { (a, $0) }
         }
-        return try CameraRefiner(device: device).refine(shots, pairs: pairs, bends: true) { body in
+        return try CameraRefiner(device: device).refine(shots, pairs: pairs, bends: true, overlaps: overlaps) { body in
             try body(images.enumerated().map { ($0.offset, $0.element) })
         }
     }
@@ -93,6 +93,19 @@ import simd
         let result = try Self.refine(places, cuts, fisheye: nil, using: &random) { $1 }
         Self.check(result, places, cuts, degrees: 0.1)
         #expect(result.views.allSatisfy { $0.camera.focal == SIMD2(repeating: cuts[0].focal) }, "what is known exactly stays")
+    }
+
+    /// Matching the photos without a camera while the others are solved for only saves time.
+    @Test func overlappingStagesChangesNothing() throws
+    {
+        let results = try [false, true].map { overlaps -> CameraRefiner.Result in
+            var random = SeededRandom(state: 31)
+            let places = Self.places(6, turn: 3, using: &random)
+            return try Self.refine(places, Panorama.cuts(width: 1200), fisheye: nil, using: &random, overlaps: overlaps) { $1 }
+        }
+        #expect(results[0].photos == results[1].photos)
+        #expect(results[0].views.map(\.camera.translation) == results[1].views.map(\.camera.translation))
+        #expect(results[0].points.map(\.position) == results[1].points.map(\.position))
     }
 
     @Test func findsFisheyeCamerasAndTheirLens() throws

@@ -30,6 +30,8 @@ final class CameraRefinement
     var features: [Features] = []
     /// Per pair, all that look alike, whether or not cameras agree
     var candidates: [[FeatureMatcher.Match]] = []
+    /// Until these are done, only their job may use the GPU.
+    var lateMatches: LateMatches?
     /// As last solved, to look at
     var points: [ColmapScene.Point] = []
 
@@ -74,9 +76,10 @@ final class CameraRefinement
     }
 
     /// Finds all cameras, once `findFeatures` and `findCandidates` are done.
-    func solveAll(retries: Int) throws -> CameraRefiner.Result
+    func solveAll(gpu: GPU, retries: Int) throws -> CameraRefiner.Result
     {
         try solveStartingCameras()
+        try addLateMatches(gpu: gpu)
         try placeAll(retries: retries)
         return try makeResult()
     }

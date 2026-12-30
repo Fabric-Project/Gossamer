@@ -2,13 +2,23 @@ import simd
 
 extension CameraRefinement
 {
-    /// `load` passes on the photos at the size of their cameras, a few at a time.
-    func findFeatures(gpu: GPU, limit: Int, load: (([(photo: Int, image: PixelImage)]) throws -> Void) throws -> Void) throws
+    /// `load` passes on the photos at the size of their cameras, a few at a time. It is not needed if `found` already has their features.
+    func findFeatures(
+        gpu: GPU, limit: Int, found: BackgroundJob<[Features]>? = nil,
+        load: (([(photo: Int, image: PixelImage)]) throws -> Void) throws -> Void
+    ) throws
     {
-        let finder = try FeatureFinder(gpu: gpu)
-        try load { batch in
-            try progress(0.2 * Double(features.count) / Double(layout.shots.count))
-            features += try finder.find(batch.map(\.image), limit: limit)
+        if let found = try found?.valueUnlessFailed()
+        {
+            features = found
+        }
+        else
+        {
+            let finder = try FeatureFinder(gpu: gpu)
+            try load { batch in
+                try progress(0.2 * Double(features.count) / Double(layout.shots.count))
+                features += try finder.find(batch.map(\.image), limit: limit)
+            }
         }
         precondition(features.count == layout.shots.count)
         // From here on, details of fisheye photos are where they are in the whole photo.
@@ -21,11 +31,43 @@ extension CameraRefinement
         lap("features")
     }
 
-    func findCandidates(gpu: GPU) throws
+    /// With `overlaps`, pairs that the first solve has no use for go to `lateMatches`.
+    func findCandidates(gpu: GPU, overlaps: Bool) throws
     {
-        candidates = try FeatureMatcher(gpu: gpu, features: features).match(pairs) { try progress(0.2 + 0.4 * $0) }
+        let matcher = try FeatureMatcher(gpu: gpu, features: features)
+        let late = overlaps ? pairs.indices.filter { !isPlaced(pairs[$0]) } : []
+        candidates = [[FeatureMatcher.Match]](repeating: [], count: pairs.count)
+        let early = late.isEmpty ? Array(pairs.indices) : pairs.indices.filter { isPlaced(pairs[$0]) }
+        setCandidates(of: early, try matcher.match(early.map { pairs[$0] }) { try progress(0.2 + 0.4 * $0) })
+        lap("matching")
+        guard !late.isEmpty else
+        {
+            gpu.forget()
+            return
+        }
+        let latePairs = late.map { pairs[$0] }
+        lateMatches = LateMatches(pairs: late, matcher: matcher, job: BackgroundJob { try matcher.match(latePairs) })
+    }
+
+    /// Waits for the matches that were left for later.
+    func addLateMatches(gpu: GPU) throws
+    {
+        guard let late = lateMatches else
+        {
+            return
+        }
+        setCandidates(of: late.pairs, try late.job.valueUnlessFailed() ?? late.matcher.match(late.pairs.map { pairs[$0] }))
+        lateMatches = nil
         gpu.forget()
         lap("matching")
+    }
+
+    private func setCandidates(of some: [Int], _ found: [[FeatureMatcher.Match]])
+    {
+        for (pair, matches) in zip(some, found)
+        {
+            candidates[pair] = matches
+        }
     }
 
     /// Updates `idealPositions` after lenses changed.

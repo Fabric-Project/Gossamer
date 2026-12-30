@@ -237,6 +237,16 @@ splats are therefore cut into slices, which blend in parallel and are then joine
 All views of a step are drawn side by side, and so are their backward passes, or the GPU would wait for the last tiles of each view.
 That took Truck from 20.8 to 18.5 s and Stump from 24.9 to 22.6 s, for up to 0.3 GB more memory. Slices of 128 splats are no faster.
 
+The GPU waits while the CPU splits and prunes splats. Most of that time went into new memory, which the system provides page by page, so Macs
+use the old buffers again (`SpareBuffers`), for up to about 1 GB more memory. iPhones don't. What a restructure resets is no longer copied
+first, and the memory for detail is given back after the last one.
+
+## Where the time for cameras goes
+
+On Macs with 16 GB or more, photo details are found while the network runs, and photos without a camera are matched while the first cameras are
+solved for (`StageOverlap`, `BackgroundJob`). The idea is from [Plinth](https://github.com/lanxinger/plinth-splat). The cameras come out the same
+to the last bit. If a job in the background fails, its work is done again on its own. Little is gained while other programs keep the GPU busy.
+
 ## Tests
 
 The camera tests take far more than 10 minutes unoptimized, so run them all optimized, which takes a few minutes:

@@ -40,54 +40,6 @@ func initialSplats(_ points: [ColmapScene.Point], box: Bool = true) -> [Splat]
     return mortonOrder(splats.map(\.position)).map { splats[$0] }
 }
 
-/// Indices along a space-filling curve, so that splats close in space are close in memory.
-func mortonOrder(_ positions: [SIMD3<Float>]) -> [Int]
-{
-    let low = positions.reduce(SIMD3(repeating: .infinity)) { simd_min($0, $1) }
-    let high = positions.reduce(SIMD3(repeating: -.infinity)) { simd_max($0, $1) }
-    let scale = Float((1 << 21) - 1) / simd_max(high - low, SIMD3(repeating: 1e-20))
-    func spread(_ value: UInt64) -> UInt64
-    { // Two zero bits after each of the 21 low bits
-        var x = value
-        x = (x | x << 32) & 0x1f00000000ffff
-        x = (x | x << 16) & 0x1f0000ff0000ff
-        x = (x | x << 8) & 0x100f00f00f00f00f
-        x = (x | x << 4) & 0x10c30c30c30c30c3
-        return (x | x << 2) & 0x1249249249249249
-    }
-    let codes = positions.map { p in
-        let q = (p - low) * scale
-        return spread(UInt64(q.x)) | spread(UInt64(q.y)) << 1 | spread(UInt64(q.z)) << 2
-    }
-    // Radix sort, 11 bits at a time.
-    var order = Array(codes.indices)
-    var other = order
-    for shift in stride(from: UInt64(0), to: 63, by: 11)
-    {
-        var starts = [Int](repeating: 0, count: 2049)
-        for code in codes
-        {
-            starts[Int(code >> shift & 2047) + 1] += 1
-        }
-        if starts.contains(codes.count)
-        {
-            continue
-        } // All digits equal
-        for k in 0..<2048
-        {
-            starts[k + 1] += starts[k]
-        }
-        for i in order
-        {
-            let digit = Int(codes[i] >> shift & 2047)
-            other[starts[digit]] = i
-            starts[digit] += 1
-        }
-        swap(&order, &other)
-    }
-    return order
-}
-
 /// Mean squared distance of each point to its 3 nearest others.
 func meanSquaredNeighborDistances(_ points: [SIMD3<Float>]) -> [Float]
 {

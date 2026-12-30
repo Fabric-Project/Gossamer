@@ -48,7 +48,16 @@ struct SessionView: View
         case .leading: ownSession
         case .following: joinedSession
         }
-        if model.part != .alone { SendShootSection(model: model) }
+        if model.part == .following
+        {
+            Section("Send Shoot to Mac") {
+                Toggle("Let the lead send my takes", isOn: $model.allowsTransfer)
+                    .disabled(model.sending)
+                Text("Only allow a trusted lead to choose where your original recordings go.")
+                if let status = model.transferStatus { Text(status) }
+                if model.sending { Button("Cancel My Transfer", role: .destructive, action: model.cancelTransfer) }
+            }
+        }
         if model.part != .alone, !model.phones.isEmpty
         {
             Section("Connected") {

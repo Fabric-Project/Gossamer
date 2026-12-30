@@ -60,6 +60,13 @@ extension ShootTransferTests
         defer { receiver.stop() }
         for _ in 0..<100 where receiver.port == nil { try await Task.sleep(for: .milliseconds(20)) }
         let endpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: try #require(receiver.port))
+        #expect(ShootTransfer.scannedCode(ShootTransfer.qrPayload(receiver.code)) == receiver.code)
+        #expect(ShootTransfer.scannedCode(receiver.code) == nil)
+        #expect(ShootTransfer.scannedCode(ShootTransfer.qrPayload("bad")) == nil)
+        do { try await ShootTransfer.pair(to: endpoint, code: ShootTransfer.newCode()); Issue.record("Wrong key paired") } catch {}
+        try await ShootTransfer.pair(to: endpoint, code: receiver.code)
+        #expect(verifiedFolders.isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
         let source = root.appending(path: "source.mov")
         let bytes = Data(repeating: 31, count: 2_100_001)
         try bytes.write(to: source)

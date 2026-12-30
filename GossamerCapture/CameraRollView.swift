@@ -10,10 +10,9 @@ struct CameraRollView: View
     {
         NavigationStack {
             List {
+                if model.part != .following { SendShootSection(model: model) }
                 section("Splats", model.splats)
                 section("Captures", model.takes)
-            }
-            .overlay {
                 if model.latest == nil
                 {
                     EmptyNote(title: "No Captures", symbol: "photo.on.rectangle", reason: "What you record appears here.")

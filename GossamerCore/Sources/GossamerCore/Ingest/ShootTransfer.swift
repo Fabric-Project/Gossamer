@@ -7,6 +7,7 @@ struct ShootManifest: Codable, Sendable
     let phone: UUID
     let name: String
     let movies: [ShootEntry]
+    var pairing: UUID? = nil
 }
 
 public enum ShootTransfer
@@ -24,6 +25,30 @@ public enum ShootTransfer
     public static func valid(_ code: String) -> Bool
     {
         code.count == 16 && code.allSatisfy { alphabet.contains($0) }
+    }
+
+    private static let qrPrefix = "gossamer-ingest:v1:"
+
+    public static func qrPayload(_ code: String) -> String { qrPrefix + code }
+
+    public static func scannedCode(_ payload: String) -> String?
+    {
+        guard payload.hasPrefix(qrPrefix) else { return nil }
+        let code = String(payload.dropFirst(qrPrefix.count))
+        return valid(code) ? code : nil
+    }
+
+    public static func pair(to endpoint: NWEndpoint, code: String) async throws
+    {
+        guard valid(code) else { throw ShootError("Check the pairing code.") }
+        let channel = ShootChannel(NWConnection(to: endpoint, using: ShootChannel.parameters(code)), role: "Pairing")
+        defer { channel.close() }
+        try await withTaskCancellationHandler {
+            let challenge = UUID()
+            try await channel.send(ShootManifest(shoot: UUID(), phone: UUID(), name: "", movies: [], pairing: challenge))
+            guard try await channel.receive(UUID.self) == challenge else { throw ShootError("Pairing failed.") }
+            try await channel.send(true)
+        } onCancel: { channel.close() }
     }
 
     public static func send(

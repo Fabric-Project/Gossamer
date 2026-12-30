@@ -74,6 +74,13 @@ import Network
             {
                 try await withTaskCancellationHandler {
                     let manifest = try await channel.receive(ShootManifest.self)
+                    if let pairing = manifest.pairing, manifest.movies.isEmpty
+                    {
+                        try await channel.send(pairing)
+                        _ = try await channel.receive(Bool.self)
+                        if !stopped { report("Pairing", "iPhone paired") }
+                        return
+                    }
                     let camera = "\(manifest.name.prefix(40)) · \(manifest.phone.uuidString.prefix(6))"
                     label = camera
                     channel.log("Received manifest for \(manifest.movies.count) recordings")

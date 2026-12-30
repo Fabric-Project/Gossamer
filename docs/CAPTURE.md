@@ -305,10 +305,11 @@ shutters aren't matched.
 
 ## Send Shoot to Mac
 
-1. Open **File → Receive Shoot** in Gossamer on the Mac. Choose the destination folder and leave the receiver window open. Each start creates a fresh pairing code.
-2. On each follower, join the session and open **Session → Let the lead send my takes**. Enable it only for a trusted lead. Permission lasts for this session. The lead chooses the destination for all participating phones.
-3. After the last take finishes saving, open **Session** on the lead. Select the advertised Mac, enter its code and check the number of participating followers. Tap **Send Entire Shoot** once.
-4. Keep Capture open on every phone. Check each phone's result on the lead and the verified counts on the Mac before ending the session. Four phones with five takes each should show five recordings from each of four cameras. A phone that missed a take or disconnected can have fewer. A disconnected phone does not receive commands.
+1. Open **File → Receive Shoot** in Gossamer on the Mac. Choose the destination folder and leave the receiver window open. Each start creates a fresh pairing code. Click **Show QR Code**. Only show it to trusted people. Anyone who can read it can send files while this receiver is running.
+2. Capture shows an in-app notice when a receiver appears. On the lead iPhone, open **Camera Roll**, choose the Mac if several are available, then **Scan Mac QR Code**. You can also enter or paste the code shown below the QR. “Paired” means the receiver proved it has the same key. The phone reconnects for the actual transfer. Start a session before recording, even for one phone.
+3. On each follower, join the session and open **Session → Let the lead send my takes**. Enable it only for a trusted lead. Permission lasts for this session. The lead chooses the destination for all participating phones.
+4. After the last take finishes saving, open **Camera Roll** on the lead. Check the Mac and number of participating followers. Tap **Send Shoot to Mac** once.
+5. Keep Capture open on every phone. Check each phone's result on the lead and the verified counts on the Mac before ending the session. Four phones with five takes each should show five recordings from each of four cameras. A phone that missed a take or disconnected can have fewer. A disconnected phone does not receive commands.
 
 The active session includes movies saved locally since that phone started or joined the session. Ending the session, leaving, or restarting Capture clears this selection. Camera Roll sharing remains available for older recordings. Originals remain on each phone.
 

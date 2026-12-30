@@ -129,6 +129,11 @@ import os
     private var transfer: Task<Void, Never>?
     private var request: UUID?
     private var recordings: [ShootMovie] = []
+    var recordingCount: Int
+    {
+        let saved = Set(takes.map(\.url.lastPathComponent))
+        return recordings.count { saved.contains($0.url.lastPathComponent) }
+    }
     private var activeShoot: UUID? { (session ?? joined?.session).flatMap { UUID(uuidString: $0.id) } }
 
     private func resetTransfer()
@@ -139,8 +144,97 @@ import os
         allowsTransfer = false
     }
 
-    func sendShoot(to receiver: String, code: String)
+    private var receiverBrowser: NWBrowser?
+    @Published private(set) var receivers: [String] = []
+    @Published private(set) var pairedMac: String?
+    @Published private(set) var pairingIssue: String?
+    @Published private(set) var pairing: Task<Void, Never>?
+    private var pairedCode: String?
+
+    var macStatus: String?
     {
+        if sending { return "Sending to Mac" }
+        guard part != .following else { return nil }
+        if let pairedMac { return "Paired · \(pairedMac)" }
+        return receivers.isEmpty ? nil : "Mac available"
+    }
+
+    func browseReceivers()
+    {
+        guard receiverBrowser == nil else { return }
+        let parameters = NWParameters.tcp
+        parameters.includePeerToPeer = true
+        let browser = NWBrowser(for: .bonjour(type: ShootTransfer.service, domain: "local."), using: parameters)
+        browser.browseResultsChangedHandler = { [weak self] results, _ in
+            let names: Set<String> = Set(results.compactMap { result in
+                if case .service(let name, _, _, _) = result.endpoint { return name }
+                return nil
+            })
+            Task { @MainActor in
+                guard let self else { return }
+                let newlyAvailable = names.subtracting(self.receivers)
+                self.receivers = names.sorted()
+                if let paired = self.pairedMac, !names.contains(paired) { self.unpair() }
+                if let name = newlyAvailable.sorted().first, self.part != .following,
+                   self.pairedMac == nil, !self.isBusy, self.notice == nil
+                {
+                    self.tell("\(name) is ready to receive. Pair in Camera Roll.")
+                }
+            }
+        }
+        browser.stateUpdateHandler = { [weak self] state in
+            if case .failed(let error) = state
+            {
+                Task { @MainActor in
+                    self?.unpair()
+                    self?.receivers = []
+                    self?.receiverBrowser = nil
+                    self?.pairingIssue = error.localizedDescription
+                }
+            }
+        }
+        pairingIssue = nil
+        receiverBrowser = browser
+        browser.start(queue: .main)
+    }
+
+    func unpair()
+    {
+        pairing?.cancel()
+        pairing = nil
+        pairedMac = nil
+        pairedCode = nil
+        pairingIssue = nil
+    }
+
+    func pair(_ receiver: String, code: String)
+    {
+        guard receivers.contains(receiver), !transferring, part != .following else { return }
+        unpair()
+        pairing = Task { [weak self] in
+            do
+            {
+                let endpoint = NWEndpoint.service(name: receiver, type: ShootTransfer.service, domain: "local.", interface: nil)
+                try await ShootTransfer.pair(to: endpoint, code: code)
+                guard !Task.isCancelled, let self else { return }
+                if self.receivers.contains(receiver)
+                {
+                    self.pairedMac = receiver
+                    self.pairedCode = code
+                }
+            }
+            catch
+            {
+                guard !Task.isCancelled else { return }
+                self?.pairingIssue = "Couldn’t pair. Check the Mac and its current code."
+            }
+            self?.pairing = nil
+        }
+    }
+
+    func sendShoot()
+    {
+        guard let receiver = pairedMac, let code = pairedCode else { return }
         guard part == .leading, let shoot = activeShoot, !transferring, !isBusy, !hasTake else { return }
         let command = ShootCommand.send(shoot: shoot, receiver: receiver, code: code)
         rig?.broadcast(command)
@@ -250,6 +344,7 @@ import os
             settings = RigSettings.tests.first ?? settings
         #endif
         connect()
+        browseReceivers()
         await startCameras()
         #if DEBUG // To test on a phone from a Mac: makes a splat of the latest take
             if ProcessInfo.processInfo.environment["GOSSAMER_SPLAT"] != nil

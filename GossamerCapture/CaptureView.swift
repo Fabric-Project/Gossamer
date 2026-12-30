@@ -73,7 +73,7 @@ struct CaptureView: View
         Button(action: openSession) {
             StatusPanel(
                 lens: model.cameras?.lenses.first, frameRate: model.cameras?.frameRate, notes: notes, session: model.summary,
-                phones: model.phones)
+                mac: model.macStatus, phones: model.phones)
         }
         .buttonStyle(.plain).accessibilityHint("Opens the session")
     }

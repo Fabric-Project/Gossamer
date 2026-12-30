@@ -1,9 +1,11 @@
+import CoreImage.CIFilterBuiltins
 import GossamerCore
 import SwiftUI
 import UniformTypeIdentifiers
 
 struct ReceiveShootView: View
 {
+    @State private var showingCode = false
     @State private var choosing = false
     @State private var receiver: ShootReceiver?
     @State private var folder: URL?
@@ -16,8 +18,9 @@ struct ReceiveShootView: View
             Text("Receive Shoot").font(.title).bold()
             if let receiver
             {
-                Text("On the lead iPhone, open Session, choose this Mac and enter this code. Keep Capture open on every phone.")
-                Text(receiver.code).font(.title.monospaced()).textSelection(.enabled)
+                Text("On the lead iPhone, open Camera Roll and scan this Mac’s QR code. Keep the code private.")
+                Button("Show QR Code") { showingCode = true }
+                    .popover(isPresented: $showingCode) { PairingCode(code: receiver.code) }
                 Button("Stop Receiving", role: .destructive, action: stop)
             }
             else
@@ -66,5 +69,36 @@ struct ReceiveShootButton: View
     var body: some View
     {
         Button("Receive Shoot…") { openWindow(id: "receive-shoot") }
+    }
+}
+
+private struct PairingCode: View
+{
+    let code: String
+
+    private static let context = CIContext()
+
+    private var qrImage: CGImage?
+    {
+        let generator = CIFilter.qrCodeGenerator()
+        generator.message = Data(ShootTransfer.qrPayload(code).utf8)
+        guard let output = generator.outputImage else { return nil }
+        return Self.context.createCGImage(output, from: output.extent)
+    }
+
+    var body: some View
+    {
+        VStack {
+            if let image = qrImage
+            {
+                Image(decorative: image, scale: 1)
+                    .interpolation(.none).resizable()
+                    .frame(width: CGFloat(image.width * 8), height: CGFloat(image.height * 8))
+                    .padding(32).background(.white)
+            }
+            Text("Or enter this code on the lead iPhone")
+            Text(code).font(.title.monospaced()).textSelection(.enabled)
+        }
+        .padding()
     }
 }

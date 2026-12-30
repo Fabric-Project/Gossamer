@@ -10,6 +10,7 @@ struct StatusPanel: View
     /// What this phone lacks
     let notes: [String]
     let session: SessionSummary?
+    let mac: String?
     let phones: [(id: String, status: RigStatus)]
 
     var body: some View
@@ -20,6 +21,7 @@ struct StatusPanel: View
                 camera(lens)
             }
             ForEach(notes, id: \.self) { Text($0) }
+            if let mac { Label(mac, systemImage: "desktopcomputer").lineLimit(1) }
             if let session
             {
                 Divider().overlay(.white.opacity(0.4))

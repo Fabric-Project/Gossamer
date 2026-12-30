@@ -103,6 +103,20 @@ The backward pass is the largest stage, so on 2026-12-30 temporary counters look
 So neither a list of useful pairs from the forward pass nor separate sums for large splats is likely to pay for itself. Where a splat does change
 a tile, it only reaches 6 to 19 of the 32 columns of 4 pixels, but smaller groups would need more atomic adds.
 
+Other tile shapes were tried on 2026-12-30 on an M1 Max, each with one SIMD group per tile. Seconds to train, one run each; differences of
+0.2 s are noise. PSNR stayed within 0.1 dB.
+
+| Tile | Truck | Stump | Bonsai | Backward pass on Truck |
+|---|---|---|---|---|
+| **16 x 8** | 14.9 | 16.6 | 14.9 | 5.2 s |
+| 8 x 16 | 14.9 | 16.6 | 14.8 | 5.3 s |
+| 8 x 8 | 15.7 | 17.0 | 20.8 | 5.7 s |
+| 16 x 16 | 16.1 | 18.8 | 16.2 | 6.3 s |
+| 32 x 4 | 15.8 | 17.2 | 16.4 | |
+
+So 16 x 8 stays. Smaller tiles waste fewer pixels but list each splat more often. No shape wins by more than 2% in any phase of
+training either, so choosing one by image size is not worth it.
+
 ## Difficult photos
 
 | | What it does | What it could do for Gossamer | Catch | Status |

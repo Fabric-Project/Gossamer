@@ -10,7 +10,7 @@ import simd
     let device = MTLCreateSystemDefaultDevice()!
 
     /// Splats on a line, told apart by their dc color. Moments and harmonics hold recognizable values.
-    func state(_ splats: [Splat], reusesMemory: Bool = true) throws -> TrainingState
+    func state(_ splats: [Splat], moves: Bool = false, reusesMemory: Bool = true) throws -> TrainingState
     {
         let named = splats.enumerated().map { i, s in
             var s = s
@@ -18,7 +18,8 @@ import simd
             return s
         }
         let state = try TrainingState(
-            device: device, geometry: named.flatMap(\.floats), rest: (0..<splats.count * 45).map { Float($0 / 45) }, step: 0,
+            device: device, geometry: named.flatMap(\.floats), rest: (0..<splats.count * 45).map { Float($0 / 45) },
+            motion: moves ? splats.map { _ in .still } : nil, step: 0,
             reusesMemory: reusesMemory)
         let moments = state.moments.contents().assumingMemoryBound(to: Float.self)
         for i in 0..<splats.count * 14
@@ -171,6 +172,16 @@ import simd
         #expect(splats(state).map { Int($0.dc.x) }.sorted() == [0, 1, 2, 3, 4, 4, 5, 5])
     }
 
+    /// Neighbors in space must stay neighbors in memory without sorting.
+    @Test func newSplatsStandWhereTheirParentsWere() throws
+    {
+        let state = try state((0..<6).map { splat(Float($0)) })
+        let children = [1, 1, 4].map { TrainingState.Child(parent: $0, splat: splat(Float($0) + 0.5)) }
+        try state.rebuild(survivors: [0, 2, 4, 5], children: children, step: 9)
+        #expect(splats(state).map(\.position.x) == [0, 1.5, 1.5, 2, 4, 4.5, 5])
+        #expect((0..<7).map { state.densityRecords[$0].momentStart } == [0, 9, 9, 0, 0, 9, 0])
+    }
+
     @Test func opacityDecayAndPrune() throws
     {
         let state = try state([splat(0, opacity: 0.5), splat(10, opacity: 0.04), splat(20, opacity: 0.052)])
@@ -236,7 +247,8 @@ import simd
             (state.model.geometry, Splat.floatCount * 4), (state.model.rest, SplatModel.restCount * 4), (state.model.motion, Motion.floatCount * 4),
             (state.moments, TrainingState.momentCount * 4), (state.squares, TrainingState.squareCount * 4),
             (state.restMoments, SplatModel.restCount * 4), (state.restSquares, TrainingState.restSquareCount * 4),
-            (state.motionMoments, Motion.floatCount * 4), (state.motionSquares, Motion.floatCount * 4),
+            (state.motionMoments, state.model.moves ? Motion.floatCount * 4 : 0),
+            (state.motionSquares, state.model.moves ? Motion.floatCount * 4 : 0),
             (state.statistics, MemoryLayout<DensityStatistics>.stride), (state.detail, MemoryLayout<DetailStatistics>.stride),
             (state.probes, MemoryLayout<DetailProbe>.stride * Detail.cellCount)
         ]
@@ -265,10 +277,10 @@ import simd
     ])
     func gatheringOnTheGPUChangesNothing(survivors: Range<Int32>, parents: Range<Int32>) throws
     {
-        for history in [TrainingState.History.kept, .restarted]
+        for (history, moves) in [(TrainingState.History.kept, false), (.restarted, false), (.kept, true), (.restarted, true)]
         {
             let results = try [true, false].map { usesGPU -> [[UInt8]] in
-                let state = try state((0..<500).map { splat(Float($0 * 37 % 101)) })
+                let state = try state((0..<500).map { splat(Float($0 * 37 % 101)) }, moves: moves)
                 // As in training, all moves are encoded before the first one runs.
                 let gpu = try GPU(device: device)
                 gpu.isDeferred = true

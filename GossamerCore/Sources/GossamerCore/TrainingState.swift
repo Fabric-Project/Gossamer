@@ -48,8 +48,8 @@ final class TrainingState
         squares = try zeros(Self.squareCount * 4)
         restMoments = try zeros(SplatModel.restCount * 4)
         restSquares = try zeros(Self.restSquareCount * 4)
-        motionMoments = try zeros(Motion.floatCount * 4)
-        motionSquares = try zeros(Motion.floatCount * 4)
+        motionMoments = try zeros(model.moves ? Motion.floatCount * 4 : 0)
+        motionSquares = try zeros(model.moves ? Motion.floatCount * 4 : 0)
         statistics = try zeros(MemoryLayout<DensityStatistics>.stride)
         detail = try zeros(MemoryLayout<DetailStatistics>.stride)
         probes = try zeros(Self.probeStride)
@@ -65,33 +65,84 @@ final class TrainingState
     var probeRecords: UnsafeMutablePointer<DetailProbe> { probes.contents().assumingMemoryBound(to: DetailProbe.self) }
 
     /// Replaces the splats by `survivors`, which keep all their data unless `history` restarts, and `children`, which start without any
-    /// history. The result is in Morton order. The GPU must be idle. If this throws, the state can't be used anymore.
+    /// history. The result is in Morton order after a restart. Otherwise the splats stay in their order, new ones where
+    /// their parents were, for which both lists must be in that order. The GPU must be idle. If this throws, the state can't be used anymore.
     func rebuild(survivors: [Int32], children: [Child], step: Int, history: History = .kept) throws
     {
-        let plan = RebuildPlan(survivors: survivors, children: children, order: mortonOrder(positions(survivors, children)).map(Int32.init))
-        // The CPU's part comes first, for then it must wait for the GPU to be done with these buffers.
-        try gather(&model.geometry, plan, stride: Splat.floatCount * 4) { output, child, _ in
-            child.splat.write(to: output.assumingMemoryBound(to: Float.self))
-        }
-        if history == .kept
-        {
-            try gather(&statistics, plan, stride: MemoryLayout<DensityStatistics>.stride) { output, _, _ in
-                output.storeBytes(of: DensityStatistics(momentStart: Int32(step)), as: DensityStatistics.self)
-            }
-        }
+        // Decisions leave splats in their order, so sorting them all is only worth it where most change.
+        let order = history == .kept ? Self.besideParents(survivors, children) : mortonOrder(positions(survivors, children)).map(Int32.init)
+        let plan = RebuildPlan(survivors: survivors, children: children, order: order)
+        // Otherwise the CPU does it.
         let load = spares.hasRoom ? try gatherer?.load(plan) : nil
+        try moveSplats(plan, load, history == .kept ? DensityStatistics(momentStart: Int32(step)) : nil)
         try move(&model.rest, plan, load, stride: SplatModel.restCount * 4, children: .parent)
         try move(&model.motion, plan, load, stride: Motion.floatCount * 4, children: .parent)
         if history == .kept
         {
             try moveHistory(plan, load)
         }
-        try load?.wait()
-        if history == .restarted
+        else
         {
-            try restartHistory(count: plan.order.count, step: step)
+            try restartHistory(count: plan.order.count, step: step, load)
         }
+        try load?.wait()
         model.count = plan.order.count
+    }
+
+    /// The splats, and their statistics if new ones get `fresh`
+    private func moveSplats(_ plan: RebuildPlan, _ load: SplatGatherer.Load?, _ fresh: DensityStatistics?) throws
+    {
+        guard let load else
+        {
+            try gather(&model.geometry, plan, stride: Splat.floatCount * 4) { output, child, _ in
+                child.splat.write(to: output.assumingMemoryBound(to: Float.self))
+            }
+            if let fresh
+            {
+                try gather(&statistics, plan, stride: MemoryLayout<DensityStatistics>.stride) { output, _, _ in
+                    output.storeBytes(of: fresh, as: DensityStatistics.self)
+                }
+            }
+            return
+        }
+        let splats = try load.upload(floats(of: plan.children), as: "new splats")
+        try move(&model.geometry, plan, load, stride: Splat.floatCount * 4, children: splats)
+        if let fresh
+        {
+            let records = try load.upload([DensityStatistics](repeating: fresh, count: plan.children.count), as: "new statistics")
+            try move(&statistics, plan, load, stride: MemoryLayout<DensityStatistics>.stride, children: records)
+        }
+    }
+
+    private func floats(of children: [Child]) -> [Float]
+    {
+        [Float](unsafeUninitializedCapacity: children.count * Splat.floatCount) { buffer, filled in
+            nonisolated(unsafe) let floats = buffer
+            concurrentChunks(children.count) {
+                for index in $0
+                {
+                    children[index].splat.write(to: floats.baseAddress! + index * Splat.floatCount)
+                }
+            }
+            filled = children.count * Splat.floatCount
+        }
+    }
+
+    /// Keeps splats in their order, with new ones where their parents were. Both lists must be in the order of the splats.
+    static func besideParents(_ survivors: [Int32], _ children: [Child]) -> [Int32]
+    {
+        [Int32](unsafeUninitializedCapacity: survivors.count + children.count) { order, count in
+            var survivor = 0
+            var child = 0
+            count = survivors.count + children.count
+            for place in 0..<count
+            {
+                let isSurvivor = child == children.count || survivor < survivors.count && survivors[survivor] <= children[child].parent
+                order.initializeElement(at: place, to: Int32(isSurvivor ? survivor : survivors.count + child))
+                survivor += isSurvivor ? 1 : 0
+                child += isSurvivor ? 0 : 1
+            }
+        }
     }
 
     /// Of the survivors, then of the children
@@ -121,8 +172,11 @@ final class TrainingState
         try move(&squares, plan, load, stride: Self.squareCount * 4, children: .zero)
         try move(&restMoments, plan, load, stride: SplatModel.restCount * 4, children: .zero)
         try move(&restSquares, plan, load, stride: Self.restSquareCount * 4, children: .zero)
-        try move(&motionMoments, plan, load, stride: Motion.floatCount * 4, children: .zero)
-        try move(&motionSquares, plan, load, stride: Motion.floatCount * 4, children: .zero)
+        if model.moves
+        {
+            try move(&motionMoments, plan, load, stride: Motion.floatCount * 4, children: .zero)
+            try move(&motionSquares, plan, load, stride: Motion.floatCount * 4, children: .zero)
+        }
         guard remembersDetail else
         {
             return
@@ -138,11 +192,15 @@ final class TrainingState
     {
         guard let load else
         {
+            let copies = if case .parent = children { true } else { false }
             return try gather(&buffer, plan, stride: stride) { output, child, old in
-                switch children
+                if copies
                 {
-                case .zero: memset(output, 0, stride)
-                case .parent: output.copyMemory(from: old + Int(child.parent) * stride, byteCount: stride)
+                    output.copyMemory(from: old + Int(child.parent) * stride, byteCount: stride)
+                }
+                else
+                {
+                    memset(output, 0, stride)
                 }
             }
         }
@@ -182,32 +240,34 @@ final class TrainingState
     }
 
     /// Nothing of the old history is needed, so none of it is moved.
-    private func restartHistory(count: Int, step: Int) throws
+    private func restartHistory(count: Int, step: Int, _ load: SplatGatherer.Load?) throws
     {
-        try restart(&moments, count, stride: Self.momentCount * 4)
-        try restart(&squares, count, stride: Self.squareCount * 4)
-        try restart(&restMoments, count, stride: SplatModel.restCount * 4)
-        try restart(&restSquares, count, stride: Self.restSquareCount * 4)
-        try restart(&motionMoments, count, stride: Motion.floatCount * 4)
-        try restart(&motionSquares, count, stride: Motion.floatCount * 4)
-        try restart(&statistics, count, stride: MemoryLayout<DensityStatistics>.stride)
+        momentsZeroedStep = step
+        try restart(&moments, count, stride: Self.momentCount * 4, load)
+        try restart(&squares, count, stride: Self.squareCount * 4, load)
+        try restart(&restMoments, count, stride: SplatModel.restCount * 4, load)
+        try restart(&restSquares, count, stride: Self.restSquareCount * 4, load)
+        if model.moves
+        {
+            try restart(&motionMoments, count, stride: Motion.floatCount * 4, load)
+            try restart(&motionSquares, count, stride: Motion.floatCount * 4, load)
+        }
+        try restart(&statistics, count, stride: MemoryLayout<DensityStatistics>.stride, load)
         if remembersDetail
         {
-            try restart(&detail, count, stride: MemoryLayout<DetailStatistics>.stride)
-            try restart(&probes, count, stride: Self.probeStride)
-        }
-        momentsZeroedStep = step
-        let records = densityRecords
-        for index in 0..<count
-        {
-            records[index].momentStart = Int32(step)
+            try restart(&detail, count, stride: MemoryLayout<DetailStatistics>.stride, load)
+            try restart(&probes, count, stride: Self.probeStride, load)
         }
     }
 
-    private func restart(_ buffer: inout MTLBuffer, _ count: Int, stride: Int) throws
+    private func restart(_ buffer: inout MTLBuffer, _ count: Int, stride: Int, _ load: SplatGatherer.Load?) throws
     {
         spares.keep(buffer)
         buffer = try spares.take(length: max(count * stride, 4))
+        if let load
+        {
+            return try load.clear(buffer, length: count * stride)
+        }
         nonisolated(unsafe) let bytes = buffer.contents()
         concurrentChunks(count) { memset(bytes + $0.lowerBound * stride, 0, $0.count * stride) }
     }
@@ -233,7 +293,7 @@ final class TrainingState
         momentsZeroedStep = step
         for (buffer, floats) in [
             (moments, Self.momentCount), (squares, Self.squareCount), (restMoments, SplatModel.restCount),
-            (restSquares, Self.restSquareCount), (motionMoments, Motion.floatCount), (motionSquares, Motion.floatCount)
+            (restSquares, Self.restSquareCount), (motionMoments, model.moves ? Motion.floatCount : 0), (motionSquares, model.moves ? Motion.floatCount : 0)
         ]
         {
             memset(buffer.contents(), 0, model.count * floats * 4)

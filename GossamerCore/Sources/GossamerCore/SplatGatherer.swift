@@ -5,15 +5,15 @@ import Metal
 /// Moves run one after another, so the old buffer of one may be the new buffer of a later one. The CPU must leave all of them alone until `wait`.
 final class SplatGatherer
 {
-    /// What new splats start with
+    /// What new splats start with. `own` has it for each of them, one after another.
     enum Children
     {
-        case zero, parent
+        case zero, parent, own(MTLBuffer)
     }
 
     private struct Uniforms
     {
-        var survivors, words, isInherited: UInt32
+        var survivors, words, children: UInt32
     }
 
     private let gpu: GPU
@@ -44,15 +44,33 @@ final class SplatGatherer
         func move(_ from: MTLBuffer, to: MTLBuffer, stride: Int, children: Children) throws
         {
             precondition(stride % 4 == 0)
-            let uniforms = Uniforms(
-                survivors: UInt32(survivorCount), words: UInt32(stride / 4), isInherited: children == .parent ? 1 : 0)
+            let (kind, own): (UInt32, MTLBuffer) =
+                switch children
+                {
+                case .zero: (0, parents)
+                case .parent: (1, parents)
+                case .own(let buffer): (2, buffer)
+                }
+            let uniforms = Uniforms(survivors: UInt32(survivorCount), words: UInt32(stride / 4), children: kind)
             try gatherer.gpu.run("gather splats") {
                 try $0.compute { encoder in
-                    encoder.set(gatherer.pipeline, [1: order, 2: survivors, 3: parents, 4: from, 5: to])
+                    encoder.set(gatherer.pipeline, [1: order, 2: survivors, 3: parents, 4: from, 5: to, 6: own])
                     encoder.setConstant(uniforms, index: 0)
                     encoder.dispatch(threads: count)
                 }
             }
+        }
+
+        /// Values for `Children.own`. The name must be a different one for each move.
+        func upload<Element>(_ values: [Element], as name: String) throws -> Children
+        {
+            .own(try gatherer.gpu.upload(values, as: "gather " + name))
+        }
+
+        /// Fills a buffer with zeros.
+        func clear(_ buffer: MTLBuffer, length: Int) throws
+        {
+            try gatherer.gpu.run("clear splats") { try $0.clear(buffer, length: length) }
         }
 
         func wait() throws

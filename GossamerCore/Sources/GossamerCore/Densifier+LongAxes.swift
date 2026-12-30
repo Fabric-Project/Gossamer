@@ -29,12 +29,14 @@ extension Densifier
             }
         }
         try state.rebuild(survivors: next.survivors, children: next.children, step: step)
-        let rebuilt = state.densityRecords
-        for index in 0..<state.model.count
-        {
-            rebuilt[index].gradientSum = 0
-            rebuilt[index].absoluteGradientSum = 0
-            rebuilt[index].views = 0
+        nonisolated(unsafe) let rebuilt = state.densityRecords
+        concurrentChunks(state.model.count) {
+            for index in $0
+            {
+                rebuilt[index].gradientSum = 0
+                rebuilt[index].absoluteGradientSum = 0
+                rebuilt[index].views = 0
+            }
         }
     }
 

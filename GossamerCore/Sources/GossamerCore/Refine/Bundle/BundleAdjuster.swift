@@ -48,7 +48,6 @@ struct BundleAdjuster
         precondition(points.count == tracks.count)
         let order = Self.order(tracks)
         self.order = order
-        let tracks = order.map { tracks[$0] }
         template = cameras
         let lensOf = lenses ?? [Int](repeating: 0, count: cameras.count)
         self.lensOf = lensOf
@@ -68,17 +67,18 @@ struct BundleAdjuster
             firsts[rig] = i
         }
         rigLens = firsts.map { lensOf[$0] }
-        photos = tracks.flatMap { $0.observations.map { Int32($0.photo) } }
-        pixels = tracks.flatMap { $0.observations.map { SIMD2<Double>($0.position - Self.middle(cameras[$0.photo])) } }
-        var sum = 0
+        let counts = order.map { tracks[$0].observations.count }
         var starts = [0]
-        for track in tracks
+        starts.reserveCapacity(counts.count + 1)
+        for count in counts
         {
-            sum += track.observations.count
-            starts.append(sum)
+            starts.append(starts.last! + count)
         }
         self.starts = starts
-        shares = Self.shares(tracks.map(\.observations.count))
+        shares = Self.shares(counts)
+        photos = Self.values(tracks, order, starts) { Int32($0.photo) }
+        let middles = cameras.map(Self.middle)
+        pixels = Self.values(tracks, order, starts) { SIMD2<Double>($0.position - middles[$0.photo]) }
         let values = (0..<count).map { l -> LensValues in
             let own = zip(cameras, lensOf).filter { $0.1 == l }.map { SIMD2<Double>($0.0.focal) }
             let focal = own.isEmpty ? SIMD2(1, 1) : own.reduce(.zero, +) / Double(own.count)
@@ -95,6 +95,26 @@ struct BundleAdjuster
             return own.reduce(.zero, +) / Double(max(own.count, 1))
         }
         state = State(poses: poses, lenses: values, points: order.map { SIMD3(points[$0]) })
+    }
+
+    /// One per observation, those of the first point in `order` first
+    private static func values<Value: Sendable>(
+        _ tracks: [Track], _ order: [Int], _ starts: [Int], _ value: @Sendable (Track.Observation) -> Value
+    ) -> [Value]
+    {
+        [Value](unsafeUninitializedCapacity: starts.last!) { buffer, filled in
+            nonisolated(unsafe) let output = buffer
+            concurrentChunks(order.count, size: 2048) { points in
+                for point in points
+                {
+                    for (k, observation) in tracks[order[point]].observations.enumerated()
+                    {
+                        output.initializeElement(at: starts[point] + k, to: value(observation))
+                    }
+                }
+            }
+            filled = starts.last!
+        }
     }
 
     var cameras: [Camera]
@@ -131,7 +151,9 @@ struct BundleAdjuster
     /// its own place in the equations, and fetching those from all over takes longer than the arithmetic.
     private static func order(_ tracks: [Track]) -> [Int]
     {
-        let keys = tracks.map { track -> UInt64 in
+        // Nothing in here throws.
+        let keys = try! concurrentElements(tracks.count) { index -> UInt64 in
+            let track = tracks[index]
             var first = Int.max
             var last = 0
             for observation in track.observations
@@ -141,7 +163,7 @@ struct BundleAdjuster
             }
             return track.observations.isEmpty ? 0 : UInt64(first) << 32 | UInt64(last)
         }
-        return tracks.indices.sorted { (keys[$0], $0) < (keys[$1], $1) }
+        return RadixOrder(codes: keys).sorted()
     }
 
     /// `scale` is the error in pixels beyond which an observation starts to lose influence.

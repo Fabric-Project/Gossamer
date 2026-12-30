@@ -14,10 +14,9 @@ extension BundleAdjuster
         _ = split { chunk, points in
             sumEquations(points, sums[chunk], scale, damping)
         }
-        for other in sums.dropFirst()
-        {
-            addUp(other, to: sums[0])
-        }
+        addUp(sums.dropFirst().map(\.pairs), to: &sums[0].pairs)
+        addUp(sums.dropFirst().map(\.lenses), to: &sums[0].lenses)
+        addUp(sums.dropFirst().map(\.right), to: &sums[0].right)
         var matrix = sums[0].matrix()
         var right = sums[0].right
         holdUnknowns(&matrix, &right, count, scale)
@@ -53,23 +52,18 @@ extension BundleAdjuster
         }
     }
 
-    private func addUp(_ sums: NormalSums, to total: NormalSums)
-    {
-        Self.add(sums.pairs, to: &total.pairs)
-        Self.add(sums.lenses, to: &total.lenses)
-        Self.add(sums.right, to: &total.right)
-    }
-
-    private static func add(_ values: [Double], to total: inout [Double])
+    /// Stretches that fit the cache, one after another, so that each is only fetched once.
+    private func addUp(_ parts: [[Double]], to total: inout [Double])
     {
         total.withUnsafeMutableBufferPointer { total in
             nonisolated(unsafe) let start = total.baseAddress!
-            let count = total.count
-            DispatchQueue.concurrentPerform(iterations: chunks) { chunk in
-                let first = count * chunk / chunks
-                let length = count * (chunk + 1) / chunks - first
-                values.withUnsafeBufferPointer {
-                    vDSP_vaddD(start + first, 1, $0.baseAddress! + first, 1, start + first, 1, vDSP_Length(length))
+            concurrentChunks(total.count) { range in
+                for part in parts
+                {
+                    part.withUnsafeBufferPointer {
+                        let target = start + range.lowerBound
+                        vDSP_vaddD(target, 1, $0.baseAddress! + range.lowerBound, 1, target, 1, vDSP_Length(range.count))
+                    }
                 }
             }
         }
@@ -140,10 +134,18 @@ extension BundleAdjuster
     /// Where the points go when poses and lenses change by `solution`.
     private func movedPoints(by solution: [Double], _ scale: Double, _ damping: Double) -> [SIMD3<Double>]
     {
-        parallel { points in
-            var row = ObservationRow()
-            return points.map { movedPoint($0, by: solution, scale, damping, &row) }
-        }.flatMap { $0 }
+        let count = state.points.count
+        return [SIMD3<Double>](unsafeUninitializedCapacity: count) { buffer, filled in
+            nonisolated(unsafe) let output = buffer
+            concurrentChunks(count, size: 1024) { points in
+                var row = ObservationRow()
+                for point in points
+                {
+                    output.initializeElement(at: point, to: movedPoint(point, by: solution, scale, damping, &row))
+                }
+            }
+            filled = count
+        }
     }
 
     /// `row` is only here to be reused.

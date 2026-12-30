@@ -37,6 +37,25 @@ public final class Rig: @unchecked Sendable
         self.now = now
     }
 
+    public var shootCommand: (@Sendable (ShootCommand) -> Void)?
+
+    public func broadcast(_ command: ShootCommand)
+    {
+        queue.async { [self] in
+            guard role == .main else { return }
+            switch command
+            {
+            case .send(let shoot, _, _):
+                for (peer, status) in state.phones where status.sharesShoot == shoot
+                {
+                    send(.transfer(command), to: peer, reliable: true)
+                }
+            case .cancel:
+                send(.transfer(command), reliable: true)
+            }
+        }
+    }
+
     public func start()
     {
         link.received = { [weak self] data, from, at in
@@ -272,6 +291,9 @@ public final class Rig: @unchecked Sendable
             }
             self.take = take
             tellTake()
+        case .transfer(let command):
+            guard role == .follower, from == main else { return }
+            shootCommand?(command)
         case .status(let status):
             guard state.phones[from] != nil else
             {

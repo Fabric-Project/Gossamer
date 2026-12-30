@@ -1,0 +1,111 @@
+import Foundation
+import Network
+import Testing
+@testable import GossamerCore
+
+struct ShootTransferTests
+{
+    @Test func resumeAndVerify() throws
+    {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appending(path: "original.mov")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let bytes = Data(repeating: 23, count: 1_200_000)
+        try bytes.write(to: source)
+        let item = ShootMovie(take: UUID(), number: 1, url: source)
+        let entry = try ShootEntry(item)
+        let folder = root.appending(path: "shoot")
+        let phone = UUID()
+        let file = try ShootStore(folder, phone, entry)
+        try file.append(bytes.prefix(120))
+        let retry = try ShootStore(folder, phone, entry)
+        #expect(retry.offset == 120)
+        try retry.append(bytes.dropFirst(120))
+        try retry.finish()
+        #expect(try Data(contentsOf: retry.destination) == bytes)
+        #expect(try ShootStore(folder, phone, entry).offset == bytes.count)
+        let conflictingSource = root.appending(path: "different.mov")
+        try Data([1, 2, 3]).write(to: conflictingSource)
+        let conflict = try ShootEntry(ShootMovie(take: entry.take, number: 1, url: conflictingSource))
+        #expect(throws: (any Error).self) { try ShootStore(folder, phone, conflict) }
+        #expect(try Data(contentsOf: retry.destination) == bytes)
+        let bad = try ShootStore(folder, UUID(), entry)
+        try bad.append(Data(repeating: 0, count: bytes.count))
+        #expect(throws: (any Error).self) { try bad.finish() }
+        #expect(!FileManager.default.fileExists(atPath: bad.destination.path))
+        #expect(try Data(contentsOf: source) == bytes)
+    }
+}
+
+extension ShootTransferTests
+{
+    @MainActor @Test func authenticatedLoopback() async throws
+    {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let receiver = try ShootReceiver(folder: root, advertise: false) { _, _ in }
+        defer { receiver.stop() }
+        for _ in 0..<100 where receiver.port == nil { try await Task.sleep(for: .milliseconds(20)) }
+        let endpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: try #require(receiver.port))
+        let source = root.appending(path: "source.mov")
+        let bytes = Data(repeating: 31, count: 2_100_001)
+        try bytes.write(to: source)
+        let movie = ShootMovie(take: UUID(), number: 2, url: source)
+        let shoot = UUID(), phone = UUID()
+        func send(_ code: String) async throws
+        {
+            try await ShootTransfer.send([movie], shoot: shoot, phone: phone, name: "Camera", to: endpoint, code: code) { _ in }
+        }
+        do { try await send(ShootTransfer.newCode()); Issue.record("Accepted a different key") } catch {}
+        let folder = root.appending(path: "Shoot \(shoot)")
+        try ShootStore.directory(folder)
+        let partial = try ShootStore(folder, phone, ShootEntry(movie))
+        try partial.append(bytes.prefix(57_001))
+        try await send(receiver.code)
+        try await send(receiver.code)
+        let files = try #require(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil))
+        let received = files.compactMap { $0 as? URL }.filter { $0.lastPathComponent == "\(phone).mov" }
+        #expect(received.count == 1)
+        #expect(try Data(contentsOf: #require(received.first)) == bytes)
+    }
+}
+
+extension ShootTransferTests
+{
+    @MainActor @Test func fourPhonesFiveTakes() async throws
+    {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let receiver = try ShootReceiver(folder: root, advertise: false) { _, _ in }
+        defer { receiver.stop() }
+        for _ in 0..<100 where receiver.port == nil { try await Task.sleep(for: .milliseconds(20)) }
+        let endpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: try #require(receiver.port))
+        let shoot = UUID(), takes = (1...5).map { _ in UUID() }, code = receiver.code
+        let phones = (1...4).map { _ in UUID() }
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for (camera, phone) in phones.enumerated()
+            {
+                group.addTask {
+                    let movies = try takes.enumerated().map { index, take in
+                        let source = root.appending(path: "\(phone)-\(index).source")
+                        try Data([UInt8(camera), UInt8(index)]).write(to: source)
+                        return ShootMovie(take: take, number: index + 1, url: source)
+                    }
+                    try await ShootTransfer.send(movies, shoot: shoot, phone: phone, name: "iPhone", to: endpoint, code: code) { _ in }
+                }
+            }
+            try await group.waitForAll()
+        }
+        for (camera, phone) in phones.enumerated()
+        {
+            for (index, take) in takes.enumerated()
+            {
+                let url = root.appending(path: "Shoot \(shoot)/Take \(index + 1) - \(take)/\(phone).mov")
+                #expect(try Data(contentsOf: url) == Data([UInt8(camera), UInt8(index)]))
+            }
+        }
+    }
+}

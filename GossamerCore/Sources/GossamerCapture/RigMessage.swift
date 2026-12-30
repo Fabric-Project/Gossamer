@@ -1,5 +1,11 @@
 import Foundation
 
+public enum ShootCommand: Codable, Sendable, Equatable
+{
+    case send(shoot: UUID, receiver: String, code: String)
+    case cancel
+}
+
 enum RigMessage: Codable, Equatable
 {
     /// Asks for the time. Carries when, so that the answer needs no list of open questions.
@@ -8,4 +14,5 @@ enum RigMessage: Codable, Equatable
     /// How things should be, repeated every second: a lost message does no harm.
     case plan(Take?, RigSettings)
     case status(RigStatus)
+    case transfer(ShootCommand)
 }

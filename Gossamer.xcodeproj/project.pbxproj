@@ -367,7 +367,7 @@
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
 				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "To find other iPhones and record together with them.";
 				INFOPLIST_KEY_NSCameraUsageDescription = "To film what becomes a splat.";
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "To find other iPhones and record together with them.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Find other iPhones to record together and send recordings to a paired Mac.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Sound helps to line up the movies of several iPhones.";
 				INFOPLIST_KEY_NSMotionUsageDescription = "How the iPhone moved helps to tell where it filmed from.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
@@ -405,7 +405,7 @@
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
 				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "To find other iPhones and record together with them.";
 				INFOPLIST_KEY_NSCameraUsageDescription = "To film what becomes a splat.";
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "To find other iPhones and record together with them.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Find other iPhones to record together and send recordings to a paired Mac.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Sound helps to line up the movies of several iPhones.";
 				INFOPLIST_KEY_NSMotionUsageDescription = "How the iPhone moved helps to tell where it filmed from.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;

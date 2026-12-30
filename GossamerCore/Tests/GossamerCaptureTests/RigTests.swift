@@ -170,3 +170,36 @@ import Testing
         rigs.forEach { $0.stop() }
     }
 }
+
+extension RigTests
+{
+    @Test func onlyLeadCanRequestShoot() async throws
+    {
+        let room = Room()
+        let main = Rig(role: .main, link: room.join("main", hostNanoseconds), status: RigStatus(name: "main"))
+        let shoot = UUID()
+        var allowed = RigStatus(name: "other")
+        allowed.sharesShoot = shoot
+        let other = Rig(role: .follower, link: room.join("other", hostNanoseconds), status: allowed)
+        let silent = Rig(role: .follower, link: room.join("silent", hostNanoseconds), status: RigStatus(name: "silent"))
+        let ready = Mutex(false)
+        main.stateChanged = { state in
+            ready.withLock { $0 = state.phones["other"]?.sharesShoot == shoot && state.phones["silent"] != nil }
+        }
+        let heard = Mutex<[ShootCommand]>([])
+        other.shootCommand = { command in heard.withLock { $0.append(command) } }
+        silent.shootCommand = { _ in Issue.record("Sent a pairing key to a phone that did not opt in") }
+        main.shootCommand = { command in heard.withLock { $0.append(command) } }
+        main.start()
+        other.start()
+        silent.start()
+        defer { main.stop(); other.stop(); silent.stop() }
+        room.connect()
+        try await wait { ready.withLock { $0 } && other.shared(at: hostNanoseconds()) != nil }
+        let command = ShootCommand.send(shoot: shoot, receiver: "Mac", code: "pairing")
+        other.broadcast(.cancel)
+        main.broadcast(command)
+        try await wait { heard.withLock { !$0.isEmpty } }
+        #expect(heard.withLock { $0 } == [command])
+    }
+}

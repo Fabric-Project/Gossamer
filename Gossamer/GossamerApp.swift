@@ -18,6 +18,7 @@ struct GossamerApp: App
             CommandGroup(replacing: .appInfo) { AboutButton() }
             CommandGroup(replacing: .help) { Link("Gossamer on GitHub", destination: About.repository) }
             CommandGroup(replacing: .newItem) {
+                ReceiveShootButton()
                 Button("New Splat") { session.startOver() }.keyboardShortcut("n").disabled(session.isExporting)
                 Button("Open…") { session.choosePhotos() }.keyboardShortcut("o").disabled(session.isWorking)
                 Button("Add COLMAP Cameras…") { session.chooseCameras() }.disabled(!session.canAddCameras)
@@ -45,6 +46,9 @@ struct GossamerApp: App
                 Divider()
             }
         }
+
+        Window("Receive Shoot", id: "receive-shoot") { ReceiveShootView() }
+            .defaultSize(width: 520, height: 400).restorationBehavior(.disabled).commandsRemoved()
 
         Window("About Gossamer", id: About.id) { About() }.windowResizability(.contentSize).defaultPosition(.center).restorationBehavior(
             .disabled

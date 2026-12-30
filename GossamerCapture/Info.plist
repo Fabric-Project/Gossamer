@@ -5,6 +5,7 @@
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_gossamer-cap._tcp</string>
+		<string>_goss-ingest._tcp</string>
 		<string>_gossamer-cap._udp</string>
 	</array>
 </dict>

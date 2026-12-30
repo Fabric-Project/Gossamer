@@ -302,3 +302,18 @@ is called by its model and a number, such as "iPhone X 3F2A", until someone type
 The first take of two phones, an iPhone 14 Pro and an iPhone 17 Pro, 11 s: both have all 345 frames of both cameras, without gaps. By their sound, compared at
 48 kHz, their clocks agreed to 0.2 ms, though the second phone only vouched for 2 to 3 ms. Frames were 0.2 ms apart at the start and 0.9 ms at the end, which was luck:
 shutters aren't matched.
+
+## Send Shoot to Mac
+
+1. Open **File → Receive Shoot** in Gossamer on the Mac. Choose the destination folder and leave the receiver window open. Each start creates a fresh pairing code.
+2. On each follower, join the session and open **Session → Let the lead send my takes**. Enable it only for a trusted lead. Permission lasts for this session. The lead chooses the destination for all participating phones.
+3. After the last take finishes saving, open **Session** on the lead. Select the advertised Mac, enter its code and check the number of participating followers. Tap **Send Entire Shoot** once.
+4. Keep Capture open on every phone. Check each phone's result on the lead and the verified counts on the Mac before ending the session. Four phones with five takes each should show five recordings from each of four cameras. A phone that missed a take or disconnected can have fewer. A disconnected phone does not receive commands.
+
+The active session includes movies saved locally since that phone started or joined the session. Ending the session, leaving, or restarting Capture clears this selection. Camera Roll sharing remains available for older recordings. Originals remain on each phone.
+
+The rig sends the receiver name and pairing key over its encrypted connection to opted-in followers. Each phone independently resolves the Mac's Bonjour service and sends its own files over a TLS connection with the pairing key. Allow local network access on all devices. The transport allows peer-to-peer Wi-Fi. A shared Wi-Fi network is the simplest setup. This workflow does not use AirDrop.
+
+The Mac writes one folder per shoot UUID, a JSON manifest per phone and one folder per take number and UUID. Each movie is named by phone UUID so identical camera names do not collide. The manifests describe the expected files, including their sizes and SHA-256 digests. Only verified recordings receive a .mov extension. Files keep all original tracks and metadata.
+
+**Retrying.** If a transfer stops, choose the same folder and send again while the session is still active. Use the new code if the receiver restarted. The Mac resumes hidden partial files, verifies completed files and refuses to overwrite a conflicting recording. A checksum failure discards only the damaged partial. Send again to start that file from the beginning. Stop Receiving or close the receiver window to stop accepting connections.

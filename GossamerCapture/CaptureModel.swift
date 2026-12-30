@@ -3,6 +3,7 @@ import Combine
 import GossamerCapture
 import GossamerCore
 import UIKit
+import Network
 
 /// What the window shows and what its buttons do.
 @MainActor final class CaptureModel: ObservableObject
@@ -105,6 +106,97 @@ import UIKit
         UIDevice.current.isBatteryMonitoringEnabled = true
     }
 
+    // MARK: Sending this session
+
+    @Published var allowsTransfer = false
+    {
+        didSet
+        {
+            transferStatus = nil
+            tellStatus()
+        }
+    }
+    var participatingPhones: Int
+    {
+        guard let activeShoot else { return 0 }
+        return phones.count { $0.status.sharesShoot == activeShoot }
+    }
+    var transferring: Bool { sending || phones.contains { $0.status.isSending == true } }
+    private var recordingShoot: UUID?
+    @Published private(set) var transferStatus: String?
+    @Published private(set) var sending = false { didSet { updateScreenLock() } }
+    private var transfer: Task<Void, Never>?
+    private var request: UUID?
+    private var recordings: [ShootMovie] = []
+    private var activeShoot: UUID? { (session ?? joined?.session).flatMap { UUID(uuidString: $0.id) } }
+
+    private func resetTransfer()
+    {
+        cancelTransfer()
+        recordings.removeAll()
+        transferStatus = nil
+        allowsTransfer = false
+    }
+
+    func sendShoot(to receiver: String, code: String)
+    {
+        guard part == .leading, let shoot = activeShoot, !transferring, !isBusy, !hasTake else { return }
+        let command = ShootCommand.send(shoot: shoot, receiver: receiver, code: code)
+        rig?.broadcast(command)
+        handle(command)
+    }
+
+    func cancelTransfer()
+    {
+        if part == .leading, transferStatus != nil { rig?.broadcast(.cancel) }
+        request = nil
+        transfer?.cancel()
+        transfer = nil
+        sending = false
+        if transferStatus != nil { updateTransfer("Cancelled") }
+    }
+
+    private func updateTransfer(_ message: String)
+    {
+        transferStatus = message
+        tellStatus()
+    }
+
+    private func handle(_ command: ShootCommand)
+    {
+        guard case .send(let shoot, let receiver, let code) = command else { cancelTransfer(); return }
+        guard shoot == activeShoot, !sending else { return }
+        guard part == .leading || allowsTransfer else { updateTransfer("Permission needed in Session"); return }
+        guard !isBusy, !isMakingSplat else { updateTransfer("Busy. Try again later."); return }
+        let movies = recordings.filter { FileManager.default.fileExists(atPath: $0.url.path) }
+        guard !movies.isEmpty else { updateTransfer("No recordings in this session"); return }
+        let token = UUID()
+        request = token
+        sending = true
+        updateTransfer("Sending to \(receiver)…")
+        transfer = Task { [weak self, id, name] in
+            let result: String
+            do
+            {
+                try await ShootTransfer.send(
+                    movies, shoot: shoot, phone: id, name: name,
+                    to: .service(name: receiver, type: ShootTransfer.service, domain: "local.", interface: nil), code: code
+                ) { [weak self] message in
+                    Task { @MainActor in
+                        if let self, self.request == token { self.updateTransfer(message) }
+                    }
+                }
+                result = "Verified \(movies.count) recordings on \(receiver)"
+            }
+            catch { result = "Transfer failed. \(error.localizedDescription)" }
+            guard let self, self.request == token else { return }
+            self.request = nil
+            self.transfer = nil
+            self.sending = false
+            self.updateTransfer(result)
+        }
+    }
+
     // MARK: Cameras
 
     var isBusy: Bool
@@ -115,7 +207,7 @@ import UIKit
         default: false
         }
     }
-    var canRecord: Bool { activity == .ready && part != .following && !hasTake }
+    var canRecord: Bool { activity == .ready && part != .following && !hasTake && !transferring }
 
     func start() async
     {
@@ -249,6 +341,7 @@ import UIKit
     /// Invites the phones nearby to record along with this one.
     func lead(_ name: String)
     {
+        resetTransfer()
         SessionName.remember(name)
         part = .leading
         joined = nil
@@ -270,6 +363,7 @@ import UIKit
 
     func join(_ leader: MultipeerLink.Leader)
     {
+        resetTransfer()
         part = .following
         joined = leader
         session = nil
@@ -283,6 +377,7 @@ import UIKit
 
     func leaveSession()
     {
+        resetTransfer()
         joined.map(decline) // Or it would ask right away.
         part = .alone
         joined = nil
@@ -326,6 +421,7 @@ import UIKit
         self.leaders = leaders
         if let renamed = leaders.first(where: { $0.id == joined?.id })
         {
+            if renamed.session.id != joined?.session.id { resetTransfer() }
             joined = renamed
         }
     }
@@ -333,6 +429,11 @@ import UIKit
     private func makeRig(_ link: any RigLink) -> Rig
     {
         let rig = Rig(role: part == .following ? .follower : .main, link: link, status: status)
+        rig.shootCommand = { [weak self, weak rig] command in
+            Task { @MainActor in
+                if let self, let rig, self.rig === rig, self.part == .following { self.handle(command) }
+            }
+        }
         rig.takeChanged = { [weak self, camera, recorder] take in
             guard let take else
             {
@@ -417,6 +518,9 @@ import UIKit
             case .saving: .saving
             case .unavailable: .failed
             }
+        status.sharesShoot = part == .following && allowsTransfer ? activeShoot : nil
+        status.isSending = sending
+        status.transfer = transferStatus ?? (part == .following ? (allowsTransfer ? "Sharing allowed" : "Sharing off") : nil)
         status.take = lastTake
         status.freeBytes =
             (try? URL.documentsDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
@@ -476,6 +580,7 @@ import UIKit
             problem = "A take began while the Camera Roll was open, so this iPhone missed it."
             return
         }
+        recordingShoot = activeShoot
         followed = take.take.label
         lastTake = take.take.id
         take.take.label.map(counter.heard)
@@ -493,7 +598,11 @@ import UIKit
             currentTake = followed
             live.forgetWay()
         case .recording: activity = .recording(since: Date())
-        case .saved(_, let dropped):
+        case .saved(let url, let dropped):
+            if let lastTake, let currentTake, let recordingShoot, recordingShoot == activeShoot
+            {
+                recordings.append(ShootMovie(take: lastTake, number: currentTake.number, url: url))
+            }
             activity = .ready
             self.dropped = dropped
             endedHere()
@@ -514,6 +623,7 @@ import UIKit
     /// and the next one could never start.
     private func endedHere()
     {
+        recordingShoot = nil
         currentTake = nil
         if part != .following
         {

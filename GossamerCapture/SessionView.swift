@@ -48,6 +48,7 @@ struct SessionView: View
         case .leading: ownSession
         case .following: joinedSession
         }
+        if model.part != .alone { SendShootSection(model: model) }
         if model.part != .alone, !model.phones.isEmpty
         {
             Section("Connected") {
@@ -59,6 +60,7 @@ struct SessionView: View
                             Text(phone.status.activity.title).foregroundStyle(phone.status.activity == .failed ? .red : .secondary)
                         }
                         Text(Self.details(phone.status)).font(.caption).foregroundStyle(.secondary)
+                        if let transfer = phone.status.transfer { Text(transfer).font(.caption) }
                         if let note = phone.status.note
                         {
                             Text(note).font(.caption).foregroundStyle(.orange)

@@ -92,9 +92,9 @@ struct CameraCheck
         {
             return []
         }
-        let lines = PairMatches(matches.map { a.positions[$0.a] }, matches.map { b.positions[$0.b] }, from: a.camera, to: b.camera)
-        let essential = motion.essential
-        return matches.indices.filter { abs(lines.error(essential, 1, $0)) < distance }.map { matches[$0] }
+        let positions = PairMatches(matches.map { a.positions[$0.a] }, matches.map { b.positions[$0.b] }, from: a.camera, to: b.camera)
+        let lines = PairLines(motion)
+        return matches.indices.filter { abs(positions.error(lines, $0)) < distance }.map { matches[$0] }
     }
 
     /// Rigs are often measured without points, but training starts from them, and they tell how far away everything is.

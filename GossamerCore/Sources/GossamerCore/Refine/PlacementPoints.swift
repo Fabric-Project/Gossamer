@@ -86,7 +86,7 @@ struct PlacementPoints
     /// One step of least squares. `scale` is the error in pixels beyond which a point starts to lose influence.
     private func improve(_ pose: CameraPose, scale: Double, within limit: Double) -> CameraPose?
     {
-        var equations = NormalEquations(6)
+        var equations = SixEquations()
         for index in points.indices
         {
             let p = pose.rotation * points[index] + pose.translation
@@ -112,9 +112,9 @@ struct PlacementPoints
     }
 
     /// By turn and shift
-    private static func derivatives(_ position: SIMD3<Double>, _ slope: SIMD3<Double>) -> [Double]
+    private static func derivatives(_ position: SIMD3<Double>, _ slope: SIMD3<Double>) -> SIMD8<Double>
     {
         let turn = simd_cross(position, slope)
-        return [turn.x, turn.y, turn.z, slope.x, slope.y, slope.z]
+        return [turn.x, turn.y, turn.z, slope.x, slope.y, slope.z, 0, 0]
     }
 }

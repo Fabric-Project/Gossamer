@@ -5,7 +5,7 @@ import simd
 struct PairMatches
 {
     /// How far off the start may be: a few degrees, a good part of the direction of travel, and a few percent of the focal length
-    private static let doubts = [0.05, 0.05, 0.05, 0.3, 0.3, 0.03]
+    private static let doubts = SIMD8(0.05, 0.05, 0.05, 0.3, 0.3, 0.03, 0, 0)
 
     private let first: [SIMD2<Double>]
     private let second: [SIMD2<Double>]
@@ -24,40 +24,47 @@ struct PairMatches
     var indices: Range<Int> { first.indices }
 
     /// Distance in pixels to the line where the match should be (Sampson's approximation).
-    func error(_ essential: simd_double3x3, _ scale: Double, _ match: Int) -> Double
+    func error(_ lines: PairLines, _ match: Int) -> Double
     {
-        let x = SIMD3(first[match] * scale, 1)
-        let y = SIMD3(second[match] * scale, 1)
-        let l = essential * x
-        let m = essential.transpose * y
+        let x = SIMD3(first[match] * lines.scale, 1)
+        let y = SIMD3(second[match] * lines.scale, 1)
+        let l = lines.essential * x
+        let m = lines.transposed * y
         return simd_dot(y, l) / max(l.x * l.x + l.y * l.y + m.x * m.x + m.y * m.y, 1e-30).squareRoot() * focal
+    }
+
+    /// The same for eight lines at once
+    @inline(__always)
+    func errors(_ bundle: PairLineBundle, _ match: Int) -> SIMD8<Double>
+    {
+        bundle.errors(first[match], second[match], focal: focal)
     }
 
     /// The motion after one step of least squares over matches up to twice `distance` from their lines. Nil if they can't tell.
     func improve(_ motion: PairMotion, within distance: Double) -> PairMotion?
     {
         let nudge = 1e-6
-        let nudged = (0..<6).map { unknown -> (essential: simd_double3x3, scale: Double) in
-            var change = [Double](repeating: 0, count: 6)
+        let unchanged = PairLines(motion)
+        let bundle = PairLineBundle { unknown in
+            guard unknown < 6 else
+            {
+                return unchanged
+            }
+            var change = SIMD8<Double>.zero
             change[unknown] = nudge
-            let moved = motion.moved(by: change)
-            return (moved.essential, moved.scale)
+            return PairLines(motion.moved(by: change))
         }
-        let essential = motion.essential
-        let scale = motion.scale
-        var equations = NormalEquations(6)
-        var derivatives = [Double](repeating: 0, count: 6)
+        var equations = SixEquations()
         for match in indices
         {
-            let error = error(essential, scale, match)
+            let errors = errors(bundle, match)
+            let error = errors[6]
             guard abs(error) < 2 * distance else
             {
                 continue
             }
-            for unknown in 0..<6
-            {
-                derivatives[unknown] = (self.error(nudged[unknown].essential, nudged[unknown].scale, match) - error) / nudge
-            }
+            // Nothing for the last 2, which did not change
+            let derivatives = (errors - error) / nudge
             equations.add(derivatives, error, weight: 1 / (1 + error * error / (distance * distance / 4)))
         }
         for unknown in 0..<6

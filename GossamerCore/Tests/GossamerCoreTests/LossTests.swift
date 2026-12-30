@@ -47,8 +47,8 @@ import Testing
         return sum / Double(3 * width * height)
     }
 
-    /// The larger size needs several blocks each way. Some of its photo shows nothing, where the image counts as right.
-    @Test(arguments: [(width: 13, height: 9, hidden: 0..<0), (width: 37, height: 18, hidden: 300..<340)])
+    /// The larger size needs several blocks each way. In the last case some of the photo shows nothing, where the image counts as right.
+    @Test(arguments: [(width: 13, height: 9, hidden: 0..<0), (width: 37, height: 18, hidden: 0..<0), (width: 37, height: 18, hidden: 300..<340)])
     func gradientMatchesFiniteDifferences(width: Int, height: Int, hidden: Range<Int>) throws
     {
         var rng = SeededGenerator(state: 5)

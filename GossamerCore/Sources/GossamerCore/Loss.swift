@@ -20,6 +20,10 @@ final class Loss
         self.totals = totals
         memset(totals.contents(), 0, totals.length)
         gradient = try gpu.pipeline("lossGradient", in: "Loss")
+        guard gradient.maxTotalThreadsPerThreadgroup >= Self.block * Self.block else
+        {
+            throw GossamerError.gpu("this GPU runs too few threads together for the loss")
+        }
         depth = try gpu.pipeline("depthLossGradient", in: "Loss")
     }
 

@@ -31,12 +31,16 @@ final class FeatureMatcher
     {
         var matches: [[Match]] = []
         var running: Batch?
+        var last: MTLCommandBuffer?
+        // Also after an error, nothing may go on. The last batch ends last.
+        defer { last?.waitUntilCompleted() }
         for batchStart in stride(from: 0, to: photoPairs.count, by: Self.pairsPerBatch)
         {
             try progress(Double(batchStart) / Double(photoPairs.count))
             let batchEnd = min(batchStart + Self.pairsPerBatch, photoPairs.count)
             // The GPU goes on with this batch while the CPU looks at what it found in the last.
             let next = try submit(photoPairs[batchStart..<batchEnd], slot: batchStart / Self.pairsPerBatch % 2)
+            last = next.commands
             matches += try running.map(finish) ?? []
             running = next
         }
@@ -60,9 +64,9 @@ final class FeatureMatcher
         let commands = try gpu.makeCommands()
         let some = pairs.filter { !$0.isEmpty }
         try commands.compute(.concurrent) { encoder in
-            for start in stride(from: 0, to: some.count, by: FeatureMatchingBuffers.places)
+            for start in stride(from: 0, to: some.count, by: buffers.places)
             {
-                let group = some[start..<min(start + FeatureMatchingBuffers.places, some.count)]
+                let group = some[start..<min(start + buffers.places, some.count)]
                 for (place, pair) in group.enumerated()
                 {
                     encodeTiles(of: pair, buffers, encoder, place: place)

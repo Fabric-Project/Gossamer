@@ -20,6 +20,28 @@ import Testing
         #expect(matches[1].map(\.b) == copiedIndices && matches[1].map(\.a) == [0, 1, 2, 3])
     }
 
+    /// Several batches of pairs that take turns with the same memory, against each pair alone
+    @Test func matchesManyPairsLikeEachAlone() throws
+    {
+        var generator = SeededGenerator(state: 13)
+        let original = features(count: 700, using: &generator)
+        let photos = [700, 0, 40, 333, 1, 512, 90, 650, 200].map { count in
+            Features(copying: Array((0..<700).shuffled(using: &generator).prefix(count)), of: original)
+        }
+        let pairs = photos.indices.flatMap { first in photos.indices.map { (first, $0) } }.filter { $0.0 != $0.1 }
+
+        let matcher = try FeatureMatcher(gpu: GPU(device: MTLCreateSystemDefaultDevice()!), features: photos)
+        let together = try matcher.match(pairs)
+
+        #expect(pairs.count == 72 && together.count == pairs.count)
+        for (pair, matches) in zip(pairs, together)
+        {
+            let alone = try matcher.match([pair])[0]
+            #expect(matches.map(\.a) == alone.map(\.a) && matches.map(\.b) == alone.map(\.b), "\(pair)")
+        }
+        #expect(together.map(\.count).reduce(0, +) > 1000)
+    }
+
     /// Counts that don't fill the blocks the GPU works in, against comparing all with all
     @Test(arguments: [(1003, 530), (530, 1003), (37, 40), (9, 700), (64, 64), (1, 5)])
     func matchesWhatComparingEverythingFinds(counts: (Int, Int)) throws

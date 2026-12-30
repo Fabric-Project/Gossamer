@@ -12,8 +12,11 @@ struct FeatureMatchingBuffers
     let partials: MTLBuffer
     private let bytesPerPlace: Int
 
-    /// How many pairs the GPU may compare side by side. One alone leaves it partly idle while its last tiles finish.
-    static let places = 4
+    /// How many pairs the GPU compares side by side. One alone leaves it partly idle while its last tiles finish.
+    let places: Int
+    private static let mostPlaces = 4
+    /// Enough for `mostPlaces` pairs of photos with 8192 features. Larger ones keep the GPU busy with fewer.
+    private static let mostPartialBytes = 4 * 256 * 256 * bytesPerTile
 
     init(gpu: GPU, pairs: [FeaturePair], slot: Int) throws
     {
@@ -22,7 +25,9 @@ struct FeatureMatchingBuffers
 
         records = try gpu.buffer("matches.\(slot)", length: recordCount * MemoryLayout<SimilarityRecord>.stride)
         bytesPerPlace = mostTiles * Self.bytesPerTile
-        partials = try gpu.buffer("partialMatches", length: Self.places * bytesPerPlace)
+        let affordable = Self.mostPartialBytes / max(bytesPerPlace, 1)
+        places = max(1, min(Self.mostPlaces, affordable, pairs.count { !$0.isEmpty }))
+        partials = try gpu.buffer("partialMatches", length: places * bytesPerPlace)
     }
 
     func partialOffset(ofPlace place: Int) -> Int

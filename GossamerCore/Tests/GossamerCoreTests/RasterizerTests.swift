@@ -96,6 +96,21 @@ import simd
         #expect(image.allSatisfy { $0 == SIMD4(0.2, 0.4, 0.6, 1) })
     }
 
+    /// Most are behind the camera. Enough are not to need more than one level of sums.
+    @Test func splatsBehindTheCameraDontChangeTheOthers() throws
+    {
+        let seen = Self.scene(count: 3000)
+        let hidden = Self.scene(count: 6000, seed: 8).map { splat in
+            var splat = splat
+            splat.position.z = -splat.position.z
+            return splat
+        }
+        let mixed = seen.enumerated().flatMap { [hidden[$0.offset * 2], $0.element, hidden[$0.offset * 2 + 1]] }
+        let image = try rasterizer.render(mixed, camera: Self.camera, settings: Self.exact)
+        #expect(try image == rasterizer.render(seen, camera: Self.camera, settings: Self.exact))
+        #expect(Self.worstError(image, Self.reference.render(Self.doubles(mixed))) < 0.05)
+    }
+
     @Test func gradientsMatchFiniteDifferences() throws
     {
         let splats = Self.scene()

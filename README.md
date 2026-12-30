@@ -95,7 +95,7 @@ can be opened and exported, but not trained further yet.
 
 ### Cameras from before, or from COLMAP
 
-- **COLMAP:** drop its folder along with the photos. Gossamer then skips finding the cameras, and saves the splat where COLMAP had it.
+- **COLMAP:** drop its folder along with the photos, or choose Add… > COLMAP Cameras… later. The sidebar lists it under Media. Gossamer then skips finding the cameras, and saves the splat where COLMAP had it.
 - **Next take, same cameras:** drop the project, or a folder from **File > Save Cameras…**, along with the next movies.
 - **Other tools:** the folder from **File > Save Cameras…** has COLMAP's format.
 

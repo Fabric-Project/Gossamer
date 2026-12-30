@@ -20,7 +20,7 @@ struct ImportScreen: View
                     ImportSection(title: "Your Media") { media }
                     if draft.check?.isEmpty == false
                     {
-                        ImportSection(title: "Import") { options.disabled(session.isReading) }
+                        ImportSection(title: "Import") { options }
                     }
                     if !draft.notes.isEmpty
                     {
@@ -67,7 +67,7 @@ struct ImportScreen: View
     {
         VStack(alignment: .trailing, spacing: 12) {
             header.frame(maxWidth: .infinity, alignment: .leading)
-            Button("Add…", systemImage: "plus") { session.choosePhotos() }.help("Add more photos or movies").disabled(session.isReading)
+            AddMenu(session: session).disabled(session.isReading)
         }
     }
 
@@ -113,7 +113,8 @@ struct ImportScreen: View
                     draft.usesCameras
                         ? "Where the pictures were taken comes from “\(known.name)”."
                         : "Works out where the pictures were taken from the pictures alone.",
-                    "Another tool, or Gossamer before, worked out these cameras. Using them saves time, and the splat then fits what else was made with them. Gossamer checks some of them against the pictures."
+                    "Another tool, or Gossamer before, worked out these cameras. Using them saves time, and the splat then fits what else was made with them. Gossamer checks some of them against the pictures.",
+                    isDisabled: session.isReading
                 ) { $0 ? "From \(known.tool)" : "Find Again" }
                 Divider()
             }
@@ -122,12 +123,13 @@ struct ImportScreen: View
                 MenuSetting(
                     "Synchronization", $draft.startedTogether, [false, true],
                     draft.startedTogether ? "Assumes that all movies start at the same moment." : "Matches the movies by their timecode or sound.",
-                    "Gossamer has to know which frames show the same moment. Choose None if the cameras were started together, but have no sound or timecode to tell. One frame off is enough to blur what moves fast."
+                    "Gossamer has to know which frames show the same moment. Choose None if the cameras were started together, but have no sound or timecode to tell. One frame off is enough to blur what moves fast.",
+                    isDisabled: session.isReading
                 ) { $0 ? "None" : "Timecode or Sound" }
             }
             else
             {
-                ImportOptions(lens: $draft.lens, frames: $draft.frames, hasMovies: !check.movies.isEmpty)
+                ImportOptions(lens: $draft.lens, frames: $draft.frames, hasMovies: !check.movies.isEmpty, isDisabled: session.isReading)
             }
         }
     }

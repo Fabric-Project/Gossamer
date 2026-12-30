@@ -178,8 +178,9 @@ struct Sidebar: View, SettingControls
             !isPossible
                 ? "Needs at least 4 cameras."
                 : session.holdsOut ? "Keeps one camera out of training, and compares the splat with it." : "Trains on all cameras.",
-            "Shows how good a view looks that the splat never learned from, in dB next to the match with its own movies. That is the number to compare settings by. The camera closest to the others is kept out, with all its lenses. It still helps to place the others. Turn it off for the best splat: with few cameras, each one counts."
-        ).disabled(!isPossible)
+            "Shows how good a view looks that the splat never learned from, in dB next to the match with its own movies. That is the number to compare settings by. The camera closest to the others is kept out, with all its lenses. It still helps to place the others. Turn it off for the best splat: with few cameras, each one counts.",
+            isDisabled: !isPossible
+        )
     }
 
     private static func seconds(_ value: Double) -> String

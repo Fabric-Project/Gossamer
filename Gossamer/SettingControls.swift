@@ -98,12 +98,12 @@ extension SettingControls
         }
     }
 
-    /// Something to turn on or off
-    func check(_ title: String, _ isOn: Binding<Bool>, _ text: String, _ about: String) -> some View
+    /// Something to turn on or off. If it can't be, the button that explains it still works.
+    func check(_ title: String, _ isOn: Binding<Bool>, _ text: String, _ about: String, isDisabled: Bool = false) -> some View
     {
         VStack(alignment: .leading, spacing: 9) {
             InfoHeader(title: title, text: about) {
-                Toggle(title, isOn: isOn).font(.sectionTitle)
+                Toggle(title, isOn: isOn).font(.sectionTitle).disabled(isDisabled)
                 Spacer(minLength: 8)
             }
             note(text)

@@ -21,10 +21,11 @@ public struct ImportCheck: Sendable
     /// Fewer photos or movies than this can't be placed.
     public static let fewest = 3
 
-    /// Blocks while it reads the headers of movies.
-    public init(_ items: [URL])
+    /// Blocks while it reads the headers of movies. Cameras in `folders` count instead of those among `items`.
+    public init(_ items: [URL], cameras folders: [URL] = [])
     {
-        let cameras = Result { try KnownCameras.read(in: items) }
+        let own = Result { try KnownCameras.read(in: items) }
+        let cameras = folders.isEmpty ? own : Result { try KnownCameras.read(in: folders) }
         let known = try? cameras.get()
         self.known = known
         if case .failure(let error) = cameras
@@ -36,7 +37,9 @@ public struct ImportCheck: Sendable
             camerasProblem = nil
         }
         var files = PhotoInfo.files(in: items)
-        let media = files.photos.isEmpty && files.movies.isEmpty ? known.flatMap { $0.saved?.findMedia(from: $0.folder) } : nil
+        // A project still tells where its media is when other cameras replace its own.
+        let source = (try? own.get()) ?? known
+        let media = files.photos.isEmpty && files.movies.isEmpty ? source.flatMap { $0.saved?.findMedia(from: $0.folder) } : nil
         if let media
         {
             files = PhotoInfo.files(in: media.found)
@@ -46,7 +49,8 @@ public struct ImportCheck: Sendable
         let places = Set((known.flatMap { $0.saved?.findMedia(from: $0.folder) }?.found ?? []).map(\.standardizedFileURL.path))
         let isProject = known?.saved?.splat != nil && known?.folder.pathExtension == SavedCameras.projectExtension
         isReopened =
-            media != nil || isProject && (places.isEmpty || (files.photos + files.movies).allSatisfy { places.contains($0.standardizedFileURL.path) })
+            folders.isEmpty
+            && (media != nil || isProject && (places.isEmpty || (files.photos + files.movies).allSatisfy { places.contains($0.standardizedFileURL.path) }))
         photos = known?.choose(Self.unique(files.photos)) ?? Self.unique(files.photos)
         let urls = Self.unique(files.movies)
         let read = try! concurrentMap(urls.count) { MovieFacts(urls[$0]) }

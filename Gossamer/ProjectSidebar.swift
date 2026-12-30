@@ -20,6 +20,7 @@ struct ProjectSidebar: View
             }
             Section("Media", isExpanded: $showsMedia) {
                 ForEach(MediaSource.all(session.photos, areMovies: session.movies != nil)) { source($0) }
+                CamerasRow(session: session, isChoosing: isChoosing)
                 if !session.unreadable.isEmpty
                 {
                     UnreadableButton(names: session.unreadable)
@@ -55,9 +56,8 @@ struct ProjectSidebar: View
             ImportOptions(
                 lens: .init(get: { draft.lens }, set: { session.readAgain(lens: $0, frames: draft.frames) }),
                 frames: .init(get: { draft.frames }, set: { session.readAgain(lens: draft.lens, frames: $0) }),
-                hasMovies: draft.check.map { !$0.movies.isEmpty } ?? false, isShort: true
+                hasMovies: draft.check.map { !$0.movies.isEmpty } ?? false, isShort: true, isDisabled: !isChoosing
             )
-            .disabled(!isChoosing)
         }
     }
 

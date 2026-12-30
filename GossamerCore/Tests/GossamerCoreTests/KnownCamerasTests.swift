@@ -118,6 +118,33 @@ import simd
         #expect(simple.error < 0.5 && abs(simple.distortion.k1 + 0.1) < 0.01)
     }
 
+    /// Only has names, as many as there are
+    private static func writeCameras(_ names: [String], to folder: URL) throws
+    {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("1 PINHOLE 1920 1080 1500 1500 960 540\n".utf8).write(to: folder.appending(path: "cameras.txt"))
+        let images = names.enumerated().map { "\($0.offset + 1) 1 0 0 0 0 0 5 1 \($0.element)\n\n" }.joined()
+        try Data(images.utf8).write(to: folder.appending(path: "images.txt"))
+        try Data().write(to: folder.appending(path: "points3D.txt"))
+    }
+
+    /// Even if there are fewer of them, and without the photos next to them
+    @Test func addedCamerasReplaceThoseAmongTheMedia() throws
+    {
+        let folder = Self.temporary()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (media, added) = (folder.appending(path: "media"), folder.appending(path: "added"))
+        try Self.writeCameras(["a.jpg", "b.jpg", "c.jpg"], to: media.appending(path: "sparse/0"))
+        try Self.writeCameras(["a.jpg"], to: added.appending(path: "sparse/0"))
+        try Data().write(to: media.appending(path: "a.jpg"))
+        try Data().write(to: added.appending(path: "other.jpg"))
+
+        #expect(ImportCheck([media]).known?.name == "media")
+        let check = ImportCheck([media], cameras: [added])
+        #expect(check.known?.name == "added" && check.known?.shots.count == 1)
+        #expect(check.photos.map(\.lastPathComponent) == ["a.jpg"] && !check.isReopened)
+    }
+
     /// k1 and k2 can't stand in for a strongly crooked lens, and that must not go unnoticed.
     @Test func tellsHowFarOffALensIs()
     {

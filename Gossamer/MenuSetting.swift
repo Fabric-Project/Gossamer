@@ -9,10 +9,12 @@ struct MenuSetting<Value: Hashable>: View
     let text: String
     let about: String
     let isSpread: Bool
+    /// Only the menu, for what the setting is about can still be asked
+    let isDisabled: Bool
     let name: (Value) -> String
 
     init(
-        _ title: String, _ value: Binding<Value>, _ all: [Value], _ text: String, _ about: String, isSpread: Bool = false,
+        _ title: String, _ value: Binding<Value>, _ all: [Value], _ text: String, _ about: String, isSpread: Bool = false, isDisabled: Bool = false,
         name: @escaping (Value) -> String
     )
     {
@@ -22,6 +24,7 @@ struct MenuSetting<Value: Hashable>: View
         self.text = text
         self.about = about
         self.isSpread = isSpread
+        self.isDisabled = isDisabled
         self.name = name
     }
 
@@ -55,6 +58,6 @@ struct MenuSetting<Value: Hashable>: View
     private var menu: some View
     {
         Picker(title, selection: $value) { ForEach(all, id: \.self) { Text(name($0)).tag($0) } }
-            .pickerStyle(.menu).labelsHidden().fixedSize()
+            .pickerStyle(.menu).labelsHidden().fixedSize().disabled(isDisabled)
     }
 }

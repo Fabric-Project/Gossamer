@@ -5,6 +5,8 @@ import SwiftUI
 @MainActor @Observable final class ImportDraft
 {
     let items: [URL]
+    /// Where to read cameras from. If empty, those among `items` count.
+    let cameraItems: [URL]
     private(set) var check: ImportCheck?
     private(set) var lineUp = LineUp.checking
     /// What someone chose. Until then, it goes by what works.
@@ -28,20 +30,22 @@ import SwiftUI
     private(set) var cameras = Cameras.unknown
     @ObservationIgnored private var work: Task<Void, Never>?
 
-    /// With the choices of `other`, if there is one
-    init(_ items: [URL], like other: ImportDraft? = nil)
+    /// With the choices of `other`, if there is one, and its cameras unless there are new ones
+    init(_ items: [URL], cameras: [URL]? = nil, like other: ImportDraft? = nil)
     {
+        let cameraItems = cameras ?? other?.cameraItems ?? []
         self.items = items
+        self.cameraItems = cameraItems
         if let other
         {
             chosenKind = other.chosenKind
             lens = other.lens
             frames = other.frames
             startedTogether = other.startedTogether
-            usesCameras = other.usesCameras
+            usesCameras = cameras != nil || other.usesCameras
         }
         work = Task {
-            let found = await Task.detached { ImportCheck(items) }.value
+            let found = await Task.detached { ImportCheck(items, cameras: cameraItems) }.value
             guard !Task.isCancelled else
             {
                 return

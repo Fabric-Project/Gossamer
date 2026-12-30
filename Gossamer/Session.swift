@@ -101,6 +101,8 @@ import UniformTypeIdentifiers
     private(set) var isExported = false
     /// Cameras that came along with the photos or movies
     private(set) var given: CameraFit?
+    /// Why cameras that came along can't be used
+    private(set) var givenProblem: String?
     /// The last cameras that Gossamer worked out, and for what
     private(set) var solved: (key: CameraKey, found: Reconstruction)?
     /// Whether the splat that is being made, or was, didn't need its cameras found
@@ -265,9 +267,32 @@ import UniformTypeIdentifiers
 
     func forgetCameras()
     {
-        given = nil
         solved = nil
         imported?.usesCameras = false
+        fitCameras()
+    }
+
+    /// Goes back to the cameras that came along.
+    func useCameras()
+    {
+        imported?.usesCameras = true
+        fitCameras()
+    }
+
+    private func fitCameras()
+    {
+        given = nil
+        givenProblem = nil
+        guard let imported, imported.usesCameras else
+        {
+            return
+        }
+        switch imported.fit(photos, isMoving: movies != nil)
+        {
+        case .unknown: break
+        case .fit(let fit): given = fit
+        case .failed(let reason): givenProblem = reason
+        }
     }
 
     private var cameras: Reconstruction? { found ?? knownCameras }
@@ -504,14 +529,13 @@ import UniformTypeIdentifiers
         if let draft
         {
             draft.stop()
-            self.draft = ImportDraft(draft.items + urls, like: draft)
+            self.draft = Self.adding(urls, to: draft)
             return
         }
         // Cameras alone belong to what is there already.
-        if let imported, KnownCameras.arePresent(in: urls), PhotoInfo.files(in: urls).photos.isEmpty, PhotoInfo.files(in: urls).movies.isEmpty
+        if let imported, KnownCameras.arePresent(in: urls), !Self.hasMedia(urls)
         {
-            draft = ImportDraft(imported.items + urls, like: imported)
-            draft?.usesCameras = true
+            draft = Self.adding(urls, to: imported)
             return
         }
         guard case .choosing = phase, let imported, !photos.isEmpty else
@@ -519,7 +543,7 @@ import UniformTypeIdentifiers
             draft = ImportDraft(urls)
             return
         }
-        let all = ImportDraft(imported.items + urls, like: imported)
+        let all = Self.adding(urls, to: imported)
         // More of the same needs no questions. But movies have to be lined up again, and photos rule out a moving splat.
         if movies != nil
         {
@@ -528,6 +552,62 @@ import UniformTypeIdentifiers
         }
         self.imported = all
         read(urls, adding: photos)
+    }
+
+    private static func hasMedia(_ urls: [URL]) -> Bool
+    {
+        let files = PhotoInfo.files(in: urls)
+        return !files.photos.isEmpty || !files.movies.isEmpty
+    }
+
+    /// The newest cameras replace those from before.
+    private static func adding(_ urls: [URL], to draft: ImportDraft) -> ImportDraft
+    {
+        guard KnownCameras.arePresent(in: urls) else
+        {
+            return ImportDraft(draft.items + urls, like: draft)
+        }
+        return ImportDraft(hasMedia(urls) ? draft.items + urls : draft.items, cameras: urls, like: draft)
+    }
+
+    var canAddCameras: Bool { !isWorking && !isReading && !isExporting && (draft ?? imported) != nil }
+
+    /// Asks for a folder with cameras for the photos or movies that are there.
+    func chooseCameras()
+    {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.message = "Choose a COLMAP folder: the one with cameras and images in it as .bin or .txt, or one around it."
+        panel.prompt = "Add Cameras"
+        guard panel.runModal() == .OK, let folder = panel.url else
+        {
+            return
+        }
+        guard KnownCameras.arePresent(in: [folder]) else
+        {
+            return sayNoCameras(in: folder)
+        }
+        addCameras([folder])
+    }
+
+    /// Takes only the cameras from there, even if there are photos too.
+    func addCameras(_ folders: [URL])
+    {
+        guard canAddCameras, let current = draft ?? imported else
+        {
+            return
+        }
+        draft?.stop()
+        draft = ImportDraft(current.items, cameras: folders, like: current)
+    }
+
+    private func sayNoCameras(in folder: URL)
+    {
+        let alert = NSAlert()
+        alert.messageText = "There are no COLMAP cameras in “\(folder.lastPathComponent)”"
+        alert.informativeText = "The folder, or one inside it, needs cameras and images as .bin or .txt files. COLMAP usually puts them in sparse/0."
+        alert.runModal()
     }
 
     /// Shows again how the photos or movies are used.
@@ -600,7 +680,7 @@ import UniformTypeIdentifiers
         selection = nil
         imported = draft ?? imported
         draft = nil
-        given = imported?.usesCameras == true ? imported?.fit(photos, isMoving: movies != nil).fit : nil
+        fitCameras()
     }
 
     /// Says that a movie started some frames later than thought.
@@ -658,7 +738,8 @@ import UniformTypeIdentifiers
             photos = found.photos
             unreadable = Array(Set((known.isEmpty ? [] : unreadable) + found.unreadable)).sorted()
             let isNew = draft != nil
-            await changed?.settled()
+            // Its cameras can only be used once they are read.
+            await (changed ?? imported)?.settled()
             imported = changed ?? imported
             accept()
             if isNew
@@ -724,6 +805,7 @@ import UniformTypeIdentifiers
         draft = nil
         imported = nil
         given = nil
+        givenProblem = nil
         isRefining = false
         isOpening = false
         project = nil

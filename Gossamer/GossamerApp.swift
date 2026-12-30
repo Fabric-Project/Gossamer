@@ -20,6 +20,7 @@ struct GossamerApp: App
             CommandGroup(replacing: .newItem) {
                 Button("New Splat") { session.startOver() }.keyboardShortcut("n").disabled(session.isExporting)
                 Button("Open…") { session.choosePhotos() }.keyboardShortcut("o").disabled(session.isWorking)
+                Button("Add COLMAP Cameras…") { session.chooseCameras() }.disabled(!session.canAddCameras)
                 Button(session.project == nil ? "Save Project…" : "Save Project") { session.saveProject() }.keyboardShortcut("s").disabled(
                     !session.canSaveCameras)
                 Button("Save Cameras…") { session.saveCameras() }.disabled(!session.canSaveCameras)

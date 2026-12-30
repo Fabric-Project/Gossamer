@@ -14,14 +14,17 @@ Gossamer is a native app written in Swift and Metal.
 
 - **Photos or a movie.** JPEG, HEIC and everything else macOS reads, in any mix of sizes and lenses. From a movie, Gossamer picks
   60 to 250 sharp frames.
-- **Splats that move (experimental).** From 3 or more movies of the same moment, filmed by cameras on stands or in hands. Gossamer lines
+- **Splats that move, or 4DGS (experimental).** From 3 or more movies of the same moment, filmed by cameras on stands or in hands. Gossamer lines
   them up by their sound, timecode or first frames, and plays the result.
-- **iPhone capture (experimental).** Gossamer Capture films with two cameras and LiDAR at once, and in step with other iPhones.
+- **iPhone capture (experimental).** [Gossamer Capture](#gossamer-capture) films with up to two cameras and LiDAR at once, in step with up to 7
+  other iPhones, and makes 3D splats on the phone.
+- **Projects.** Save a splat with its cameras and settings, then export it again or train it further later.
+- **Your own cameras.** Use cameras from COLMAP or from an earlier take, and save Gossamer's in COLMAP's format.
 - **Automatic cameras.** Finds where each photo was taken, and corrects lens distortion.
 - **360° photos and movies.** Drop in the stitched (equirectangular) picture; no need to cut it up first.
 - **Fisheye and super wide lenses.** Gossamer solves for the lens, up to 200° and more, and uses everything it saw.
 - **Color correction.** Learns exposure, white balance, dark corners and tone curve of each camera, and keeps them out of the splat.
-- **Live preview.** Watch the cameras appear and the splat form, and turn it while it trains.
+- **Live preview.** Watch the cameras appear and the splat form, and turn it while it trains or is paused.
 - **Clear diagnostics.** See which photos were used, which were left out, and why.
 - **Speed or quality.** Pick Fast, Balanced or Full, or choose the image size, how long to train, how many details to match, and how often to retry photos that don't fit.
 - **Standard export.** A 3DGS `.ply` that opens in Fabric and other splat viewers. Splats that move become a `.trigsbin`, for Fabric.
@@ -30,15 +33,15 @@ Gossamer is a native app written in Swift and Metal.
 
 Gossamer is built on state-of-the-art research.
 
-From a folder of photos to a finished splat, on an M1 Max:
+From a folder of photos to a finished splat, with Gossamer 0.3 on an M1 Max:
 
 | Scene | Photos | Finding cameras | Training | Total | PSNR | SSIM |
 |---|---|---|---|---|---|---|
-| Stump | 125 | 19 s | 38 s | **57 s** | 28.09 dB | 0.825 |
-| Truck | 251 | 28 s | 20 s | **48 s** | 27.18 dB | 0.906 |
-| Bonsai | 292 | 58 s | 37 s | **95 s** | 32.98 dB | 0.954 |
+| Stump | 125 | 10 s | 31 s | **44 s** | 28.09 dB | 0.825 |
+| Truck | 251 | 14 s | 16 s | **31 s** | 27.12 dB | 0.906 |
+| Bonsai | 292 | 30 s | 30 s | **62 s** | 32.97 dB | 0.954 |
 
-PSNR and SSIM are of photos left out of training, with what the camera did to their light learned from the others.
+The total includes the short steps in between. PSNR and SSIM are of photos left out of training, with what the camera did to their light learned from the others.
 
 Training used at most 6.2 GB of GPU memory (Stump).
 
@@ -107,19 +110,17 @@ Lenses with strong tangential distortion can't be used yet, nor can fisheye or 3
 Turn on **Hold Out**: 1 in 8 photos then stays out of training, and Gossamer shows how well the splat matches those. The match with photos
 it learned from is always higher, and says little about new views.
 
-### Comparing settings
-
-Turn on **Hold Out**: 1 in 8 photos then stays out of training, and Gossamer shows how well the splat matches those. The match with photos
-it learned from is always higher, and says little about new views.
-
 ### Gossamer Capture
 
-An app for iPhones, best with LiDAR. Run the scheme **Gossamer Capture** on a phone. Making splats on it needs iOS 18. From iOS 16.4 on, it records,
-alone or together with others, for Gossamer on a Mac.
+An app for iPhones, best with LiDAR. Making splats on it needs iOS 18. From iOS 16.4 on, it records, alone or together with others, for
+Gossamer on a Mac.
+
+**To install it,** run the scheme **Gossamer Capture** from Xcode on your iPhone, with your own developer account. A free TestFlight version is
+coming: [join our Discord](https://discord.gg/CrG92BG7xp) for access.
 
 - **One iPhone:** walk around the scene. Then open the Camera Roll at the bottom left and tap the capture to make a splat on the phone, or drop the
   movie into Gossamer on a Mac.
-- **Several iPhones:** open the app on all. On one, start a session with the button at the bottom right, and tap **Join** on the others.
+- **Several iPhones, up to 8:** open the app on all. On one, start a session with the button at the bottom right, and tap **Join** on the others.
   Recording on the first then records on all, as `Test-Scene-vPhone-Take-1.mov` and so on. Drop all movies of a take into Gossamer. For a scene that
   moves, put 3 or more iPhones on tripods.
 

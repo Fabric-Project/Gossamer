@@ -167,15 +167,22 @@ public final class Rasterizer
                 encoder.dispatch(threads: n)
             }
         }
+        // Views see under half of the splats, so only those go on from here.
+        var plan = try primitives.makePlan()
+        let sort = primitives.planSort(&plan, most: n)
+        let entries = plan.add(most: n, plus: 1, block: 64)
+        let sums = plan.addSum(most: n, plus: 1)
         try gpu.run("sort splats") {
-            try $0.compute { pass.order = try primitives.encodeSort($0, keys: depths, values: order, count: n, bits: 32).values }
+            try $0.compute {
+                plan.encode($0, primitives.planWork, counted: visible)
+                pass.order = try primitives.encodeSort($0, keys: depths, values: order, count: n, kept: sort)
+            }
         }
         try gpu.run("count pairs") {
             try $0.compute { encoder in
                 encoder.set(count, [1: pass.order, 2: tileCounts, 3: offsets])
-                bind(encoder)
-                encoder.dispatch(threads: n + 1) // The extra entry ends up holding the total.
-                try primitives.encodeExclusiveSum(encoder, offsets, into: offsets, count: n + 1)
+                entries.dispatch(encoder, threads: 64, countIndex: 4)
+                try primitives.encodeExclusiveSum(encoder, offsets, into: offsets, sums[...])
             }
         }
         return pass
@@ -197,8 +204,7 @@ public final class Rasterizer
     /// Which splats each tile and slice blends, and room for what comes out
     private func encodeLists(_ pass: inout Pass) throws
     {
-        let last = Int(pass.uniforms.splatCount)
-        pass.uniforms.pairCount = pass.offsets.contents().load(fromByteOffset: last * 4, as: UInt32.self)
+        pass.uniforms.pairCount = pass.offsets.contents().load(fromByteOffset: pass.visibleCount * 4, as: UInt32.self)
         try encodePairs(&pass, try projected(pass))
         try encodeSlices(&pass)
         pass.image = try gpu.buffer("image.\(pass.slot)", length: pass.uniforms.pixelCount * 16)
@@ -213,12 +219,13 @@ public final class Rasterizer
         var keys = try gpu.buffer("tileKeys", length: pairCount * 4) // Views take turns with it, as nothing needs it after the ranges.
         var pairSplats = try gpu.buffer("pairSplats.\(pass.slot)", length: pairCount * 4)
         let ranges = try gpu.buffer("ranges.\(pass.slot)", length: (tileCount + 1) * 8)
+        let visibleCount = pass.visibleCount
         let (order, offsets, projectedOffset) = (pass.order, pass.offsets, pass.projectedOffset())
         try gpu.run("emit pairs") {
             try $0.compute { encoder in
                 encoder.set(emit, [1: order, 2: projected, 3: offsets, 4: keys, 5: pairSplats], offsets: [2: projectedOffset])
                 encoder.setConstant(uniforms, index: 0)
-                encoder.dispatch(threads: Int(uniforms.splatCount))
+                encoder.dispatch(threads: visibleCount)
             }
         }
         try gpu.run("sort pairs") {

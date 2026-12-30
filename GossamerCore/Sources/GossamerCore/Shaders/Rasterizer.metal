@@ -133,10 +133,10 @@ kernel void projectSplats(constant Uniforms& u [[buffer(0)]], device const Splat
     if (simd_is_first()) atomic_fetch_add_explicit(&visible, count, memory_order_relaxed);
 }
 
-kernel void countPairs(constant Uniforms& u [[buffer(0)]], device const uint* order [[buffer(1)]],
+kernel void countPairs(device const uint* order [[buffer(1)]],
                        device const uint* tileCounts [[buffer(2)]], device uint* counts [[buffer(3)]],
-                       uint rank [[thread_position_in_grid]]) {
-    counts[rank] = rank < u.splatCount ? tileCounts[order[rank]] : 0;
+                       constant uint& count [[buffer(4)]], uint rank [[thread_position_in_grid]]) {
+    if (rank < count) counts[rank] = rank + 1 < count ? tileCounts[order[rank]] : 0; // The last holds the total in the end.
 }
 
 kernel void emitPairs(constant Uniforms& u [[buffer(0)]], device const uint* order [[buffer(1)]],

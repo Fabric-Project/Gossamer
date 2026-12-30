@@ -131,7 +131,7 @@ struct Sidebar: View, SettingControls
                     )
                     matching
                     steps(
-                        "Auto takes 12.5 steps per frame, which is 3,000 for 2 seconds of 4 cameras, and at least 1,000. More brings out detail, but the time grows with it.",
+                        "Auto takes 12.5 steps per frame, which is 3,000 for 2 seconds of 4 cameras at 30 frames per second, and at least 1,000. More brings out detail, but the time grows with it.",
                         $session.stepsPerFrame, usual: MovieSettings.usualStepsPerFrame)
                     splatSettings
                     holdOutCamera(movies)

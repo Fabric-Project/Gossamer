@@ -40,9 +40,21 @@
 
         private static func frames(_ movies: MovieSet, _ settings: MovieSettings) -> (count: Int, rate: Double)
         {
-            let own = movies.frameRates.min()!
-            let rate = own / max(1, (own / settings.frameRate).rounded())
+            let rate = frameRate(movies.frameRates, limit: settings.frameRate)
             return (Int(max(min(settings.length, movies.length - settings.start), 0) * rate + 0.01), rate)
+        }
+
+        /// That of the slowest movie, so that no moment is seen by only some of the cameras
+        static func frameRate(_ rates: [Double], limit: Double?) -> Double
+        {
+            let slowest = rates.min()!
+            return limit.map { slowest / max(1, (slowest / $0).rounded()) } ?? slowest
+        }
+
+        /// How many frames per second it trains on.
+        public static func frameRate(movies: MovieSet, settings: MovieSettings) -> Double
+        {
+            frames(movies, settings).rate
         }
 
         private static func estimate(_ movies: MovieSet, _ settings: MovieSettings, isPlaced: Bool) -> Estimate

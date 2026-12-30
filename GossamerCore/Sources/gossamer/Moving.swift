@@ -3,12 +3,12 @@ import GossamerCore
 import Metal
 
 private let movingUsage = """
-    usage: gossamer moving <movies> --model model [--start 0] [--length 2] [--rate 30] [--size 1920|full] [--output splats.trigsbin]
+    usage: gossamer moving <movies> --model model [--start 0] [--length 2] [--rate frames per second] [--size 1920|full] [--output splats.trigsbin]
                 [--steps 3000] [--density 0.5] [--degree 0-3] [--fade 0.997] [--depth 0.5] [--lidar off] [--seed 0] [--colors off] [--cameras folder] [--use-cameras folder] [--hold-out n,...] [--score clip folder] [--train off]
                 [--sync auto|sound|timecode|start] [--nudge 0,0,2,...] [--moving-cameras on] [--lenses all|first]
     Makes a moving splat of at least 3 movies of the same moment, whose cameras stand still. With
     --moving-cameras on, they may have moved, as phones in hands do. --start and --length are in seconds, from when
-    the last movie starts. --cameras saves the cameras, and
+    the last movie starts. It uses all frames of the slowest movie, and as many of the others, or about --rate per second if that is less. --cameras saves the cameras, and
     --use-cameras takes them from a folder of COLMAP or Gossamer instead of looking for them. --hold-out leaves the nth movies out of training and compares them with renders;
     all lenses of a phone. They still help to find the cameras. --lidar off leaves out the depth
     that Gossamer Capture recorded. --score compares renders with cameras that were held out.

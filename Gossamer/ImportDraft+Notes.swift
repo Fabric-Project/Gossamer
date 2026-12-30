@@ -39,8 +39,12 @@ extension ImportDraft
         let rates = Set(check.movies.map { ($0.frameRate * 100).rounded() / 100 }).sorted()
         if rates.count > 1
         {
-            let slowest = rates[0].formatted()
-            notes.append(ImportNote(.info, "The movies have different frame rates. The splat plays at \(slowest) frames per second or less."))
+            let slowest = check.movies.filter { ($0.frameRate * 100).rounded() / 100 == rates[0] }.map(\.url.lastPathComponent)
+            let names = slowest.formatted(.list(type: .and))
+            notes.append(
+                ImportNote(
+                    .info,
+                    "The splat uses \(rates[0].formatted()) frames per second of every movie, because \(names) \(slowest.count == 1 ? "has" : "have") no more."))
         }
         return notes
     }

@@ -182,13 +182,17 @@ import UniformTypeIdentifiers
         return MovieJob.frameCount(movies: movies, settings: part)
     }
 
-    var steps: Int { TrainingOptions.steps(photos: pictureCount, perPhoto: movies == nil ? stepsPerPhoto : stepsPerFrame) }
+    var steps: Int { TrainingOptions.steps(photos: pictureCount, perPhoto: movies == nil ? stepsPerPhoto : stepsPerFrame, most: mostSteps) }
+    private var mostSteps: Int
+    {
+        movies.map { MovieSettings.mostSteps(at: MovieJob.frameRate(movies: $0, settings: MovieSettings())) } ?? TrainingOptions.mostSteps
+    }
     /// The steps per photo that make a difference: fewer or more would hit the limits. Nil if none do.
     var stepsRange: ClosedRange<Double>?
     {
         let n = Double(max(pictureCount, 1))
         let least = max(1000 / n, 1)
-        let most = min(10_000 / n, movies == nil ? TrainingOptions.mostStepsPerPhoto : MovieSettings.mostStepsPerFrame)
+        let most = min(Double(mostSteps) / n, movies == nil ? TrainingOptions.mostStepsPerPhoto : MovieSettings.mostStepsPerFrame)
         return photos.isEmpty || most < 1.05 * least ? nil : least...most
     }
 

@@ -42,7 +42,7 @@ import Testing
         #expect(long.rates(1000, radius: 1).position == schedule.rates(500, radius: 1).position)
     }
 
-    @Test(arguments: [1000, 1300, 3700, 10_000]) func everyEventComesOnceAtAnyLength(_ count: Int)
+    @Test(arguments: [1000, 1300, 3700, 10_000, 20_000]) func everyEventComesOnceAtAnyLength(_ count: Int)
     {
         let long = Schedule(iterations: count)
         #expect((1..<count).compactMap(long.event) == (1..<1000).compactMap(schedule.event))

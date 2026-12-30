@@ -30,9 +30,10 @@ public struct TrainingOptions: Sendable
 
     /// Steps per photo that show each photo 14 times. Quality still improves up to 50 times, but gets worse at 180.
     public static let usualStepsPerPhoto = 4.0, mostStepsPerPhoto = 14.0
-    public static func steps(photos: Int, perPhoto: Double = usualStepsPerPhoto) -> Int
+    public static let mostSteps = 10_000
+    public static func steps(photos: Int, perPhoto: Double = usualStepsPerPhoto, most: Int = mostSteps) -> Int
     {
-        min(max(Int((Double(photos) * perPhoto / 100).rounded()) * 100, 1000), 10_000)
+        min(max(Int((Double(photos) * perPhoto / 100).rounded()) * 100, 1000), most)
     }
     /// How often training looks at each photo.
     public static func looks(steps: Int, photos: Int) -> Double

@@ -3,8 +3,9 @@
     {
         /// Which part of the movies to use, in seconds since the last of them starts.
         public var start = 0.0, length = 2.0
-        /// Movies with more frames per second leave some out. Between frames, the splat moves smoothly at any rate.
-        public var frameRate = 30.0
+        /// Nil for all frames of the slowest movie. Faster ones leave some out, so that all cameras show each moment. A number leaves out more, down to
+        /// about so many per second. Between frames, the splat moves smoothly at any rate.
+        public var frameRate: Double?
         /// Longest side in pixels of the frames to train on, nil for full size.
         public var longestSide: Int? = 1920
         public var training = TrainingOptions()
@@ -29,5 +30,11 @@
 
         /// Few cameras see anything that moves, so each frame is looked at more often than photos are: 3000 steps for 2 s of 4 cameras.
         public static let usualStepsPerFrame = 12.5, mostStepsPerFrame = 25.0
+
+        /// More frames per second need more steps, or each would be looked at less often.
+        public static func mostSteps(at frameRate: Double) -> Int
+        {
+            Int((Double(TrainingOptions.mostSteps) * max(frameRate / 30, 1)).rounded())
+        }
     }
 #endif

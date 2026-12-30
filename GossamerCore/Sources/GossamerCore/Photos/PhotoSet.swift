@@ -102,6 +102,17 @@ public final class PhotoSet
             }, body)
     }
 
+    /// The same photos for another thread to work on, if all are in memory.
+    func shared(on gpu: GPU) throws -> PhotoSet?
+    {
+        let decoded = sources.compactMap { kept[$0] }
+        guard decoded.count == infos.count else
+        {
+            return nil
+        }
+        return PhotoSet(infos, decoded: decoded, processor: try ImageProcessor(gpu: gpu))
+    }
+
     func forget()
     {
         kept = [:]

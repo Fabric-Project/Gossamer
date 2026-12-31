@@ -106,7 +106,9 @@ static bool updateSplat(constant StepUniforms& s, constant Uniforms* views, devi
         moments[i].opacity = m;
         squares[i].opacity = v;
     }
-    if (s.fade < 1) { // Also where splats in front hide this one, so only splats that the photos keep asking for stay
+    // Also where splats in front hide this one, so only splats that the photos keep asking for stay. The more opaque a splat, the harder
+    // fading pulls, until no step makes up for it. Whoever moves would be see-through, so only still splats fade.
+    if (s.fade < 1 && !(kMoving && path.logDuration <= kStill)) {
         float p = pow(s.fade, float(seen)) / (1 + exp(-splats[i].opacityLogit));
         splats[i].opacityLogit = log(max(p, 1e-6f) / (1 - p));
     }

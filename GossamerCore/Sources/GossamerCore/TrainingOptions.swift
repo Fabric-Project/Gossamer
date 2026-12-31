@@ -21,8 +21,8 @@ public struct TrainingOptions: Sendable
     public var density = 0.5
     /// Never more splats than this, whatever the photos ask for. A phone has less memory than the system says.
     public var mostSplats: Int?
-    /// Multiplies a splat's opacity each time a view sees it, so that only splats the photos keep asking for stay. Helps where cameras
-    /// are few; 4C4D uses about 0.997.
+    /// Multiplies a still splat's opacity each time a view sees it, so that only splats the photos keep asking for stay. Helps where
+    /// cameras are few; 4C4D uses about 0.997. Moving splats never fade, or people would be see-through.
     public var fade: Float = 1
     /// How much it counts if splats are nearer or farther than depth maps say, where there are any
     public var depth: Float = 0

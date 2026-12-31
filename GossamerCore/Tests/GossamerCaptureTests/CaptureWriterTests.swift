@@ -323,6 +323,69 @@ import Testing
         #expect(try file.depths(at: [CMTime(value: 125, timescale: 10)])[0] != nil)
     }
 
+    /// Older phones lose some sound. What comes after must not move up, or it no longer matches the picture.
+    @Test func lostSoundLeavesSilence() async throws
+    {
+        let url = FileManager.default.temporaryDirectory.appending(path: "take-\(UUID().uuidString).mov")
+        let start = hostNanoseconds() + 200_000_000
+        defer { try? FileManager.default.removeItem(at: url) }
+        let info = CaptureInfo(
+            take: UUID(), phone: UUID(), phoneName: "Anna", model: "iPhone", isMain: true, start: start, clockError: 0,
+            date: Date(timeIntervalSince1970: 7200),
+            lenses: [.init(name: .wide, width: Self.size.width, height: Self.size.height)])
+        let writer = try CaptureWriter(
+            .init(url: url, info: info, frameRate: 30, depth: nil, hasSound: true, clock: CMClockGetHostTimeClock(), start: start))
+        writer.end(at: start + 2_000_000_000)
+        for k in 0...61
+        {
+            let at = start + Int64(Double(k) / 30 * 1e9)
+            while hostNanoseconds() < at || !writer.hasRoom
+            {
+                try await Task.sleep(for: .milliseconds(1))
+            }
+            let time = CMTime(value: at, timescale: 1_000_000_000)
+            writer.addVideo(Self.sample(Self.picture(100), time), lens: 0)
+            if k != 20, k != 21, k != 40
+            {
+                writer.addSound(Self.sound(k, time))
+            }
+        }
+        let error = await withCheckedContinuation { next in writer.finish { next.resume(returning: $0) } }
+        try #require(error == nil, "\(error!)")
+        let heard = try await Self.heard(url)
+        #expect(abs(heard.count - 96000) < 100, "\(heard.count) samples")
+        #expect(abs(writer.silence - 0.1) < 0.001)
+        for second in [0.2, 1.0, 1.8]
+        { // The tone goes on as if nothing had been lost.
+            let first = Int(second * 48000)
+            let off = (0..<200).map { abs(Double(heard[first + $0]) - 8000 * sin(Double(first + $0) * 0.05)) }.max()!
+            #expect(off < 1000, "\(off) at \(second) s")
+        }
+        #expect(heard[33000..<34000].allSatisfy { $0 == 0 })
+    }
+
+    private static func heard(_ url: URL) async throws -> [Int16]
+    {
+        let asset = AVURLAsset(url: url)
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(
+            track: try #require(try await asset.loadTracks(withMediaType: .audio).first), outputSettings: CaptureWriter.soundSettings)
+        reader.add(output)
+        #expect(reader.startReading())
+        var heard: [Int16] = []
+        while let sample = output.copyNextSampleBuffer()
+        {
+            guard let block = CMSampleBufferGetDataBuffer(sample) else
+            {
+                continue
+            }
+            var part = [Int16](repeating: 0, count: CMBlockBufferGetDataLength(block) / 2)
+            CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: part.count * 2, destination: &part)
+            heard += part
+        }
+        return heard
+    }
+
     /// A camera or the microphone may stop, or never start. What the others see must be saved all the same.
     @Test(arguments: [0, 20]) func silentCamerasRuinNothing(frames: Int) async throws
     {

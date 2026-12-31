@@ -37,7 +37,7 @@ One `.mov` per phone and take. Other apps see an ordinary movie, for only the fi
 1. Wide video, HEVC. No frame reordering, a key frame every second, SDR, 0.8 bits per pixel: 66 Mbit/s at 1920 x 1440 and 30.
 2. Ultra wide or telephoto video, the same.
 3. LiDAR depth, `hdep`, unfiltered: unknown is NaN or 0.
-4. Sound.
+4. Sound. What never came is silent, so that the rest stays where it belongs.
 5. Timecode: the time of day by the main phone's clock, in 1/240 s, once a second. Gossamer lines movies up by it.
 6. Motion, 100 times a second: turning, acceleration, gravity and attitude.
 7. Lenses: focal length, center, exposure, ISO and focus of both, whenever they change.
@@ -302,6 +302,17 @@ is called by its model and a number, such as "iPhone X 3F2A", until someone type
 The first take of two phones, an iPhone 14 Pro and an iPhone 17 Pro, 11 s: both have all 345 frames of both cameras, without gaps. By their sound, compared at
 48 kHz, their clocks agreed to 0.2 ms, though the second phone only vouched for 2 to 3 ms. Frames were 0.2 ms apart at the start and 0.9 ms at the end, which was luck:
 shutters aren't matched.
+
+An iPhone 14 Pro and an iPhone X filmed a screen with running timecode at 60 frames a second, 13.5 s, on 2026-12-31. How far each picture was between two
+frames of the timecode tells the time to about 2 ms, for the screen itself takes a while to change, and rolling shutters aren't corrected:
+
+- By the shared clock, the phones agreed to 1 ms on average, though the iPhone X only vouched for 2 ms.
+- By the first snap of fingers, their sound agreed to 1.1 ms.
+- No phone lost a color frame, and frames came within 0.05 ms of when they should. But the 14 Pro made 59.994 a second and the X 60.009, so their shutters
+  drift apart by 14 ms a minute. Each frame's time in the file accounts for that.
+- The iPhone X lost 52 ms of sound, and in other takes up to 166 ms. The writer closes such gaps, so later sound came too early. One older take was lined up
+  5 frames wrong by that. Gaps are now filled with silence, sound waits if the writer has no room, and the log says how much is missing. Gossamer trusts
+  the shared clock for phones of one take, whatever their sound says.
 
 ## Send Shoot to Mac
 

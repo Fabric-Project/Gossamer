@@ -8,10 +8,12 @@
             {
                 return (tracks.map { _ in 0 }, .firstFrames)
             }
-            let heard = wanted == .timecode ? nil : SoundAligner.align(tracks.map(\.sound))
+            // Phones of one take share a clock, good to a few ms. Sound can't correct it: older phones lose some, and what follows moves up.
+            let sharesClock = tracks[0].take != nil && tracks.allSatisfy { $0.take == tracks[0].take && $0.timecode != nil }
+            let heard = wanted == .timecode || (wanted == nil && sharesClock) ? nil : SoundAligner.align(tracks.map(\.sound))
             let codes = wanted == .sound ? [] : tracks.compactMap(\.timecode)
             let stated = codes.count == tracks.count ? fromLast(codes) : nil
-            // Timecode is exact if the cameras' clocks were set together, and far off if not. Sound takes a few ms per meter.
+            // Timecode of other cameras is exact if their clocks were set together, and far off if not. Sound takes a few ms per meter.
             if let stated, heard.map({ zip($0, stated).allSatisfy { abs($0 - $1) < 0.05 } }) ?? true
             {
                 return (stated, .timecode)

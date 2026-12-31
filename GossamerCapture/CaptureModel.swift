@@ -12,10 +12,10 @@ import os
     /// Whether this iPhone can. Older ones record for a Mac.
     static let makesSplats = if #available(iOS 18, *) { true } else { false }
 
-    @Published private(set) var part = Part.alone
+    @Published private(set) var part = Part.alone { didSet { updateScanner() } }
     @Published private(set) var activity = Activity.starting
     {
-        didSet { updateScreenLock() }
+        didSet { updateScreenLock(); updateScanner() }
     }
     @Published private(set) var cameras: CameraRig.Description?
     @Published private(set) var settings = RigSettings()
@@ -122,6 +122,10 @@ import os
         guard let activeShoot else { return 0 }
         return phones.count { $0.status.sharesShoot == activeShoot }
     }
+    var followersSaving: Bool
+    {
+        phones.contains { $0.status.sharesShoot == activeShoot && [.armed, .recording, .saving].contains($0.status.activity) }
+    }
     var transferring: Bool { sending || phones.contains { $0.status.isSending == true } }
     private var recordingShoot: UUID?
     @Published private(set) var transferStatus: String?
@@ -145,17 +149,48 @@ import os
     }
 
     private var receiverBrowser: NWBrowser?
-    @Published private(set) var receivers: [String] = []
-    @Published private(set) var pairedMac: String?
+    @Published private(set) var receivers: [String] = [] { didSet { updateScanner() } }
+    @Published private(set) var pairedMac: String? { didSet { updateScanner() } }
     @Published private(set) var pairingIssue: String?
-    @Published private(set) var pairing: Task<Void, Never>?
+    @Published private(set) var pairing: Task<Void, Never>? { didSet { updateScanner() } }
     private var pairedCode: String?
+
+    var scanReceiver: String? { didSet { updateScanner() } }
+    @Published private(set) var detectedMac: String?
+    private var detectedCode: String?
+    private var scanningFor: String?
+
+    private func updateScanner()
+    {
+        let candidate = receivers.count == 1 ? receivers.first : scanReceiver.flatMap { receivers.contains($0) ? $0 : nil }
+        let enabled = activity == .ready && part != .following && pairedMac == nil && pairing == nil
+        let target = enabled ? candidate : nil
+        guard target != scanningFor else { return }
+        scanningFor = target
+        detectedMac = nil
+        detectedCode = nil
+        guard let target else { recorder.scanPairingCodes(nil); return }
+        recorder.scanPairingCodes { [weak self] code in
+            Task { @MainActor in
+                guard let self, self.scanningFor == target, self.detectedCode != code else { return }
+                self.detectedCode = code
+                self.detectedMac = target
+            }
+        }
+    }
+
+    func pairDetectedMac()
+    {
+        guard let detectedMac, let detectedCode else { return }
+        pair(detectedMac, code: detectedCode)
+    }
 
     var macStatus: String?
     {
         if sending { return "Sending to Mac" }
         guard part != .following else { return nil }
         if let pairedMac { return "Paired · \(pairedMac)" }
+        if pairing != nil { return "Pairing…" }
         return receivers.isEmpty ? nil : "Mac available"
     }
 
@@ -178,7 +213,7 @@ import os
                 if let name = newlyAvailable.sorted().first, self.part != .following,
                    self.pairedMac == nil, !self.isBusy, self.notice == nil
                 {
-                    self.tell("\(name) is ready to receive. Pair in Camera Roll.")
+                    self.tell(self.receivers.count == 1 ? "Point the camera at the QR code on \(name)." : "Choose a Mac in Camera Roll.")
                 }
             }
         }
@@ -227,6 +262,7 @@ import os
             {
                 guard !Task.isCancelled else { return }
                 self?.pairingIssue = "Couldn’t pair. Check the Mac and its current code."
+                if self?.showsCameraRoll == false { self?.tell("Pairing failed. Check the Mac’s code.") }
             }
             self?.pairing = nil
         }
@@ -235,8 +271,10 @@ import os
     func sendShoot()
     {
         guard let receiver = pairedMac, let code = pairedCode else { return }
-        guard part == .leading, let shoot = activeShoot, !transferring, !isBusy, !hasTake else { return }
+        guard part == .leading, let shoot = activeShoot, !transferring, !followersSaving, !isBusy, !hasTake else { return }
         let command = ShootCommand.send(shoot: shoot, receiver: receiver, code: code)
+        Logger(subsystem: "graphics.fabric.gossamer", category: "ingest")
+            .info("[ingest] Requesting transfer from \(self.participatingPhones) of \(self.phones.count) connected followers")
         rig?.broadcast(command)
         handle(command)
     }
@@ -260,6 +298,11 @@ import os
     private func handle(_ command: ShootCommand)
     {
         guard case .send(let shoot, let receiver, let code) = command else { cancelTransfer(); return }
+        if part == .following
+        {
+            Logger(subsystem: "graphics.fabric.gossamer", category: "ingest")
+                .info("[ingest] Follower received request. Session matches \(shoot == self.activeShoot), allowed \(self.allowsTransfer), busy \(self.isBusy), recordings \(self.recordings.count)")
+        }
         guard shoot == activeShoot, !sending else { return }
         guard part == .leading || allowsTransfer else { updateTransfer("Permission needed in Session"); return }
         guard !isBusy, !isMakingSplat else { updateTransfer("Busy. Try again later."); return }
@@ -463,13 +506,14 @@ import os
         link?.rename(new)
     }
 
-    func join(_ leader: MultipeerLink.Leader)
+    func join(_ leader: MultipeerLink.Leader, allowTransfer: Bool = false)
     {
         resetTransfer()
         part = .following
         joined = leader
         session = nil
         connect()
+        allowsTransfer = allowTransfer
     }
 
     func decline(_ leader: MultipeerLink.Leader)

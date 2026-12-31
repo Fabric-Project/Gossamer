@@ -1,15 +1,13 @@
 import GossamerCapture
 import GossamerCore
 import SwiftUI
-import VisionKit
 
 struct SendShootSection: View
 {
     @ObservedObject var model: CaptureModel
     @State private var selected = ""
     @State private var code = ""
-    @State private var scanning = false
-    @State private var scannerFailed = false
+    @State private var confirmPartial = false
 
     private var receiver: String
     {
@@ -21,6 +19,12 @@ struct SendShootSection: View
     {
         Section("Mac") {
             if let status = model.transferStatus { Text(status) }
+            if model.part == .leading, model.pairedMac != nil || model.transferring
+            {
+                ForEach(model.phones, id: \.id) { phone in
+                    LabeledContent(phone.status.name, value: phone.status.transfer ?? "Waiting for status…")
+                }
+            }
             if model.transferring
             {
                 Button("Cancel Transfers", role: .destructive, action: model.cancelTransfer)
@@ -30,12 +34,19 @@ struct SendShootSection: View
                 if model.part == .leading
                 {
                     let count = model.recordingCount
-                    Button("Send Shoot to Mac", action: model.sendShoot)
-                        .disabled(model.hasTake || model.isBusy || (count == 0 && model.participatingPhones == 0))
+                    Button("Send Shoot to Mac") {
+                        if model.participatingPhones < model.phones.count { confirmPartial = true }
+                        else { model.sendShoot() }
+                    }
+                    .disabled(model.hasTake || model.isBusy || model.followersSaving || (count == 0 && model.participatingPhones == 0))
                     Text("\(mac) · Current session · \(count) local recordings")
                     if !model.phones.isEmpty
                     {
-                        Text("\(model.participatingPhones) of \(model.phones.count) followers allow sending in Session.")
+                        if model.followersSaving { Text("Waiting for followers to finish saving…") }
+                        if model.participatingPhones < model.phones.count
+                        {
+                            Text("On each missing iPhone, open Session and enable “Let the lead send my takes”.")
+                        }
                     }
                 }
                 else
@@ -68,12 +79,9 @@ struct SendShootSection: View
                     else { Text(receiver) }
                     if !receiver.isEmpty
                     {
-                        if !scannerFailed && DataScannerViewController.isSupported && DataScannerViewController.isAvailable
-                        {
-                            Button("Scan Mac QR Code") {
-                                selected = receiver
-                                scanning = true
-                            }
+                        Button("Scan with Camera") {
+                            model.scanReceiver = receiver
+                            model.showsCameraRoll = false
                         }
                         DisclosureGroup("Enter Pairing Code") {
                             SecureField("Code from Mac", text: $code)
@@ -90,72 +98,10 @@ struct SendShootSection: View
             }
         }
         .onAppear(perform: model.browseReceivers)
-        .sheet(isPresented: $scanning) {
-            NavigationStack {
-                PairingScanner { result in
-                    scanning = false
-                    if let result { model.pair(selected, code: result) }
-                    else { scannerFailed = true }
-                }
-                .navigationTitle("Scan the QR code on your Mac")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { scanning = false } }
-                }
-            }
-        }
-    }
-}
-
-private struct PairingScanner: UIViewControllerRepresentable
-{
-    let completion: (String?) -> Void
-
-    func makeCoordinator() -> Coordinator { Coordinator(completion) }
-
-    func makeUIViewController(context: Context) -> DataScannerViewController
-    {
-        let scanner = DataScannerViewController(recognizedDataTypes: [.barcode(symbologies: [.qr])])
-        scanner.delegate = context.coordinator
-        do { try scanner.startScanning() }
-        catch { Task { @MainActor in context.coordinator.finish(nil) } }
-        return scanner
-    }
-
-    func updateUIViewController(_ scanner: DataScannerViewController, context: Context) {}
-
-    static func dismantleUIViewController(_ scanner: DataScannerViewController, coordinator: Coordinator)
-    {
-        scanner.stopScanning()
-    }
-
-    @MainActor final class Coordinator: NSObject, DataScannerViewControllerDelegate
-    {
-        private var completion: ((String?) -> Void)?
-        init(_ completion: @escaping (String?) -> Void) { self.completion = completion }
-
-        func finish(_ code: String?)
-        {
-            completion?(code)
-            completion = nil
-        }
-
-        func dataScanner(_ scanner: DataScannerViewController, didAdd items: [RecognizedItem], allItems: [RecognizedItem])
-        {
-            for case .barcode(let barcode) in items
-            {
-                if let payload = barcode.payloadStringValue, let code = ShootTransfer.scannedCode(payload)
-                {
-                    scanner.stopScanning()
-                    finish(code)
-                    return
-                }
-            }
-        }
-
-        func dataScanner(_ scanner: DataScannerViewController, becameUnavailableWithError error: DataScannerViewController.ScanningUnavailable)
-        {
-            finish(nil)
+        .confirmationDialog("Send without some followers?", isPresented: $confirmPartial, titleVisibility: .visible) {
+            Button("Send Available Recordings", action: model.sendShoot)
+        } message: {
+            Text("Only \(model.participatingPhones) of \(model.phones.count) connected followers allow sending.")
         }
     }
 }

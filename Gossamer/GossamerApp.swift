@@ -48,7 +48,7 @@ struct GossamerApp: App
         }
 
         Window("Receive Shoot", id: "receive-shoot") { ReceiveShootView() }
-            .defaultSize(width: 520, height: 400).restorationBehavior(.disabled).commandsRemoved()
+            .defaultSize(width: 580, height: 540).restorationBehavior(.disabled).commandsRemoved()
 
         Window("About Gossamer", id: About.id) { About() }.windowResizability(.contentSize).defaultPosition(.center).restorationBehavior(
             .disabled

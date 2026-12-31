@@ -5,7 +5,6 @@ import UniformTypeIdentifiers
 
 struct ReceiveShootView: View
 {
-    @State private var showingCode = false
     @State private var choosing = false
     @State private var receiver: ShootReceiver?
     @State private var folder: URL?
@@ -18,17 +17,30 @@ struct ReceiveShootView: View
             Text("Receive Shoot").font(.title).bold()
             if let receiver
             {
-                Text("On the lead iPhone, open Camera Roll and scan this Mac’s QR code. Keep the code private.")
-                Button("Show QR Code") { showingCode = true }
-                    .popover(isPresented: $showingCode) { PairingCode(code: receiver.code) }
-                Button("Stop Receiving", role: .destructive, action: stop)
+                HStack {
+                    PairingCode(code: receiver.code)
+                    VStack(alignment: .leading) {
+                        Text("Point the lead iPhone’s Gossamer camera at this code and tap Pair. Keep the code private.")
+                        Text("For manual entry in Camera Roll")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Text(receiver.code).font(.headline.monospaced()).textSelection(.enabled)
+                        Button("Stop Receiving", role: .destructive, action: stop)
+                    }
+                }
             }
             else
             {
                 Text("Choose where to save the original movies. Only share the pairing code with a trusted rig.")
                 Button("Choose Folder…") { choosing = true }
             }
-            if let folder { Text(folder.path).foregroundStyle(.secondary).textSelection(.enabled) }
+            if let folder
+            {
+                HStack {
+                    Text(folder.path).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary).textSelection(.enabled)
+                    Spacer()
+                    Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
+                }
+            }
             if let latestShoot
             {
                 Button("Open Received Shoot in Finder") { NSWorkspace.shared.open(latestShoot) }
@@ -38,7 +50,7 @@ struct ReceiveShootView: View
             }
         }
         .padding()
-        .frame(minWidth: 480, minHeight: 340)
+        .frame(minWidth: 520, minHeight: 460)
         .fileImporter(isPresented: $choosing, allowedContentTypes: [.folder]) { result in
             do
             {
@@ -88,17 +100,12 @@ private struct PairingCode: View
 
     var body: some View
     {
-        VStack {
-            if let image = qrImage
-            {
-                Image(decorative: image, scale: 1)
-                    .interpolation(.none).resizable()
-                    .frame(width: CGFloat(image.width * 8), height: CGFloat(image.height * 8))
-                    .padding(32).background(.white)
-            }
-            Text("Or enter this code on the lead iPhone")
-            Text(code).font(.title.monospaced()).textSelection(.enabled)
+        if let image = qrImage
+        {
+            Image(decorative: image, scale: 1)
+                .interpolation(.none).resizable()
+                .frame(width: CGFloat(image.width * 6), height: CGFloat(image.height * 6))
+                .padding(24).background(.white)
         }
-        .padding()
     }
 }

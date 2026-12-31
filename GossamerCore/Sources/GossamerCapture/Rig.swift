@@ -161,7 +161,12 @@ public final class Rig: @unchecked Sendable
     /// Tells the others how this phone is doing.
     public func update(_ status: RigStatus)
     {
-        queue.async { [self] in own = status }
+        queue.async { [self] in
+            let changed = own.sharesShoot != status.sharesShoot || own.isSending != status.isSending
+                || own.transfer != status.transfer && status.isSending != true
+            own = status
+            if changed, role == .follower { send(.status(status), reliable: true) }
+        }
     }
 
     /// The time by the main phone's clock when this one's says `host`, and by how much that may be wrong. Nil if not known yet.

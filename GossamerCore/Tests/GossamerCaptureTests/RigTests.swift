@@ -196,6 +196,11 @@ extension RigTests
         defer { main.stop(); other.stop(); silent.stop() }
         room.connect()
         try await wait { ready.withLock { $0 } && other.shared(at: hostNanoseconds()) != nil }
+        // A follower can revoke and grant sharing between periodic status reports.
+        other.update(RigStatus(name: "other"))
+        try await wait(0.4) { !ready.withLock { $0 } }
+        other.update(allowed)
+        try await wait(0.4) { ready.withLock { $0 } }
         let command = ShootCommand.send(shoot: shoot, receiver: "Mac", code: "pairing")
         other.broadcast(.cancel)
         main.broadcast(command)

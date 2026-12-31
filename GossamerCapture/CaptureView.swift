@@ -33,6 +33,11 @@ struct CaptureView: View
                         .background(.black.opacity(0.6), in: .capsule).transition(.opacity)
                 }
                 top
+                if let mac = model.detectedMac
+                {
+                    Button("Pair with \(mac)", action: model.pairDetectedMac)
+                        .buttonStyle(.borderedProminent)
+                }
                 Spacer()
                 if let text = model.problem ?? model.note
                 {

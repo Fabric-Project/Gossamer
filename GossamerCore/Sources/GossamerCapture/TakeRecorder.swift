@@ -1,6 +1,7 @@
 #if os(iOS)
     import AVFoundation
     import CoreMotion
+    import Vision
     import GossamerCore
 
     /// Records what the cameras see during a take, along with sound, motion and the shared clock.
@@ -228,12 +229,48 @@
             framed = time.seconds
         }
 
+        private var pairingHandler: (@Sendable (String) -> Void)?
+        private var lastScan = -Double.infinity
+        private var scanning = false
+
+        public func scanPairingCodes(_ handler: (@Sendable (String) -> Void)?)
+        {
+            cameras.queue.async { [self] in pairingHandler = handler }
+        }
+
+        // Keep at most one preview frame off the camera queue. Never scan a take.
+        private func scan(_ sample: CMSampleBuffer)
+        {
+            guard let pairingHandler, !scanning else { return }
+            let timestamp = CMSampleBufferGetPresentationTimeStamp(sample).seconds
+            guard timestamp - lastScan >= 0.5, let pixels = CMSampleBufferGetImageBuffer(sample) else { return }
+            scanning = true
+            lastScan = timestamp
+            nonisolated(unsafe) let frame = pixels
+            painter.async { [self] in
+                defer { cameras.queue.async { self.scanning = false } }
+                let request = VNDetectBarcodesRequest()
+                request.symbologies = [.qr]
+                let handler = VNImageRequestHandler(cvPixelBuffer: frame, options: [:])
+                try? handler.perform([request])
+                for observation in request.results ?? []
+                {
+                    if let text = observation.payloadStringValue, let code = ShootTransfer.scannedCode(text)
+                    {
+                        pairingHandler(code)
+                        break
+                    }
+                }
+            }
+        }
+
         private func video(_ sample: CMSampleBuffer, _ lens: Int)
         {
             let settings = CameraRig.lens(of: sample, number: lens)
             latest[lens] = settings
             guard let writer else
             {
+                if lens == 0 { scan(sample) }
                 return
             }
             writer.addVideo(sample, lens: lens)

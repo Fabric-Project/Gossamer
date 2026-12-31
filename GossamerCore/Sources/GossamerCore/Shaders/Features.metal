@@ -38,24 +38,25 @@ kernel void brightness(device const uchar4 *photo [[buffer(0)]], constant uint2 
     output[id.y * size.x * zoom + id.x] = value;
 }
 
-/// One direction of a blur. Pixels beyond the edge repeat it.
-kernel void blur(device const float *input [[buffer(0)]], constant uint2 &size [[buffer(1)]], constant int &radius [[buffer(2)]],
-                 constant float *weights [[buffer(3)]], constant int2 &direction [[buffer(4)]], device float *output [[buffer(5)]],
-                 uint2 id [[thread_position_in_grid]]) {
+constant int kRadius [[function_constant(0)]];
+constant bool kIsUpright [[function_constant(1)]];
+
+/// One direction of a blur. Pixels beyond the edge repeat it. Compiled for each radius, which takes about half as long as reading it.
+kernel void blur(device const float *input [[buffer(0)]], constant uint2 &size [[buffer(1)]], constant float *weights [[buffer(2)]],
+                 device float *output [[buffer(3)]], uint2 id [[thread_position_in_grid]]) {
     float sum = 0;
-    int along = direction.x ? id.x : id.y, end = direction.x ? size.x : size.y;
-    if (along >= radius && along + radius < end) { // Most pixels are far from the edge
-        int stride = direction.x + direction.y * int(size.x);
-        device const float *first = input + int(id.y * size.x + id.x) - radius * stride;
-        for (int k = 0; k <= 2 * radius; k++) { sum += weights[k] * first[k * stride]; }
-        output[id.y * size.x + id.x] = sum;
-        return;
+    int along = kIsUpright ? id.y : id.x, end = kIsUpright ? size.y : size.x;
+    int stride = kIsUpright ? int(size.x) : 1, here = int(id.y * size.x + id.x);
+    if (along >= kRadius && along + kRadius < end) { // Most pixels are far from the edge
+        device const float *first = input + here - kRadius * stride;
+        #pragma clang loop unroll(full)
+        for (int k = 0; k <= 2 * kRadius; k++) { sum += weights[k] * first[k * stride]; }
+    } else {
+        for (int k = -kRadius; k <= kRadius; k++) {
+            sum += weights[k + kRadius] * input[here + (clamp(along + k, 0, end - 1) - along) * stride];
+        }
     }
-    for (int k = -radius; k <= radius; k++) {
-        int2 at = clamp(int2(id) + k * direction, int2(0), int2(size) - 1);
-        sum += weights[k + radius] * input[at.y * size.x + at.x];
-    }
-    output[id.y * size.x + id.x] = sum;
+    output[here] = sum;
 }
 
 kernel void halve(device const float *input [[buffer(0)]], constant uint2 &size [[buffer(1)]], device float *output [[buffer(2)]],
@@ -279,32 +280,46 @@ struct Surroundings {
     }
 };
 
+// One SIMD group works on each feature, and its threads share the samples. A thread's own memory is far slower for that many.
+constant uint kLanes = 32;
+
 /// Fills `patch` with n x n samples that are `step` apart.
-template <int n> static void fill(thread float (&patch)[n * n], thread const Surroundings &s, float step, float2x2 turn) {
-    for (int y = 0; y < n; y++) { for (int x = 0; x < n; x++) { patch[y * n + x] = s.at(turn * (step * (float2(x, y) - (n - 1) / 2.0f))); } }
+template <uint n> static void fill(threadgroup float *patch, thread const Surroundings &s, float step, float2x2 turn, uint lane) {
+    for (uint i = lane; i < n * n; i += kLanes) { patch[i] = s.at(turn * (step * (float2(i % n, i / n) - (n - 1) / 2.0f))); }
+    simdgroup_barrier(mem_flags::mem_threadgroup);
 }
 
-template <int n, typename Body> static void slopes(thread const float (&patch)[n * n], float step, Body body) {
-    for (int y = 1; y < n - 1; y++) { for (int x = 1; x < n - 1; x++) {
-        int i = y * n + x;
+/// Calls `body` with the place and the gradient, for this thread's part of the samples.
+template <uint n, typename Body> static void slopes(threadgroup const float *patch, float step, uint lane, Body body) {
+    for (uint k = lane; k < (n - 2) * (n - 2); k += kLanes) {
+        uint x = k % (n - 2) + 1, y = k / (n - 2) + 1, i = y * n + x;
         body(step * (float2(x, y) - (n - 1) / 2.0f), float2(patch[i + 1] - patch[i - 1], patch[i + n] - patch[i - n]));
-    } }
+    }
+}
+
+/// What all threads added to one of their `size` bins
+static float total(threadgroup const float *bins, uint size, uint bin) {
+    float sum = 0;
+    for (uint lane = 0; lane < kLanes; lane++) { sum += bins[lane * size + bin]; }
+    return sum;
 }
 
 static float2x2 shapeOf(Keypoint k, float4 shape) { return k.blur * float(1 << k.octave) * float2x2(shape.xy, shape.zw); }
 
 /// Per feature, a matrix with determinant 1.
 kernel void shapes(device const float *pyramid [[buffer(0)]], constant Octave *octaves [[buffer(1)]], device const Keypoint *keypoints [[buffer(2)]],
-                   device float4 *output [[buffer(3)]], constant uint &octaveCount [[buffer(4)]], uint id [[thread_position_in_grid]]) {
+                   device float4 *output [[buffer(3)]], constant uint &octaveCount [[buffer(4)]], threadgroup float *patch [[threadgroup(0)]], uint id [[threadgroup_position_in_grid]],
+                   uint lane [[thread_index_in_simdgroup]]) {
     Keypoint k = keypoints[id];
     float2 center = float2(k.x, k.y) * float(1 << k.octave);
     float2x2 shape = float2x2(1);
     for (int round = 0; round < 12; round++) {
-        float patch[25 * 25];
         Surroundings s(pyramid, octaves, octaveCount, center, shapeOf(k, float4(shape[0], shape[1])), 1);
-        fill<25>(patch, s, 0.6f, float2x2(1));
+        fill<25>(patch, s, 0.6f, float2x2(1), lane);
         float3 m = 0;
-        slopes<25>(patch, 0.6f, [&](float2 u, float2 g) { m += exp(-dot(u, u) / 18) * float3(g.x * g.x, g.x * g.y, g.y * g.y); });
+        slopes<25>(patch, 0.6f, lane, [&](float2 u, float2 g) { m += exp(-dot(u, u) / 18) * float3(g.x * g.x, g.x * g.y, g.y * g.y); });
+        m = simd_sum(m);
+        simdgroup_barrier(mem_flags::mem_threadgroup);
         float determinant = m.x * m.z - m.y * m.y;
         if (!(determinant > 1e-6f * (m.x + m.z) * (m.x + m.z))) { shape = float2x2(1); break; }
         // The inverse square root of the matrix of slopes, with determinant 1
@@ -317,6 +332,7 @@ kernel void shapes(device const float *pyramid [[buffer(0)]], constant Octave *o
         float off = change[0][0] * change[0][0] + change[1][1] * change[1][1] + 2 * change[0][1] * change[0][1]; // 2 if nothing changed
         if (off < 2.005f) { break; }
     }
+    if (lane != 0) { return; }
     // Any turn of the feature fits as well. Take the one that keeps up where it is.
     float2 up = normalize(float2(-shape[1][0], shape[0][0]));
     shape = shape * float2x2(float2(up.y, -up.x), up);
@@ -326,17 +342,23 @@ kernel void shapes(device const float *pyramid [[buffer(0)]], constant Octave *o
 /// As `orientations`, in the feature's shape.
 kernel void slantedOrientations(device const float *pyramid [[buffer(0)]], constant Octave *octaves [[buffer(1)]], device const Keypoint *keypoints [[buffer(2)]],
                                 device float2 *angles [[buffer(3)]], constant uint &octaveCount [[buffer(4)]], device const float4 *found [[buffer(5)]],
-                                uint id [[thread_position_in_grid]]) {
+                                threadgroup float *patch [[threadgroup(0)]], threadgroup float *bins [[threadgroup(1)]],
+                                uint id [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
     Keypoint k = keypoints[id];
     Surroundings s(pyramid, octaves, octaveCount, float2(k.x, k.y) * float(1 << k.octave), shapeOf(k, found[id]), 1);
-    float patch[23 * 23], histogram[36] = {}, old[36];
-    fill<23>(patch, s, 0.42f, float2x2(1));
-    slopes<23>(patch, 0.42f, [&](float2 u, float2 g) {
+    fill<23>(patch, s, 0.42f, float2x2(1), lane);
+    threadgroup float *own = bins + lane * 36;
+    for (int i = 0; i < 36; i++) { own[i] = 0; }
+    slopes<23>(patch, 0.42f, lane, [&](float2 u, float2 g) {
         if (all(g == 0)) { return; }
         float turn = atan2(g.y, g.x) / (2 * M_PI_F) * 36, low = floor(turn), weight = length(g) * exp(-dot(u, u) / 4.5f);
-        histogram[(int(low) + 72) % 36] += weight * (1 - (turn - low));
-        histogram[(int(low) + 73) % 36] += weight * (turn - low);
+        own[(int(low) + 72) % 36] += weight * (1 - (turn - low));
+        own[(int(low) + 73) % 36] += weight * (turn - low);
     });
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+    if (lane != 0) { return; }
+    float histogram[36], old[36];
+    for (int i = 0; i < 36; i++) { histogram[i] = total(bins, 36, i); }
     for (int round = 0; round < 3; round++) {
         for (int i = 0; i < 36; i++) { old[i] = histogram[i]; }
         for (int i = 0; i < 36; i++) { histogram[i] = (old[(i + 35) % 36] + old[i] + old[(i + 1) % 36]) / 3; }
@@ -356,18 +378,20 @@ kernel void slantedOrientations(device const float *pyramid [[buffer(0)]], const
 
 kernel void slantedDescriptors(device const float *pyramid [[buffer(0)]], constant Octave *octaves [[buffer(1)]], device const Keypoint *keypoints [[buffer(2)]],
                                device uchar *output [[buffer(3)]], constant uint &octaveCount [[buffer(4)]], device const float4 *found [[buffer(5)]],
-                               uint id [[thread_position_in_grid]]) {
+                               threadgroup float *patch [[threadgroup(0)]], threadgroup float *bins [[threadgroup(1)]],
+                               uint id [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
     Keypoint k = keypoints[id];
     float2x2 shape = shapeOf(k, found[id]), turn = float2x2(float2(cos(k.angle), sin(k.angle)), float2(-sin(k.angle), cos(k.angle)));
-    float total[128] = {};
+    threadgroup float *own = bins + lane * kHistogramSize;
+    float4 sums = 0; // Every thread joins 4 of the 128 bins.
     const int sizes = 8, n = 28;
     for (int pass = 0; pass < sizes; pass++) {
         float scale = 0.4f + 2.6f * pass / (sizes - 1), step = 5.0f / (n - 3);
         // Units of the cells, which are 3 times the feature's size
         Surroundings s(pyramid, octaves, octaveCount, float2(k.x, k.y) * float(1 << k.octave), 3 * scale * shape, 1.0f / 3);
-        float patch[n * n], bins[6 * 6 * 8] = {};
-        fill<n>(patch, s, step, turn);
-        slopes<n>(patch, step, [&](float2 at, float2 g) {
+        fill<n>(patch, s, step, turn, lane);
+        for (int i = 0; i < kHistogramSize; i++) { own[i] = 0; }
+        slopes<n>(patch, step, lane, [&](float2 at, float2 g) {
             float2 place = at + 2.5f;
             if (any(place < 0) || any(place >= 5) || all(g == 0)) { return; }
             float weight = length(g) * exp(-dot(at, at) / 8), angle = atan2(g.y, g.x) / (2 * M_PI_F);
@@ -375,21 +399,22 @@ kernel void slantedDescriptors(device const float *pyramid [[buffer(0)]], consta
             int3 low = int3(where);
             float3 f = where - float3(low);
             for (int corner = 0; corner < 4; corner++) {
-                int2 move = int2(corner & 1, corner >> 1);
+                int2 move = int2(corner & 1, corner >> 1), to = low.xy + move - 1;
+                if (any(to < 0) || any(to > 3)) { continue; }
                 float amount = weight * (move.x ? f.x : 1 - f.x) * (move.y ? f.y : 1 - f.y);
-                int first = ((low.y + move.y) * 6 + low.x + move.x) * 8;
-                bins[first + low.z % 8] += amount * (1 - f.z);
-                bins[first + (low.z + 1) % 8] += amount * f.z;
+                int first = (to.y * 4 + to.x) * 8;
+                own[first + low.z % 8] += amount * (1 - f.z);
+                own[first + (low.z + 1) % 8] += amount * f.z;
             }
         });
-        float squares = 0, limited = 0;
-        for (int j = 0; j < 16; j++) { for (int m = 0; m < 8; m++) { float v = bins[((j / 4 + 1) * 6 + j % 4 + 1) * 8 + m]; squares += v * v; } }
-        float limit = 0.2f * sqrt(squares);
-        for (int j = 0; j < 16; j++) { for (int m = 0; m < 8; m++) { float v = min(bins[((j / 4 + 1) * 6 + j % 4 + 1) * 8 + m], limit); limited += v * v; } }
-        if (!(limited > 0)) { continue; }
-        for (int j = 0; j < 16; j++) { for (int m = 0; m < 8; m++) { total[j * 8 + m] += min(bins[((j / 4 + 1) * 6 + j % 4 + 1) * 8 + m], limit) / sqrt(limited); } }
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        float4 v;
+        for (uint i = 0; i < 4; i++) { v[i] = total(bins, kHistogramSize, lane * 4 + i); }
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        v = min(v, 0.2f * sqrt(simd_sum(dot(v, v))));
+        float limited = simd_sum(dot(v, v));
+        if (limited > 0) { sums += v / sqrt(limited); }
     }
-    float sum = 1e-12f;
-    for (int i = 0; i < 128; i++) { sum += total[i]; }
-    for (int i = 0; i < 128; i++) { output[id * 128 + i] = uchar(min(512 * sqrt(total[i] / sum), 255.0f)); }
+    float sum = 1e-12f + simd_sum(dot(sums, float4(1)));
+    for (uint i = 0; i < 4; i++) { output[id * 128 + lane * 4 + i] = uchar(min(512 * sqrt(sums[i] / sum), 255.0f)); }
 }

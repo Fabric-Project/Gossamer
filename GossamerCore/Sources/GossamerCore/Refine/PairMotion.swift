@@ -31,8 +31,8 @@ struct PairMotion
     /// What to scale positions by
     var scale: Double { exp(-zoom) }
 
-    /// Changed by a turn (3 values), two steps across the direction of travel, and a zoom
-    func moved(by change: [Double]) -> PairMotion
+    /// Changed by a turn (3 values), two steps across the direction of travel, and a zoom. The last 2 values mean nothing.
+    func moved(by change: SIMD8<Double>) -> PairMotion
     {
         let side = simd_normalize(simd_cross(travel, abs(travel.x) < 0.8 ? [1, 0, 0] : [0, 1, 0]))
         let up = simd_cross(travel, side)

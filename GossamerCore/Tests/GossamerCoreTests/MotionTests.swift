@@ -84,7 +84,7 @@ import simd
                     copy[i] = f.withUnsafeBufferPointer { Motion(at: $0.baseAddress!) }
                     return copy
                 }
-                let step: Float = 4e-3
+                let step: Float = 2e-2 // Large enough to stand out from the rounding of 16-bit colors
                 let expected = (try loss(moved(step)) - loss(moved(-step))) / Double(2 * step)
                 worst = max(worst, abs(expected - Double(gradient[i * 64 + 59 + k])))
                 largest = max(largest, abs(expected))

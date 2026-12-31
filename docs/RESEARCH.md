@@ -2,7 +2,8 @@
 
 Papers and code to look at later, and what came of those we tried. Numbers are the authors' own, on NVIDIA GPUs, unless it says that
 we measured them. How Gossamer works today is in [Development](DEVELOPMENT.md). Splats that move have
-[their own page](4DGS.md). Last checked on 2026-12-25, after 0.1, and ZIPP on 2026-12-29.
+[their own page](4DGS.md). Last checked on 2026-12-25, after 0.1, ZIPP on 2026-12-29,
+and hz604 and GAIN-GS on 2026-12-31.
 
 ## Goal
 
@@ -28,6 +29,7 @@ we measured them. How Gossamer works today is in [Development](DEVELOPMENT.md). 
 | [dmap-mlx](https://github.com/vanch007/dmap-mlx) (code Apache-2.0, [weights](https://huggingface.co/vanch007/DMap-Pi4-MLX) CC BY-NC 4.0) | DMap on Apple silicon, with MLX and Metal and no PyTorch, starting from Pi4. | Shows what DMap costs on a Mac, and is a reference to check a port of our own against. Its Metal kernels for matching could be a start. | On an M3 Max, 24 photos take 43 to 56 s and 32 take 92 to 94 s, mostly in Pi4 and the matcher's last step, in 3.7 GB. We place all 251 of Truck in 34 s on an M1 Max. Written in Python, with one focal length per camera and no lens distortion. | README and file list read, not run |
 | [Depth Anything 3](https://github.com/ByteDance-Seed/Depth-Anything-3), [MDA](https://github.com/biansy000/MDA) | Cameras and depth from any number of pictures. MDA adds clean edges. | Depth for [splats that move](4DGS.md#better-depth), where they come first. Also the depth that [ZIPP](#zipp) needs. | See there. | Depth Anything 3 is in use for splats that move, through MPS-DepthAnything3. MDA: README read |
 | [VGGT-Ω](https://github.com/facebookresearch/vggt-omega) (noncommercial research license) | Successor of VGGT-1B, with depth. | What ZIPP and DMap start from. | VGGT-μ's authors report better cameras than its, for far less work. Its license rules out commercial use, and its weights need an access request. | License read |
+| [hz604](https://github.com/giogio444/heuristic-learning/tree/main/camera), from Heuristic Learning ([paper](https://arxiv.org/abs/2612.48653), code MIT) | Finds how one camera moved through a room where people move too. SIFT, bundle adjustment and optical flow in 758 lines, no network. | Better cameras for handheld movies: three parts of its solver are missing from ours. | Gains on 7 of 17 clips, level with WildPose on the other 10. No test of what each part adds. | **Waiting for more footage**, see [below](#cameras-among-moving-people). Code and parts of the paper read, not run |
 
 ### VGGT-μ
 
@@ -104,6 +106,50 @@ placed 1.35 pixels off. Now the last solve finds each photo's center, held near 
 - Holding the centers more tightly cost quality on the CRT: 24.3 dB at 1% of the photo's longer side, 23.1 at 0.4%, 22.1 at 0.2%.
 - **Still open:** the CRT's 54 close-ups alone place only 34.
 
+### Cameras among moving people
+
+Looked at on 2026-12-31. hz604 is the camera solver of Heuristic Learning; the rest of that repository is about robots and tracking.
+
+| Mean error of the camera's position | hz604, 2 CPU cores | WildPose, NVIDIA A10 |
+|---|---|---|
+| Bonn, 4 clips | 14.37 mm | 24.04 mm |
+| Bonn, 1 more clip | 9.76 mm | 21.32 mm |
+| TUM, 2 clips | 6.25 mm | 11.33 mm |
+| Wild-SLAM MoCap, 10 clips | 3.84 mm | 3.95 mm |
+| **All 17** | **6.95 mm** | **10.56 mm** |
+| Seconds per clip | 72 | 464 |
+
+One of the 17 clips was also used to find faults while the solver was written. All show rooms, at about 512 x 384, with a known lens.
+
+What it does and we don't:
+
+- **Trust per point.** A point that keeps disagreeing with the still room loses influence in all photos at once. `BundleAdjuster` weighs each
+  observation on its own.
+- **Rolling shutter.** It solves for one delay between the top and bottom rows of a frame. We don't model it at all.
+- **Checking stretches against each other.** It solves overlapping stretches of the movie. If the turn between two of them changes along
+  their overlap, it places one again from the other.
+
+Our own gap: `CameraFinder.findPaths` places the frames of handheld movies without knowing where people are. Their masks are only made
+afterwards, in `MoviePreparation.comparePaths`. So matches on people can pull the cameras off. How much that costs is not measured.
+
+**First, more footage.** We have one handheld take of several phones, and changes picked on it would only fit that take. Useful would be:
+
+- several rooms and people, with little and with much movement
+- people who fill much of the picture, and some who sit still and then get up
+- slow and fast camera movement, and older phones too, whose shutters may roll more slowly
+- 4 or more phones each time, so that one can be held out
+- some takes set aside, and only looked at once a change is chosen
+
+**Then, one change at a time:**
+
+1. Leave out details on people, with the masks we already make. Our own idea, and the smallest change.
+2. Trust per point.
+3. Rolling shutter. Phones differ, so one delay per lens rather than one for all.
+4. Checking stretches against each other, only if cameras are seen to drift.
+
+Keep a change if held-out phones look better on most takes, including those set aside, and Truck, Stump and Bonsai get no worse. Its limits in
+pixels were chosen for small pictures, so they shouldn't be copied as they are.
+
 ## Training
 
 InstantGS is already newer and faster than nearly everything here, so only parts are of interest.
@@ -113,7 +159,29 @@ InstantGS is already newer and faster than nearly everything here, so only parts
 | [SprintGS](https://arxiv.org/abs/2611.33796) | Computes loss and gradient in one pass, gives splats a smaller footprint early on, and removes finished, nearly clear splats. | Three separate changes to try. Each shortened training in the paper, and the loss barely affects quality. 2.15 times as fast as FastGS in total. | Measured on FastGS, and InstantGS already does some of this. The gain for us is unknown. | Tried 2026-12-25, dropped |
 | [SHrank](https://arxiv.org/abs/2611.38391) | An optimizer that keeps far less state for view-dependent color. | 1.7 times less peak memory at equal quality, for full-size photos on small Macs. | We just cut training memory by more than half, so it is not urgent. | Abstract read |
 | [EDGS](https://arxiv.org/abs/2504.13204) (CVPR 2026) | Starts from dense matched points, so no splats have to be added later. | Sharper fine detail. | Its matching alone took about 76 s on an A100. A [later study](https://arxiv.org/abs/2603.20714) finds that dense starts bring no consistent gain in looks when splats are added well, as InstantGS does, though shapes get more accurate. | Parts read |
-| [3DGS²-TR](https://arxiv.org/abs/2602.00395), [sampled second-order](https://arxiv.org/abs/2611.33698) | Better steps than Adam's, so fewer are needed. | Half the iterations in the first paper. | Compared with thousands of Adam steps. We take 1,000. | Abstracts read |
+| [3DGS²-TR](https://arxiv.org/abs/2602.00395), [sampled second-order](https://arxiv.org/abs/2611.33698) | Better steps than Adam's, so fewer are needed. | Half the iterations in the first paper. | Neither adds splats while training. The first reports nothing below 7,000 steps, the second sees 64 views per step. | Tried 2026-12-30, dropped |
+
+### Second-order steps
+
+Tried on 2026-12-30 with 500 steps instead of 1,000, on Truck. The diagonal of J^T J came from a backward pass over random images of -1 and 1, squared, which needs no forward derivatives and agreed with finite differences. Steps were the mean gradient divided by it, with a limit. Not the papers' code, and L1 and SSIM only entered as a constant.
+
+| Optimizer | Held-out photos |
+|---|---|
+| Adam, 1,000 steps | 25.43 dB |
+| Adam, 500 steps | 24.73 dB |
+| Adam, 500 steps, 1.4 and 2 times the rates | 24.63 and 24.26 dB |
+| Second-order for everything, best of 6 settings | 24.29 dB |
+| Second-order for one kind of parameter, best and worst | 24.69 and 24.53 dB |
+| Positions limited by each splat's own size, best of 6 settings | 24.75 dB |
+
+Runs differ by about 0.02 dB. On Stump, second-order positions, scales and rotations were no better than Adam either: 26.65 dB at best, against 26.69. The extra backward pass was run at every step, which took a third longer.
+
+### 16 bits, and what else was tried for speed
+
+16-bit colors and harmonics, and boxes around every 32 splats, are in. These brought nothing on 2026-12-30:
+
+- Padding projected splats from 28 to 32 bytes: 1 to 2% slower. Aligning harmonics to 16 bytes, 96 instead of 92 each: no faster.
+- Running the optimizer over a list of only the splats that were seen: no faster.
 
 ### SprintGS, and the longest list
 
@@ -136,6 +204,32 @@ memory would not have helped, since the pixels being blended already stay in reg
 | Stump | 34.7 s | 31.7 s | 27.16 | 27.15 |
 | Bonsai | 33.8 s | 29.1 s | 31.11 | 31.11 |
 
+### What the backward pass wastes
+
+The backward pass is the largest stage, so on 2026-12-30 temporary counters looked for work it could skip, at 7 steps from 50 to 900, one run each.
+
+| | Truck | Stump | Bonsai | Worth a change from |
+|---|---|---|---|---|
+| Splats visited in a tile that change none of its pixels | 12 to 22% | 1 to 9% | 6 to 10% | 30% |
+| Share of all atomic adds that go to the 1% of splats in the most tiles | 9 to 24% | 9 to 16% | 9 to 22% | 30% |
+
+So neither a list of useful pairs from the forward pass nor separate sums for large splats is likely to pay for itself. Where a splat does change
+a tile, it only reaches 6 to 19 of the 32 columns of 4 pixels, but smaller groups would need more atomic adds.
+
+Other tile shapes were tried on 2026-12-30 on an M1 Max, each with one SIMD group per tile. Seconds to train, one run each; differences of
+0.2 s are noise. PSNR stayed within 0.1 dB.
+
+| Tile | Truck | Stump | Bonsai | Backward pass on Truck |
+|---|---|---|---|---|
+| **16 x 8** | 14.9 | 16.6 | 14.9 | 5.2 s |
+| 8 x 16 | 14.9 | 16.6 | 14.8 | 5.3 s |
+| 8 x 8 | 15.7 | 17.0 | 20.8 | 5.7 s |
+| 16 x 16 | 16.1 | 18.8 | 16.2 | 6.3 s |
+| 32 x 4 | 15.8 | 17.2 | 16.4 | |
+
+So 16 x 8 stays. Smaller tiles waste fewer pixels but list each splat more often. No shape wins by more than 2% in any phase of
+training either, so choosing one by image size is not worth it.
+
 ## Difficult photos
 
 | | What it does | What it could do for Gossamer | Catch | Status |
@@ -152,6 +246,28 @@ memory would not have helped, since the pixels being blended already stay in reg
 |---|---|---|---|---|
 | [SuGaR](https://github.com/Anttwo/SuGaR) ([paper](https://arxiv.org/abs/2311.12775), CVPR 2024, noncommercial license) | Pulls splats onto the surfaces of the scene while training, makes a mesh from them (Poisson reconstruction), then can tie splats to the mesh and train both together. | Export a mesh, or splats that can be posed, animated and edited through one. | Starts from 7,000 steps of ordinary training, where we take 1,000. Its README says a mesh takes 30 minutes on average on one GPU, before tying splats to it. | README read |
 | [NeuMatEx](https://nvlabs.github.io/neumatex/) ([paper](https://arxiv.org/abs/2606.26715), ICLR 2027, no code linked) | Finds what a thing is made of from photos of it, given its mesh. A network predicts base color and a 6-number code per surface point, which covers clearcoat, dust, haze and fuzz, then path tracing refines them against the photos. | Relight a scanned object. Relit PSNR on 40 rendered objects: 33.1 dB, against 27.5 for ordinary (PBR) materials refined alike. | Works on a mesh, not splats, so a mesh export comes first. Needs the light around the object as a known HDR panorama. Single objects only, 15 minutes each on an A100 after a 1.3B-parameter network. On real photos its lead is small, and shiny parts can turn red. | Project page and parts of the paper read |
+
+## Objects
+
+| | What it does | What it could do for Gossamer | Catch | Status |
+|---|---|---|---|---|
+| [GAIN-GS](https://github.com/SaintExup3ry/GAIN-GS) ([paper](https://arxiv.org/abs/2612.33904), AAAI 2027, noncommercial license) | Gives every splat the number of the object it belongs to, from masks of each photo that needn't agree with each other. | Click a person or thing, then extract or delete all of it, hidden splats included. | Needs masks of any object. Only tried on still scenes. | **Parked** on 2026-12-31, see [below](#gain-gs). README and parts of the paper and code read, not run |
+
+### GAIN-GS
+
+How it works: the median depth of a pixel picks the 7 splats around the surface there, which get that pixel's vote. Votes add up over all
+photos. Splats with a clear result then teach a small network, made for each scene, to number the rest from their position and color.
+
+- **The last step is the point of it.** On Replica, it raises the share of correct splats from 0.72 to 0.96. Rendered masks hardly change,
+  at most 0.02 mIoU, so they can't be used to judge it.
+- **Masks:** 0.85 mIoU on Mip-NeRF 360, against 0.82 for SemanticFoam and 0.81 for SAGA.
+- **Time:** 29 to 46 minutes per scene on an A6000. Much of that is training the splats, and it can start from finished ones instead. Theirs
+  are trained to follow surfaces, though, which ours are not.
+- **Weak spots, by the authors:** things that most masks miss, things that are thin, clear or shiny, and things that touch. See-through
+  people in our moving splats may suffer from the second.
+
+**If we come back to it,** we need masks of any object (SAM 3 is not ported), a pass for median depth, the voting, and the small network.
+`People` already finds people, so extracting only them could come first.
 
 ## Our own ideas
 

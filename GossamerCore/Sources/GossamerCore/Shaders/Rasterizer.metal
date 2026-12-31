@@ -5,6 +5,9 @@
 // reduces a splat's gradient over the whole tile.
 
 constant bool kStatistics [[function_constant(0)]];
+// For projection, so that the compiler leaves out what is not needed.
+constant bool kMoving [[function_constant(1)]];
+constant uint kDegree [[function_constant(2)]];
 constant float kUnobstructed = 0.9f; // Transmittance above which a splat counts as seen, for `Sums.hit`.
 
 // MARK: Tile coverage
@@ -104,33 +107,72 @@ static bool projectSplat(constant Uniforms& u, Splat s, device const Rest& rest,
     if (count == 0) return false;
 
     float3 color = 0.5f + kSH0 * float3(s.dc);
-    if (u.degree > 0) {
+    if (kDegree > 0) {
         float basis[kRestCoefficients];
         shBasis(normalize(float3(s.position) - u.eye.xyz), basis);
-        for (uint k = 0; k < restCount(u.degree); ++k) color += basis[k] * float3(rest.c[k]);
+        for (uint k = 0; k < restCount(kDegree); ++k) color += basis[k] * float3(rest.c[k]);
     }
-    p.color = u.nearness > 0 ? float3(u.nearness / v.t.z, 0, 0) : max(color, 0.0f);
+    p.color = half3(u.nearness > 0 ? float3(u.nearness / v.t.z, 0, 0) : max(color, 0.0f));
     projected = p;
     tileCount = count;
     depthKey = as_type<uint>(v.t.z); // Positive floats order like their bits.
     return true;
 }
 
+/// False only if the view sees nothing of what is in the box. A splat shows where its ellipse reaches the frame:
+///
+///     focal * x / z + center + deviations * (reach * focal / z * stretch + filter) >= 0,  and likewise at the other edges.
+///
+/// Times z, this is linear in the position, so it is enough to look at the corner of the box that is farthest inside.
+static bool maySee(constant Uniforms& u, SplatBox box) {
+    float3 middle = (float3(box.low) + float3(box.high)) / 2, size = (float3(box.high) - float3(box.low)) / 2;
+    float3 farthest = max(abs(float3(box.low)), abs(float3(box.high)));
+    if (!(dot(u.row2.xyz, middle) + dot(abs(u.row2.xyz), size) + u.row2.w + box.reach > kNear)) return false;
+    float deviations = sqrt(max(0.0f, u.coverage * 2 * log(kMaxAlpha / u.minAlpha)));
+    float2 end = float2(u.tiles * kTile), filter = deviations * sqrt(kFilterVariance) + 0.5f;
+    float2 ratio = 1.3f * max(abs(u.center), abs(float2(u.size) - u.center)) / u.focal; // The steepest that `viewSplat` allows
+    float2 reach = deviations * box.reach * sqrt(1 + ratio * ratio);
+    float2 before = (u.center + filter) / u.focal, after = (end - u.center + filter) / u.focal;
+    for (uint k = 0; k < 4; ++k) {
+        uint axis = k / 2;
+        float4 row = axis == 0 ? u.row0 : u.row1;
+        float4 plane = k % 2 == 0 ? row + before[axis] * u.row2 : after[axis] * u.row2 - row;
+        float inside = dot(plane.xyz, middle) + dot(abs(plane.xyz), size) + plane.w + reach[axis];
+        float rounding = 1e-5f * (dot(abs(plane.xyz), farthest) + abs(plane.w));
+        if (inside < -rounding) return false;
+    }
+    return true;
+}
+
+kernel void boxSplats(device const Splat* splats [[buffer(0)]], device const Motion* motion [[buffer(1)]],
+                      device SplatBox* boxes [[buffer(2)]], uint i [[thread_position_in_grid]]) {
+    keepBox(boxes, i, splats[i], motion[i].logDuration);
+}
+
 kernel void projectSplats(constant Uniforms& u [[buffer(0)]], device const Splat* splats [[buffer(1)]],
                           device Projected* projected [[buffer(2)]], device uint* tileCounts [[buffer(3)]],
                           device uint* depthKeys [[buffer(4)]], device uint* order [[buffer(5)]],
                           device const Rest* rest [[buffer(6)]], device atomic_uint& visible [[buffer(7)]],
-                          device const Motion* motion [[buffer(8)]], uint i [[thread_position_in_grid]]) {
+                          device const Motion* motion [[buffer(8), function_constant(kMoving)]],
+                          device const SplatBox* boxes [[buffer(9)]], uint i [[thread_position_in_grid]]) {
     order[i] = i;
-    bool isVisible = projectSplat(u, moveSplat(u, splats[i], motion[i]).splat, rest[i], projected[i], tileCounts[i], depthKeys[i]);
+    if (!maySee(u, boxes[i / 32])) {
+        projected[i].opacity = 0;
+        tileCounts[i] = 0;
+        depthKeys[i] = 0xffffffff;
+        return;
+    }
+    Splat splat = splats[i];
+    if (kMoving) splat = moveSplat(u, splat, motion[i]).splat;
+    bool isVisible = projectSplat(u, splat, rest[i], projected[i], tileCounts[i], depthKeys[i]);
     uint count = simd_sum(uint(isVisible));
     if (simd_is_first()) atomic_fetch_add_explicit(&visible, count, memory_order_relaxed);
 }
 
-kernel void countPairs(constant Uniforms& u [[buffer(0)]], device const uint* order [[buffer(1)]],
+kernel void countPairs(device const uint* order [[buffer(1)]],
                        device const uint* tileCounts [[buffer(2)]], device uint* counts [[buffer(3)]],
-                       uint rank [[thread_position_in_grid]]) {
-    counts[rank] = rank < u.splatCount ? tileCounts[order[rank]] : 0;
+                       constant uint& count [[buffer(4)]], uint rank [[thread_position_in_grid]]) {
+    if (rank < count) counts[rank] = rank + 1 < count ? tileCounts[order[rank]] : 0; // The last holds the total in the end.
 }
 
 kernel void emitPairs(constant Uniforms& u [[buffer(0)]], device const uint* order [[buffer(1)]],
@@ -220,6 +262,8 @@ kernel void cutSlices(constant Uniforms& u [[buffer(0)]], device const packed_ui
 }
 
 // MARK: Blending
+//
+// Opacity, color and transmittance have 16 bits, which the GPU gets through faster. Positions, sums and gradients need 32.
 
 struct LanePixels {
     float x;
@@ -240,10 +284,10 @@ static LanePixels lanePixels(constant Uniforms& u, uint tile, uint lane) {
 }
 
 /// Alpha of one splat at a lane's 4 pixels. Forward and backward must drop the same contributions.
-static float4 splatAlpha(constant Uniforms& u, Projected s, float dx, float4 dy, float4 transmittance) {
+static half4 splatAlpha(constant Uniforms& u, Projected s, float dx, float4 dy, half4 transmittance) {
     float4 q = s.conic[0] * dx * dx + dy * (2 * s.conic[1] * dx + s.conic[2] * dy);
-    float4 alpha = s.opacity * exp(-0.5f * q);
-    return select(float4(0), alpha, alpha >= u.minAlpha && transmittance > u.stopTransmittance);
+    half4 alpha = s.opacity * exp(half4(-0.5f * q));
+    return select(half4(0), alpha, alpha >= half(u.minAlpha) && transmittance > half(u.stopTransmittance));
 }
 
 kernel void renderTiles(constant Uniforms& u [[buffer(0)]], device const Projected* projected [[buffer(1)]],
@@ -254,17 +298,18 @@ kernel void renderTiles(constant Uniforms& u [[buffer(0)]], device const Project
     Work work;
     if (!makeWork(u, ranges, slices, sliceOffsets, group, work)) return;
     LanePixels p = lanePixels(u, work.tile, lane);
-    float4 red = 0, green = 0, blue = 0, transmittance = select(float4(0), float4(1), p.inside);
+    float4 red = 0, green = 0, blue = 0;
+    half4 transmittance = select(half4(0), half4(1), p.inside);
     uint2 range = work.range;
     for (uint i = range.x; i < range.y; ++i) {
         Projected s = projected[pairSplats[i]];
-        float4 alpha = splatAlpha(u, s, p.x - s.mean[0], p.y - s.mean[1], transmittance);
-        float4 weight = alpha * transmittance;
-        red += s.color[0] * weight;
-        green += s.color[1] * weight;
-        blue += s.color[2] * weight;
+        half4 alpha = splatAlpha(u, s, p.x - s.mean[0], p.y - s.mean[1], transmittance);
+        half4 weight = alpha * transmittance;
+        red += float4(s.color[0] * weight);
+        green += float4(s.color[1] * weight);
+        blue += float4(s.color[2] * weight);
         transmittance *= 1 - alpha;
-        if ((i & 7) == 7 && simd_all(all(transmittance <= u.stopTransmittance))) break;
+        if ((i & 7) == 7 && simd_all(all(transmittance <= half(u.stopTransmittance)))) break;
     }
     if (work.isSlice) {
         for (uint k = 0; k < 4; ++k) states[work.state + lane * 4 + k] = float4(red[k], green[k], blue[k], transmittance[k]);
@@ -309,7 +354,7 @@ kernel void backwardTiles(constant Uniforms& u [[buffer(0)]], device const Proje
     Work work;
     if (!makeWork(u, ranges, slices, sliceOffsets, group, work)) return;
     LanePixels p = lanePixels(u, work.tile, lane);
-    float4 transmittance = select(float4(0), float4(1), p.inside);
+    half4 transmittance = select(half4(0), half4(1), p.inside);
     float4 gRed = 0, gGreen = 0, gBlue = 0, behind = 0;
     for (uint k = 0; k < 4; ++k) {
         if (!p.inside[k]) continue;
@@ -326,12 +371,13 @@ kernel void backwardTiles(constant Uniforms& u [[buffer(0)]], device const Proje
         Projected s = projected[splat];
         float dx = p.x - s.mean[0];
         float4 dy = p.y - s.mean[1];
-        float4 alpha = splatAlpha(u, s, dx, dy, transmittance);
+        half4 alpha = splatAlpha(u, s, dx, dy, transmittance);
         if (simd_any(any(alpha > 0))) {
-            float4 weight = alpha * transmittance;
+            // Gradients would not fit 16 bits behind nearly opaque splats.
+            float4 weight = float4(alpha * transmittance);
             float4 colorGradient = s.color[0] * gRed + s.color[1] * gGreen + s.color[2] * gBlue;
             behind -= weight * colorGradient;
-            float4 e = weight * colorGradient - alpha * behind / (1 - alpha);
+            float4 e = weight * colorGradient - float4(alpha) * behind / float4(1 - alpha);
             float sum = dot(e, 1), sumY = dot(e, dy);
             float3 first = simd_sum(float3(sum, sum * dx, sumY));
             float3 second = simd_sum(float3(sum * dx * dx, sumY * dx, dot(e, dy * dy)));
@@ -348,7 +394,7 @@ kernel void backwardTiles(constant Uniforms& u [[buffer(0)]], device const Proje
                 atomic_fetch_add_explicit(&splatSums[splat * kSumFloats + lane], sums[lane], memory_order_relaxed);
             transmittance *= 1 - alpha;
         }
-        if ((i & 7) == 7 && simd_all(all(transmittance <= u.stopTransmittance))) break;
+        if ((i & 7) == 7 && simd_all(all(transmittance <= half(u.stopTransmittance)))) break;
     }
 }
 

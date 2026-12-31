@@ -23,8 +23,8 @@ struct CameraPose
         return result
     }
 
-    /// Changed by a turn and a shift, 3 values each
-    func moved(by change: [Double]) -> CameraPose
+    /// Changed by a turn and a shift, 3 values each. The last 2 values mean nothing.
+    func moved(by change: SIMD8<Double>) -> CameraPose
     {
         let step = turn(SIMD3(change[0], change[1], change[2]))
         return CameraPose(

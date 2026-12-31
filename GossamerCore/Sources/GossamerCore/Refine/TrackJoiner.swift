@@ -9,6 +9,9 @@ struct TrackJoiner
     /// Per root, the last feature of its chain, and how long that is
     private var last: [Int32]
     private var length: [Int32]
+    /// Per root, one bit for each photo of its chain, which photos 64 apart share. Mostly tells that two chains have no photo in common without
+    /// walking along them.
+    private var photos: [UInt64]
     /// Per feature, the next one of its chain, or -1
     private var next: [Int32]
 
@@ -18,6 +21,7 @@ struct TrackJoiner
         parent = Array(0..<Int32(photoOf.count))
         last = parent
         length = [Int32](repeating: 1, count: photoOf.count)
+        photos = photoOf.map { 1 << UInt64($0 % 64) }
         next = [Int32](repeating: -1, count: photoOf.count)
     }
 
@@ -38,6 +42,7 @@ struct TrackJoiner
         next[Int(last[Int(longer)])] = shorter
         last[Int(longer)] = last[Int(shorter)]
         length[Int(longer)] += length[Int(shorter)]
+        photos[Int(longer)] |= photos[Int(shorter)]
     }
 
     private mutating func root(_ feature: Int32) -> Int32
@@ -51,8 +56,13 @@ struct TrackJoiner
         return feature
     }
 
+    /// For two roots
     private func sharePhoto(_ first: Int32, _ second: Int32) -> Bool
     {
+        guard photos[Int(first)] & photos[Int(second)] != 0 else
+        {
+            return false
+        }
         var feature = first
         while feature >= 0
         {

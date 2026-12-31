@@ -11,9 +11,10 @@ extension FixedCameraRefiner
     /// lies together in each strip.
     struct LineSearch: @unchecked Sendable
     { // Threads write to different parts of its buffers.
-        private static let strips = 64
-        /// The largest share of the distance to the runner-up
-        private static let ratio: Float = 0.7
+        /// Match those in Matching.metal.
+        private static let strips = 64, cells = 64
+        /// Of each photo in each direction
+        private static let startCount = strips * cells + 1
 
         let jobs: [Job], moments: [Int]
         /// Where each moment is in `moments`
@@ -23,11 +24,15 @@ extension FixedCameraRefiner
         /// Where the results of each job start
         let places: [Int]
         let there, starts, lines, output: MTLBuffer
+        /// See `ShortDescriptors`.
+        private let rests: MTLBuffer
         private let lenses: [Lens], pixels: [[[SIMD2<Double>]]], offsets: [[Int]]
         private var cameras: Int { lenses.count }
 
-        init(_ lenses: [Lens], _ jobs: [Job], moments: [Int], pixels: [[[SIMD2<Double>]]], offsets: [[Int]], gpu: GPU) throws
+        init(_ lenses: [Lens], _ jobs: [Job], moments: [Int], pixels: [[[SIMD2<Double>]]], offsets: [[Int]], rests: MTLBuffer, gpu: GPU)
+            throws
         {
+            self.rests = rests
             self.lenses = lenses
             self.jobs = jobs
             self.moments = moments
@@ -42,7 +47,7 @@ extension FixedCameraRefiner
                 return total
             }
             there = try gpu.buffer("lines.there", length: offsets.last!.last! * 2 * 16)
-            starts = try gpu.buffer("lines.starts", length: moments.count * cameras * 2 * (Self.strips + 1) * 4)
+            starts = try gpu.buffer("lines.starts", length: moments.count * cameras * 2 * Self.startCount * 4)
             lines = try gpu.buffer("lines.lines", length: total * 16)
             output = try gpu.buffer("lines.found", length: total * MemoryLayout<Found>.stride)
         }
@@ -58,9 +63,10 @@ extension FixedCameraRefiner
             offsets[moments[n / cameras]][n % cameras]
         }
 
+        /// Where every cell of every strip starts among the sorted details
         private func firsts(_ n: Int, _ way: Int) -> UnsafeMutablePointer<UInt32>
         {
-            starts.contents().assumingMemoryBound(to: UInt32.self) + (n * 2 + way) * (Self.strips + 1)
+            starts.contents().assumingMemoryBound(to: UInt32.self) + (n * 2 + way) * Self.startCount
         }
 
         // MARK: Before
@@ -84,21 +90,25 @@ extension FixedCameraRefiner
 
         private func cut(_ n: Int, _ places: [SIMD2<Float>], _ area: Area, _ way: Int)
         {
-            let strip = places.map { min(Int(($0[way] - area.low[way]) / area.width[way]), Self.strips - 1) }
-            let order = places.indices.sorted { (strip[$0], places[$0][1 - way], $0) < (strip[$1], places[$1][1 - way], $1) }
+            let cells = places.map { place in
+                let at = (place - area.low) / area.width
+                return min(Int(at[way]), Self.strips - 1) * Self.cells + min(Int(at[1 - way]), Self.cells - 1)
+            }
+            let order = places.indices.sorted { (cells[$0], places[$0][1 - way], $0) < (cells[$1], places[$1][1 - way], $1) }
             let to = there.contents().assumingMemoryBound(to: SIMD4<Float>.self) + (way * offsets.last!.last! + offset(n))
+            let rests = rests.contents().assumingMemoryBound(to: Float.self) + offset(n)
             let first = firsts(n, way)
             var next = 0
             for (i, k) in order.enumerated()
             {
-                while next <= strip[k]
+                while next <= cells[k]
                 {
                     first[next] = UInt32(i)
                     next += 1
                 }
-                to[i] = SIMD4(places[k].x, places[k].y, Float(bitPattern: UInt32(k)), 0)
+                to[i] = SIMD4(places[k].x, places[k].y, Float(bitPattern: UInt32(k)), rests[k])
             }
-            while next <= Self.strips
+            while next < Self.startCount
             {
                 first[next] = UInt32(order.count)
                 next += 1
@@ -157,15 +167,16 @@ extension FixedCameraRefiner
 
         private static func isClear(_ found: Found) -> Bool
         {
-            found.best > LineMatcher.similarity && (2 - 2 * found.best).squareRoot() < ratio * (2 - 2 * found.second).squareRoot()
+            found.best > LineMatcher.similarity && (2 - 2 * found.best).squareRoot() < LineMatcher.ratio * (2 - 2 * found.second).squareRoot()
         }
 
         /// A copy of a photo's upright ones
         func strips(_ n: Int, _ area: Area) -> Strips
         {
+            let starts = firsts(n, 0)
             let placed = there.contents().assumingMemoryBound(to: SIMD4<Float>.self) + offset(n)
             return Strips(
-                low: area.low.x, width: area.width.x, first: Array(UnsafeBufferPointer(start: firsts(n, 0), count: Self.strips + 1)),
+                low: area.low.x, width: area.width.x, first: (0...Self.strips).map { starts[$0 * Self.cells] },
                 features: Array(UnsafeBufferPointer(start: placed, count: rays[n].count)))
         }
     }

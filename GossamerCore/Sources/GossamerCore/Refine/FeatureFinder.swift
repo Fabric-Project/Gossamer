@@ -14,9 +14,13 @@ final class FeatureFinder
     private static let candidates = 1 << 17
     /// Keypoints that are described side by side, and the numbers of fast memory each has. Matches `kHistogramSize` in Features.metal.
     private static let threadsPerGroup = 32, histogramSize = 128
+    /// The most samples of a slanted detail. Matches `slantedDescriptors` in Features.metal.
+    private static let slantedSamples = 28 * 28
 
     private let gpu: GPU
-    private let brightness, blur, halve, extrema, orientations, descriptors, shapes, slantedOrientations,
+    /// By radius and direction, compiled when first needed
+    private var blurs: [SIMD2<Int32>: MTLComputePipelineState] = [:]
+    private let brightness, halve, extrema, orientations, descriptors, shapes, slantedOrientations,
         slantedDescriptors: MTLComputePipelineState
 
     init(gpu: GPU) throws
@@ -27,7 +31,6 @@ final class FeatureFinder
             try gpu.pipeline(name, in: "Features")
         }
         brightness = try pipeline("brightness")
-        blur = try pipeline("blur")
         halve = try pipeline("halve")
         extrema = try pipeline("extrema")
         orientations = try pipeline("orientations")
@@ -72,7 +75,8 @@ final class FeatureFinder
         }
         var forms = slanted ? try findShapes(chosen, octaves, pyramids) : []
         let angles = try chosen.indices.map { try buffer("angles", $0, chosen[$0].count * 8) }
-        try describe("orient features", slanted ? slantedOrientations : orientations, chosen, octaves, pyramids, forms, into: angles)
+        try describe(
+            "orient features", slanted ? slantedOrientations : orientations, chosen, octaves, pyramids, forms, slanted, into: angles)
         for i in chosen.indices
         {
             let oriented = Self.oriented(chosen[i], angles[i]).prefix(limit)
@@ -83,7 +87,8 @@ final class FeatureFinder
             }
         }
         let bytes = try chosen.indices.map { try buffer("descriptors", $0, chosen[$0].count * Features.descriptorSize) }
-        try describe("describe features", slanted ? slantedDescriptors : descriptors, chosen, octaves, pyramids, forms, into: bytes)
+        try describe(
+            "describe features", slanted ? slantedDescriptors : descriptors, chosen, octaves, pyramids, forms, slanted, into: bytes)
         return images.indices.map { Self.features(images[$0], zoom: zooms[$0], chosen[$0], bytes[$0]) }
     }
 
@@ -91,7 +96,7 @@ final class FeatureFinder
     private func findShapes(_ keypoints: [[Keypoint]], _ octaves: [[Octave]], _ pyramids: [MTLBuffer]) throws -> [[SIMD4<Float>]]
     {
         let found = try keypoints.indices.map { try buffer("shapes", $0, keypoints[$0].count * 16) }
-        try describe("shape features", shapes, keypoints, octaves, pyramids, into: found)
+        try describe("shape features", shapes, keypoints, octaves, pyramids, [], true, into: found)
         return keypoints.indices.map { found[$0].array(of: SIMD4<Float>.self, count: keypoints[$0].count) }
     }
 
@@ -220,14 +225,14 @@ final class FeatureFinder
             Self.dispatch(encoder, first)
             let before = 0.5 * Float(zoom) // How blurred photos are to begin with
             let sigma = (Self.baseBlur * Self.baseBlur - before * before).squareRoot()
-            encodeBlur(encoder, from: (start, 0), to: (pyramid, 0), spare: spare, first, sigma)
+            try encodeBlur(encoder, from: (start, 0), to: (pyramid, 0), spare: spare, first, sigma)
             for (index, octave) in octaves.enumerated()
             {
                 if index > 0
                 {
                     encodeHalf(encoder, pyramid, of: octaves[index - 1], into: octave)
                 }
-                encodeLevels(encoder, pyramid, spare: spare, octave)
+                try encodeLevels(encoder, pyramid, spare: spare, octave)
             }
         }
     }
@@ -249,7 +254,7 @@ final class FeatureFinder
     }
 
     /// Each level from the one before
-    private func encodeLevels(_ encoder: MTLComputeCommandEncoder, _ pyramid: MTLBuffer, spare: MTLBuffer, _ octave: Octave)
+    private func encodeLevels(_ encoder: MTLComputeCommandEncoder, _ pyramid: MTLBuffer, spare: MTLBuffer, _ octave: Octave) throws
     {
         let length = Int(octave.width * octave.height) * 4
         let base = Int(octave.offset) * 4
@@ -257,7 +262,7 @@ final class FeatureFinder
         {
             let before = Self.baseBlur * exp2(Float(level - 1) / Float(Self.levels))
             let after = Self.baseBlur * exp2(Float(level) / Float(Self.levels))
-            encodeBlur(
+            try encodeBlur(
                 encoder, from: (pyramid, base + (level - 1) * length), to: (pyramid, base + level * length), spare: spare, octave,
                 (after * after - before * before).squareRoot())
         }
@@ -267,28 +272,43 @@ final class FeatureFinder
     private func encodeBlur(
         _ encoder: MTLComputeCommandEncoder, from: (buffer: MTLBuffer, offset: Int), to: (buffer: MTLBuffer, offset: Int), spare: MTLBuffer,
         _ octave: Octave, _ sigma: Float
-    )
+    ) throws
     {
         let radius = Int32((4 * sigma).rounded(.up))
         let kernel = (-radius...radius).map { exp(-Float($0 * $0) / (2 * sigma * sigma)) }
         let sum = kernel.reduce(0, +)
         let weights = kernel.map { $0 / sum }
         let middle = (buffer: spare, offset: 0)
-        for (input, output, direction) in [(from, middle, SIMD2<Int32>(1, 0)), (middle, to, SIMD2<Int32>(0, 1))]
+        for (input, output, isUpright) in [(from, middle, false), (middle, to, true)]
         {
-            encoder.set(blur, [0: input.buffer, 5: output.buffer], offsets: [0: input.offset, 5: output.offset])
+            encoder.set(
+                try blur(radius: radius, isUpright: isUpright), [0: input.buffer, 3: output.buffer],
+                offsets: [0: input.offset, 3: output.offset])
             encoder.setConstant(SIMD2(octave.width, octave.height), index: 1)
-            encoder.setConstant(radius, index: 2)
-            encoder.setBytes(weights, length: weights.count * 4, index: 3)
-            encoder.setConstant(direction, index: 4)
+            encoder.setBytes(weights, length: weights.count * 4, index: 2)
             Self.dispatch(encoder, octave)
         }
     }
 
-    /// Runs `pipeline` for every keypoint of every photo.
+    private func blur(radius: Int32, isUpright: Bool) throws -> MTLComputePipelineState
+    {
+        let key = SIMD2(radius, isUpright ? 1 : 0)
+        if let pipeline = blurs[key]
+        {
+            return pipeline
+        }
+        let constants = MTLFunctionConstantValues()
+        withUnsafeBytes(of: radius) { constants.setConstantValue($0.baseAddress!, type: .int, index: 0) }
+        withUnsafeBytes(of: isUpright) { constants.setConstantValue($0.baseAddress!, type: .bool, index: 1) }
+        let pipeline = try gpu.pipeline("blur", in: "Features", constants: constants)
+        blurs[key] = pipeline
+        return pipeline
+    }
+
+    /// Runs `pipeline` for every keypoint of every photo. A whole thread group takes each slanted one, and a single thread each other one.
     private func describe(
         _ stage: String, _ pipeline: MTLComputePipelineState, _ keypoints: [[Keypoint]], _ octaves: [[Octave]], _ pyramids: [MTLBuffer],
-        _ shapes: [[SIMD4<Float>]] = [], into output: [MTLBuffer]
+        _ shapes: [[SIMD4<Float>]], _ slanted: Bool, into output: [MTLBuffer]
     ) throws
     {
         try gpu.run(stage) { commands in
@@ -302,8 +322,16 @@ final class FeatureFinder
                     {
                         encoder.setBuffer(try gpu.upload(shapes[i], as: "features.forms.\(i)"), offset: 0, index: 5)
                     }
+                    let histograms = Self.threadsPerGroup * Self.histogramSize * 4
+                    if slanted
+                    {
+                        encoder.setThreadgroupMemoryLength(Self.slantedSamples * 4, index: 0)
+                        encoder.setThreadgroupMemoryLength(histograms, index: 1)
+                        encoder.dispatch(groups: keypoints[i].count, threads: Self.threadsPerGroup)
+                        continue
+                    }
+                    encoder.setThreadgroupMemoryLength(histograms, index: 0)
                     encoder.setBuffer(try gpu.upload(Self.orderBySize(keypoints[i]), as: "features.order.\(i)"), offset: 0, index: 6)
-                    encoder.setThreadgroupMemoryLength(Self.threadsPerGroup * Self.histogramSize * 4, index: 0)
                     encoder.dispatchThreads(
                         MTLSize(width: keypoints[i].count, height: 1, depth: 1),
                         threadsPerThreadgroup: MTLSize(width: Self.threadsPerGroup, height: 1, depth: 1))

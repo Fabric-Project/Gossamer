@@ -13,11 +13,13 @@ import simd
 public final class Rasterizer
 {
     static let sumStride = 12 * 4
-    static let projectedStride = 9 * 4
+    static let projectedStride = 7 * 4
+    private static let boxStride = 7 * 4, splatsPerBox = 32
 
     let gpu: GPU
     private let primitives: Primitives
-    private let project, count, emit, findRanges, countSlices, cutSlices, joinSlices, renderTiles, backward, backwardStatistics,
+    private var projections: [Projection: MTLComputePipelineState] = [:]
+    private let box, count, emit, findRanges, countSlices, cutSlices, joinSlices, renderTiles, backward, backwardStatistics,
         writeGradients: MTLComputePipelineState
 
     /// GPU time of each stage of the last call.
@@ -41,7 +43,7 @@ public final class Rasterizer
             values.setConstantValue(&statistics, type: .bool, index: 0)
             return try gpu.pipeline(name, in: "Rasterizer", constants: values)
         }
-        project = try make("projectSplats")
+        box = try make("boxSplats")
         count = try make("countPairs")
         emit = try make("emitPairs")
         findRanges = try make("findTileRanges")
@@ -52,6 +54,28 @@ public final class Rasterizer
         backward = try make("backwardTiles")
         backwardStatistics = try make("backwardTiles", statistics: true)
         writeGradients = try make("writeGradients")
+    }
+
+    /// What projecting has to do. Each kind has its own shader.
+    private struct Projection: Hashable
+    {
+        let moves: Bool
+        let degree: Int
+    }
+
+    private func pipeline(_ projection: Projection) throws -> MTLComputePipelineState
+    {
+        if let pipeline = projections[projection]
+        {
+            return pipeline
+        }
+        let constants = MTLFunctionConstantValues()
+        var (moves, degree) = (projection.moves, UInt32(projection.degree))
+        constants.setConstantValue(&moves, type: .bool, index: 1)
+        constants.setConstantValue(&degree, type: .uint, index: 2)
+        let pipeline = try gpu.pipeline("projectSplats", in: "Rasterizer", constants: constants)
+        projections[projection] = pipeline
+        return pipeline
     }
 
     /// Row-major pixels: RGB, and the transmittance left over for the background in w.
@@ -132,30 +156,63 @@ public final class Rasterizer
         let offsets = try gpu.buffer("offsets.\(slot)", length: (n + 1) * 4)
         let visible = try gpu.buffer("visible.\(slot)", length: 4)
         var pass = Pass(uniforms: uniforms, slot: slot, order: order, offsets: offsets, visible: visible)
+        let project = try pipeline(Projection(moves: model.moves, degree: degree))
+        let boxes = try boxes(of: model)
 
         try gpu.run("project") {
             try $0.clear(visible, length: 4)
             try $0.compute { encoder in
                 encoder.set(
                     project,
-                    [1: model.geometry, 2: projected, 3: tileCounts, 4: depths, 5: order, 6: model.rest, 7: visible, 8: model.motion],
+                    [
+                        1: model.geometry, 2: projected, 3: tileCounts, 4: depths, 5: order, 6: model.rest, 7: visible, 8: model.motion,
+                        9: boxes
+                    ],
                     offsets: [2: pass.projectedOffset()])
                 bind(encoder)
                 encoder.dispatch(threads: n)
             }
         }
+        // Views see under half of the splats, so only those go on from here.
+        var plan = try primitives.makePlan()
+        let sort = primitives.planSort(&plan, most: n)
+        let entries = plan.add(most: n, plus: 1, block: 64)
+        let sums = plan.addSum(most: n, plus: 1)
         try gpu.run("sort splats") {
-            try $0.compute { pass.order = try primitives.encodeSort($0, keys: depths, values: order, count: n, bits: 32).values }
+            try $0.compute {
+                plan.encode($0, primitives.planWork, counted: visible)
+                pass.order = try primitives.encodeSort($0, keys: depths, values: order, count: n, kept: sort)
+            }
         }
         try gpu.run("count pairs") {
             try $0.compute { encoder in
                 encoder.set(count, [1: pass.order, 2: tileCounts, 3: offsets])
-                bind(encoder)
-                encoder.dispatch(threads: n + 1) // The extra entry ends up holding the total.
-                try primitives.encodeExclusiveSum(encoder, offsets, into: offsets, count: n + 1)
+                entries.dispatch(encoder, threads: 64, countIndex: 4)
+                try primitives.encodeExclusiveSum(encoder, offsets, into: offsets, sums[...])
             }
         }
         return pass
+    }
+
+    private func boxes(of model: SplatModel) throws -> MTLBuffer
+    {
+        if let boxes = model.boxes
+        {
+            return boxes
+        }
+        let length = (model.count / Self.splatsPerBox + 1) * Self.boxStride
+        guard let boxes = gpu.device.makeBuffer(length: length, options: .storageModeShared) else
+        {
+            throw GossamerError.gpu("cannot allocate \(length) bytes for boxes")
+        }
+        try gpu.run("box splats") {
+            try $0.compute { encoder in
+                encoder.set(box, [0: model.geometry, 1: model.motion, 2: boxes])
+                encoder.dispatch(threads: model.count)
+            }
+        }
+        model.boxes = boxes
+        return boxes
     }
 
     /// Steps 2 and 3 for all views of a batch. Returns the images: RGB, and transmittance in w.
@@ -174,8 +231,7 @@ public final class Rasterizer
     /// Which splats each tile and slice blends, and room for what comes out
     private func encodeLists(_ pass: inout Pass) throws
     {
-        let last = Int(pass.uniforms.splatCount)
-        pass.uniforms.pairCount = pass.offsets.contents().load(fromByteOffset: last * 4, as: UInt32.self)
+        pass.uniforms.pairCount = pass.offsets.contents().load(fromByteOffset: pass.visibleCount * 4, as: UInt32.self)
         try encodePairs(&pass, try projected(pass))
         try encodeSlices(&pass)
         pass.image = try gpu.buffer("image.\(pass.slot)", length: pass.uniforms.pixelCount * 16)
@@ -190,12 +246,13 @@ public final class Rasterizer
         var keys = try gpu.buffer("tileKeys", length: pairCount * 4) // Views take turns with it, as nothing needs it after the ranges.
         var pairSplats = try gpu.buffer("pairSplats.\(pass.slot)", length: pairCount * 4)
         let ranges = try gpu.buffer("ranges.\(pass.slot)", length: (tileCount + 1) * 8)
+        let visibleCount = pass.visibleCount
         let (order, offsets, projectedOffset) = (pass.order, pass.offsets, pass.projectedOffset())
         try gpu.run("emit pairs") {
             try $0.compute { encoder in
                 encoder.set(emit, [1: order, 2: projected, 3: offsets, 4: keys, 5: pairSplats], offsets: [2: projectedOffset])
                 encoder.setConstant(uniforms, index: 0)
-                encoder.dispatch(threads: Int(uniforms.splatCount))
+                encoder.dispatch(threads: visibleCount)
             }
         }
         try gpu.run("sort pairs") {

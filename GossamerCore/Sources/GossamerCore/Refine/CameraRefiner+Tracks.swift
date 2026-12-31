@@ -17,9 +17,11 @@ extension CameraRefiner
         {
             joiner.join(link.first, link.second)
         }
-        return joiner.chains.map { chain in
+        let chains = joiner.chains
+        // Nothing in here throws.
+        return try! concurrentElements(chains.count) { [photoOf, offsets] index in
             Track(
-                observations: chain.map {
+                observations: chains[index].map {
                     let photo = Int(photoOf[$0])
                     let feature = $0 - offsets[photo]
                     return .init(
@@ -41,7 +43,7 @@ extension CameraRefiner
                 links.append((match.angle, Int32(offsets[pair.0] + match.a), Int32(offsets[pair.1] + match.b)))
             }
         }
-        links.sort { $0.angle < $1.angle }
-        return links
+        // Angles are not negative, so their bits sort as they do.
+        return RadixOrder(codes: links.map { UInt64(max($0.angle, 0).bitPattern) }).sorted().map { links[$0] }
     }
 }

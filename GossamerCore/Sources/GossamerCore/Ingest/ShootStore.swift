@@ -42,7 +42,7 @@ struct ShootEntry: Codable, Sendable
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
         var hash = SHA256()
-        while let chunk = try file.read(upToCount: 1 << 20), !chunk.isEmpty
+        while let chunk = try file.piece(1 << 20)
         {
             try Task.checkCancellation()
             hash.update(data: chunk)

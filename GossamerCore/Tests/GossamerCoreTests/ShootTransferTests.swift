@@ -154,3 +154,31 @@ extension ShootTransferTests
         }
     }
 }
+
+extension ShootTransferTests
+{
+    /// Zeros that take no room on the disk
+    private static func movie(bytes: UInt64, in folder: URL) throws -> ShootMovie
+    {
+        let url = folder.appending(path: "large.mov")
+        try Data().write(to: url)
+        let file = try FileHandle(forWritingTo: url)
+        try file.truncate(atOffset: bytes)
+        try file.close()
+        return ShootMovie(take: UUID(), number: 1, url: url)
+    }
+
+    /// iOS ends apps that take 4 GB, which one long take in 4K has. Memory of tests that run meanwhile would count too, so it only runs when asked for:
+    /// `GOSSAMER_MEMORY=1 swift test -c release -Xswiftc -enable-testing --filter checksumsOfLargeMovies`
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["GOSSAMER_MEMORY"] != nil))
+    func checksumsOfLargeMoviesTakeLittleMemory() async throws
+    {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let movie = try Self.movie(bytes: 3_000_000_000, in: root)
+        let watch = MemoryWatch()
+        try await Task.detached { _ = try ShootEntry(movie) }.value
+        #expect(watch.finish() < 200_000_000)
+    }
+}

@@ -79,7 +79,7 @@ public enum ShootTransfer
                 var report = Reporter()
                 while sent < entry.bytes
                 {
-                    guard let data = try file.read(upToCount: min(chunk, Int(entry.bytes - sent))), !data.isEmpty else
+                    guard let data = try file.piece(min(chunk, Int(entry.bytes - sent))) else
                     {
                         throw ShootError("Recording changed during transfer.")
                     }

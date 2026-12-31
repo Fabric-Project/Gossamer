@@ -149,7 +149,8 @@ import Testing
         let faded = try opacities(motion, fade: 0.9)
         for i in motion.indices
         {
-            #expect(motion[i].isStill ? faded[i] < plain[i] : faded[i] == plain[i])
+            // The GPU adds up gradients in any order, so even the same step twice may round differently.
+            #expect(motion[i].isStill ? faded[i] < plain[i] - 0.1 : abs(faded[i] - plain[i]) <= 1e-5)
         }
     }
 

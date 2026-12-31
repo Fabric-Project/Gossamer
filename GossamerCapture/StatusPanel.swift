@@ -12,6 +12,7 @@ struct StatusPanel: View
     let session: SessionSummary?
     let mac: String?
     let phones: [(id: String, status: RigStatus)]
+    let aim: Aim?
 
     var body: some View
     {
@@ -57,6 +58,6 @@ struct StatusPanel: View
         {
             Text(hint).foregroundStyle(.secondary)
         }
-        ForEach(phones, id: \.id) { PhoneRow(status: $0.status) }
+        ForEach(phones, id: \.id) { PhoneRow(status: $0.status, aim: aim) }
     }
 }

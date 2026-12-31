@@ -64,9 +64,10 @@ struct SessionView: View
                 ForEach(model.phones, id: \.id) { phone in
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
+                            ReadyMark(status: phone.status, aim: model.aim)
                             Text(phone.status.name)
                             Spacer()
-                            Text(phone.status.activity.title).foregroundStyle(phone.status.activity == .failed ? .red : .secondary)
+                            Text(phone.status.isSettling(for: model.aim) ? "Focusing" : phone.status.activity.title).foregroundStyle(phone.status.activity == .failed ? .red : .secondary)
                         }
                         Text(Self.details(phone.status)).font(.caption).foregroundStyle(.secondary)
                         if let transfer = phone.status.transfer { Text(transfer).font(.caption) }

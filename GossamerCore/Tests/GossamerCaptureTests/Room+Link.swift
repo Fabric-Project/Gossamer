@@ -11,6 +11,8 @@ extension Room
         let name: String, room: Room, clock: @Sendable () -> Int64
         var received: (@Sendable (Data, String, Int64) -> Void)?
         var changed: (@Sendable ([String]) -> Void)?
+        /// As `MultipeerLink` does for followers, if set
+        var onlyHears: String?
         init(_ name: String, _ room: Room, _ clock: @escaping @Sendable () -> Int64)
         {
             self.name = name
@@ -21,6 +23,7 @@ extension Room
         func send(_ data: Data, to: String?, reliable: Bool)
         {
             for other in room.links.withLock({ $0 }) where other.name != name && (to == nil || other.name == to)
+                && (other.onlyHears ?? name) == name
             {
                 if !reliable, Int.random(in: 0..<5) == 0
                 {

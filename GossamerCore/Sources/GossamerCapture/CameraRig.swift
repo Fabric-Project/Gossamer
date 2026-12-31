@@ -23,11 +23,13 @@
         var previews: [AVCaptureVideoPreviewLayer] { session === single ? [singlePreview] : multiPreviews }
         private let singlePreview: AVCaptureVideoPreviewLayer, multiPreviews: [AVCaptureVideoPreviewLayer]
 
-        private let setup = DispatchQueue(label: "graphics.fabric.gossamer.capture.setup", qos: .userInitiated)
+        let setup = DispatchQueue(label: "graphics.fabric.gossamer.capture.setup", qos: .userInitiated)
         var videoOutputs: [AVCaptureVideoDataOutput] = []
         var depthOutput: AVCaptureDepthDataOutput?, soundOutput: AVCaptureAudioDataOutput?
         var synchronizer: AVCaptureDataOutputSynchronizer?
         var devices: [AVCaptureDevice] = []
+        /// Counts what cameras were asked to focus on, and whether they stay with it. Only used on `setup`
+        var wish = 0, isHeld = false
         /// The sizes that each of `devices` could record
         var offered: [[PictureSize]] = []
         /// Only used on `queue`
@@ -103,6 +105,8 @@
         private func run(_ settings: RigSettings) throws -> Description
         {
             let begun = Date()
+            wish += 1
+            isHeld = false // New formats start over.
             let found = try configure(settings)
             DispatchQueue.main.sync { connectPreviews() } // The main thread must never wait for `setup`.
             let ready = Date()
@@ -147,54 +151,6 @@
             device.activeMaxExposureDuration = min(
                 max(longest, device.activeFormat.minExposureDuration), device.activeFormat.maxExposureDuration)
             Self.follow(device)
-        }
-
-        private static func follow(_ device: AVCaptureDevice)
-        {
-            if device.isFocusModeSupported(.continuousAutoFocus)
-            {
-                device.focusMode = .continuousAutoFocus
-            }
-            if device.isExposureModeSupported(.continuousAutoExposure)
-            {
-                device.exposureMode = .continuousAutoExposure
-            }
-            if device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance)
-            {
-                device.whiteBalanceMode = .continuousAutoWhiteBalance
-            }
-        }
-
-        /// Keeps focus, exposure and white balance as they are, or lets them follow the scene again.
-        public func lock(_ isLocked: Bool)
-        {
-            setup.async { [self] in
-                for device in devices
-                {
-                    guard (try? device.lockForConfiguration()) != nil else
-                    {
-                        continue
-                    }
-                    defer { device.unlockForConfiguration() }
-                    guard isLocked else
-                    {
-                        Self.follow(device)
-                        continue
-                    }
-                    if device.isFocusModeSupported(.locked)
-                    {
-                        device.focusMode = .locked
-                    }
-                    if device.isExposureModeSupported(.locked)
-                    {
-                        device.exposureMode = .locked
-                    }
-                    if device.isWhiteBalanceModeSupported(.locked)
-                    {
-                        device.whiteBalanceMode = .locked
-                    }
-                }
-            }
         }
 
         func describe(_ plan: CameraPlan, _ settings: RigSettings) -> Description

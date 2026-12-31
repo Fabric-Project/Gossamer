@@ -38,7 +38,7 @@ struct SendShootSection: View
                         if model.participatingPhones < model.phones.count { confirmPartial = true }
                         else { model.sendShoot() }
                     }
-                    .disabled(model.hasTake || model.isBusy || model.followersSaving || (count == 0 && model.participatingPhones == 0))
+                    .disabled(!model.seesPairedMac || model.hasTake || model.isBusy || model.followersSaving || (count == 0 && model.participatingPhones == 0))
                     Text("\(mac) · Current session · \(count) local recordings")
                     if !model.phones.isEmpty
                     {
@@ -53,6 +53,10 @@ struct SendShootSection: View
                 {
                     Text("Paired with \(mac). Start a session before recording the takes you want to send.")
                     Button("Start Session") { model.lead(SessionName.suggestion) }
+                }
+                if !model.seesPairedMac
+                {
+                    Text("Looking for \(mac)… Keep File → Receive Shoot open there.").foregroundStyle(.orange)
                 }
                 Button("Unpair", action: model.unpair)
             }

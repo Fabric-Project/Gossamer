@@ -19,6 +19,14 @@ import os
     }
     @Published private(set) var cameras: CameraRig.Description?
     @Published private(set) var settings = RigSettings()
+    /// What this phone focuses on and exposes for, or nil while its cameras follow the scene. In a session, the phone that leads decides for all.
+    @Published private(set) var aim: Aim?
+    /// Whether its cameras have yet to settle on that
+    @Published private(set) var isAiming = false
+    /// Where someone tapped, in points of the preview
+    @Published private(set) var tapped: CGPoint?
+    /// Whether a take waits for all to have settled
+    @Published private(set) var isAwaitingFocus = false
     /// Something to know, such as that the phone is hot
     @Published private(set) var note: String?
     /// The last thing that went wrong
@@ -87,6 +95,7 @@ import os
     private var link: MultipeerLink?
     private var pulse: Timer?
     private var dropped = 0
+    private var freeBytes = CaptureModel.measureFreeBytes()
     private var lastTake: UUID?
     /// What the take is called that this phone was told to record last
     private var followed: Take.Label?
@@ -189,9 +198,24 @@ import os
     {
         if sending { return "Sending to Mac" }
         guard part != .following else { return nil }
-        if let pairedMac { return "Paired · \(pairedMac)" }
+        if let pairedMac { return seesPairedMac ? "Paired · \(pairedMac)" : "Looking for \(pairedMac)…" }
         if pairing != nil { return "Pairing…" }
         return receivers.isEmpty ? nil : "Mac available"
+    }
+
+    /// The Mac drops out of sight while this phone sleeps, or if the network does. The pairing stays, for its code is good until the Mac stops receiving.
+    var seesPairedMac: Bool { pairedMac.map(receivers.contains) ?? false }
+
+    /// After the app was in the background, where iOS may end the search without a word
+    func browseReceiversAgain()
+    {
+        guard let old = receiverBrowser else
+        {
+            return
+        }
+        receiverBrowser = nil
+        old.cancel()
+        browseReceivers()
     }
 
     func browseReceivers()
@@ -200,16 +224,15 @@ import os
         let parameters = NWParameters.tcp
         parameters.includePeerToPeer = true
         let browser = NWBrowser(for: .bonjour(type: ShootTransfer.service, domain: "local."), using: parameters)
-        browser.browseResultsChangedHandler = { [weak self] results, _ in
+        browser.browseResultsChangedHandler = { [weak self, weak browser] results, _ in
             let names: Set<String> = Set(results.compactMap { result in
                 if case .service(let name, _, _, _) = result.endpoint { return name }
                 return nil
             })
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, let browser, self.receiverBrowser === browser else { return }
                 let newlyAvailable = names.subtracting(self.receivers)
                 self.receivers = names.sorted()
-                if let paired = self.pairedMac, !names.contains(paired) { self.unpair() }
                 if let name = newlyAvailable.sorted().first, self.part != .following,
                    self.pairedMac == nil, !self.isBusy, self.notice == nil
                 {
@@ -217,14 +240,16 @@ import os
                 }
             }
         }
-        browser.stateUpdateHandler = { [weak self] state in
+        browser.stateUpdateHandler = { [weak self, weak browser] state in
             if case .failed(let error) = state
             {
                 Task { @MainActor in
-                    self?.unpair()
-                    self?.receivers = []
-                    self?.receiverBrowser = nil
-                    self?.pairingIssue = error.localizedDescription
+                    guard let self, let browser, self.receiverBrowser === browser else { return }
+                    self.receivers = []
+                    self.receiverBrowser = nil
+                    self.pairingIssue = error.localizedDescription
+                    try? await Task.sleep(for: .seconds(2))
+                    self.browseReceivers()
                 }
             }
         }
@@ -270,7 +295,7 @@ import os
 
     func sendShoot()
     {
-        guard let receiver = pairedMac, let code = pairedCode else { return }
+        guard let receiver = pairedMac, let code = pairedCode, seesPairedMac else { return }
         guard part == .leading, let shoot = activeShoot, !transferring, !followersSaving, !isBusy, !hasTake else { return }
         let command = ShootCommand.send(shoot: shoot, receiver: receiver, code: code, sessionName: session?.name)
         Logger(subsystem: "graphics.fabric.gossamer", category: "ingest")
@@ -351,7 +376,7 @@ import os
         default: false
         }
     }
-    var canRecord: Bool { activity == .ready && part != .following && !hasTake && !transferring }
+    var canRecord: Bool { canAim && !transferring }
 
     func start() async
     {
@@ -417,7 +442,7 @@ import os
                 }
             }
         #endif
-        pulse = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in Task { @MainActor in self?.tellStatus() } }
+        pulse = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in Task { @MainActor in await self?.beat() } }
     }
 
     private func startCameras() async
@@ -431,6 +456,7 @@ import os
         {
             cameras = try await camera.start(settings)
             activity = .ready
+            focus()
         }
         catch
         {
@@ -466,6 +492,155 @@ import os
             return
         }
         rig?.change(settings)
+    }
+
+    // MARK: Focus and exposure
+
+    /// The longest that a take waits. Phones that see nothing sharp give up after 3 s.
+    private static let longestWait = 4.0
+    /// Where `tapped` is in the main camera's picture. Followers aim at the middle of theirs.
+    private var place = CGPoint(x: 0.5, y: 0.5)
+    /// Counts what the cameras were asked to do, to tell the last answer from older ones
+    private var asked = 0
+    /// Whether `aim` changed during a take, which cameras hear of afterwards
+    private var hasNewAim = false
+
+    var canAim: Bool { activity == .ready && part != .following && !hasTake && !isAwaitingFocus }
+
+    /// Focuses and exposes for what is at that point of the preview. Phones that follow do so for the middle of their pictures.
+    func aim(at point: CGPoint)
+    {
+        guard canAim else
+        {
+            return
+        }
+        tapped = point
+        place = camera.place(ofPreview: point)
+        aim = Aim(bias: aim?.bias ?? 0)
+        focus()
+        shareAim()
+    }
+
+    /// Changes only this phone, until `shareAim` tells the others.
+    func expose(bias: Float)
+    {
+        guard canAim, let old = aim, old.bias != bias else
+        {
+            return
+        }
+        aim = Aim(id: old.id, bias: bias)
+        expose()
+    }
+
+    func shareAim()
+    {
+        rig?.aim(aim)
+    }
+
+    /// Lets the cameras of all phones follow the scene again.
+    func stopAiming()
+    {
+        guard canAim else
+        {
+            return
+        }
+        forgetAim()
+        shareAim()
+    }
+
+    private func forgetAim()
+    {
+        aim = nil
+        tapped = nil
+        place = CGPoint(x: 0.5, y: 0.5)
+        focus()
+    }
+
+    /// What the phone that leads wants
+    private func use(_ new: Aim?)
+    {
+        guard part == .following, new != aim else
+        {
+            return
+        }
+        let isSamePlace = new != nil && new?.id == aim?.id
+        aim = new
+        if isSamePlace, activity == .ready
+        {
+            expose()
+        }
+        else
+        {
+            focus()
+        }
+    }
+
+    /// Has the cameras do what `aim` says. If they rest or record, they are asked again once they are ready.
+    private func focus()
+    {
+        hasNewAim = activity != .ready
+        guard !hasNewAim else
+        {
+            return
+        }
+        guard let aim else
+        {
+            asked += 1
+            isAiming = false
+            camera.followScene()
+            tellAim()
+            return
+        }
+        isAiming = true
+        tellAim()
+        camera.aim(at: place, bias: aim.bias, settled())
+    }
+
+    private func expose()
+    {
+        guard let aim else
+        {
+            return
+        }
+        isAiming = true
+        tellAim()
+        camera.expose(bias: aim.bias, settled())
+    }
+
+    private func settled() -> @Sendable () -> Void
+    {
+        asked += 1
+        return { [weak self, asked] in
+            Task { @MainActor in
+                if let self, self.asked == asked
+                {
+                    self.isAiming = false
+                    self.tellAim()
+                }
+            }
+        }
+    }
+
+    /// The phone that leads waits for this. Its own status can wait for the next pulse.
+    private func tellAim()
+    {
+        if part == .following
+        {
+            tellStatus()
+        }
+    }
+
+    private var isSettled: Bool { !isAiming && !phones.contains { $0.status.isSettling(for: aim) } }
+
+    private func awaitFocus() async
+    {
+        isAwaitingFocus = true
+        defer { isAwaitingFocus = false }
+        let latest = Date().addingTimeInterval(Self.longestWait)
+        while !isSettled, Date() < latest
+        {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
     }
 
     // MARK: Other phones
@@ -509,6 +684,7 @@ import os
     func join(_ leader: MultipeerLink.Leader, allowTransfer: Bool = false)
     {
         resetTransfer()
+        forgetAim() // The other phone decides now.
         part = .following
         joined = leader
         session = nil
@@ -525,6 +701,10 @@ import os
     {
         resetTransfer()
         joined.map(decline) // Or it would ask right away.
+        if part == .following
+        {
+            forgetAim()
+        }
         part = .alone
         joined = nil
         session = nil
@@ -557,6 +737,7 @@ import os
         if part != .following
         {
             rig.change(settings)
+            rig.aim(aim)
         }
         link.start()
         joined.map(link.join)
@@ -590,6 +771,14 @@ import os
             Task { @MainActor in self?.follow(take, turns) }
         }
         rig.settingsChanged = { [weak self] new in Task { @MainActor in await self?.use(new) } }
+        rig.aimChanged = { [weak self, weak rig] new in
+            Task { @MainActor in
+                if let self, let rig, self.rig === rig
+                {
+                    self.use(new)
+                }
+            }
+        }
         rig.stateChanged = { [weak self, weak rig] state in
             Task { @MainActor in
                 if let self, let rig, self.rig === rig // Not from before the phone's part changed
@@ -668,9 +857,9 @@ import os
         status.isSending = sending
         status.transfer = transferStatus ?? (part == .following ? (allowsTransfer ? "Sharing allowed" : "Sharing off") : nil)
         status.take = lastTake
-        status.freeBytes =
-            (try? URL.documentsDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
-            .volumeAvailableCapacityForImportantUsage ?? 0
+        status.aim = aim
+        status.isAiming = isAiming
+        status.freeBytes = freeBytes
         status.battery = UIDevice.current.batteryLevel >= 0 ? UIDevice.current.batteryLevel : nil
         status.droppedFrames = dropped
         if case .unavailable(let reason) = activity
@@ -682,6 +871,19 @@ import os
             status.note = note
         }
         return status
+    }
+
+    /// iOS takes many milliseconds to answer, too long for the main thread.
+    nonisolated private static func measureFreeBytes() -> Int64
+    {
+        (try? URL.documentsDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
+            .volumeAvailableCapacityForImportantUsage ?? 0
+    }
+
+    private func beat() async
+    {
+        freeBytes = await Task.detached(priority: .utility) { Self.measureFreeBytes() }.value
+        tellStatus()
     }
 
     private func tellStatus()
@@ -711,6 +913,15 @@ import os
         else if canRecord
         {
             problem = nil
+            Task { await record() }
+        }
+    }
+
+    private func record() async
+    {
+        await awaitFocus()
+        if canRecord // The cameras may have stopped meanwhile.
+        {
             rig?.record(as: nextTake)
         }
     }
@@ -761,6 +972,10 @@ import os
             activity = cameras == nil ? .unavailable(reason) : .ready
             problem = reason
             endedHere()
+        }
+        if hasNewAim
+        {
+            focus()
         }
         tellStatus()
     }

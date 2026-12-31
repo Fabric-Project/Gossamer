@@ -19,7 +19,9 @@ public final class Rig: @unchecked Sendable
     private let queue = DispatchQueue(label: "graphics.fabric.gossamer.rig", qos: .userInitiated)
     private var clock = SharedClock()
     private var state = State()
-    private var take: Take?, settings = RigSettings(), own: RigStatus
+    private var take: Take?, settings = RigSettings(), aim: Aim?, own: RigStatus
+    /// Whether a follower heard of any plan yet
+    private var hasPlan = false
     private var timer: DispatchSourceTimer?, ticks = 0
     /// Who leads, for a follower, and whose clock it learned. They differ while the main phone is away.
     private var main: String?, clockOwner: String?
@@ -27,6 +29,8 @@ public final class Rig: @unchecked Sendable
     /// The take that should be going on, nil when it is over. Followers hear it only once they know the main phone's clock.
     public var takeChanged: (@Sendable (LocalTake?) -> Void)?
     public var settingsChanged: (@Sendable (RigSettings) -> Void)?
+    /// Only for followers. The main phone knows what it wants.
+    public var aimChanged: (@Sendable (Aim?) -> Void)?
     public var stateChanged: (@Sendable (State) -> Void)?
 
     public init(role: Role, link: any RigLink, status: RigStatus, now: @escaping @Sendable () -> Int64 = hostNanoseconds)
@@ -144,13 +148,26 @@ public final class Rig: @unchecked Sendable
             }
             self.settings = settings
             settingsChanged?(settings)
-            send(.plan(take, settings), reliable: true)
+            send(.plan(take, settings, aim), reliable: true)
+        }
+    }
+
+    /// Has all others focus on the middle of their pictures and expose for it, or follow the scene again.
+    public func aim(_ new: Aim?)
+    {
+        queue.async { [self] in
+            guard role == .main, new != aim else
+            {
+                return
+            }
+            aim = new
+            send(.plan(take, settings, aim), reliable: true)
         }
     }
 
     private func announce()
     {
-        send(.plan(take, settings), reliable: true)
+        send(.plan(take, settings, aim), reliable: true)
         tellTake()
         state.hasTake = take != nil
         stateChanged?(state)
@@ -163,9 +180,11 @@ public final class Rig: @unchecked Sendable
     {
         queue.async { [self] in
             let changed = own.sharesShoot != status.sharesShoot || own.isSending != status.isSending
+                || own.aim != status.aim || own.isAiming != status.isAiming
                 || own.transfer != status.transfer && status.isSending != true
             own = status
-            if changed, role == .follower { send(.status(status), reliable: true) }
+            own.clockError = clockError
+            if changed, role == .follower { send(.status(own), reliable: true) }
         }
     }
 
@@ -230,10 +249,36 @@ public final class Rig: @unchecked Sendable
         }
         if role == .main
         {
-            send(.plan(take, settings), reliable: true)
+            send(.plan(take, settings, aim), reliable: true)
         }
-        own.clockError = role == .main ? 0 : clock.offset(at: now())?.error
+        own.clockError = clockError
         send(.status(own), reliable: true)
+        passOn()
+    }
+
+    private var clockError: Int64? { role == .main ? 0 : clock.offset(at: now())?.error }
+
+    private func passOn()
+    {
+        if role == .main, state.phones.count > 1
+        {
+            send(.phones(state.phones), reliable: true)
+        }
+    }
+
+    private func heard(_ status: RigStatus, of phone: String)
+    {
+        guard let old = state.phones[phone] else
+        {
+            return
+        }
+        state.phones[phone] = status
+        stateChanged?(state)
+        // What people wait for goes out at once, the rest once a second.
+        if old.activity != status.activity || old.aim != status.aim || old.isAiming != status.isAiming
+        {
+            passOn()
+        }
     }
 
     private func send(_ message: RigMessage, to: String? = nil, reliable: Bool)
@@ -255,7 +300,7 @@ public final class Rig: @unchecked Sendable
         stateChanged?(state)
         if role == .main
         {
-            send(.plan(take, settings), reliable: true)
+            send(.plan(take, settings, aim), reliable: true)
         }
     }
 
@@ -280,7 +325,7 @@ public final class Rig: @unchecked Sendable
             }
             clock.add(ClockExchange(sent: sent, received: received, replied: replied, returned: at))
             tellTake()
-        case .plan(let take, let settings):
+        case .plan(let take, let settings, let aim):
             guard role == .follower else
             {
                 return
@@ -296,18 +341,28 @@ public final class Rig: @unchecked Sendable
                 self.settings = settings
                 settingsChanged?(settings)
             }
+            if aim != self.aim || !hasPlan
+            {
+                self.aim = aim
+                aimChanged?(aim)
+            }
+            hasPlan = true
             self.take = take
             tellTake()
         case .transfer(let command):
             guard role == .follower, from == main else { return }
             shootCommand?(command)
         case .status(let status):
-            guard state.phones[from] != nil else
+            heard(status, of: from)
+        case .phones(let all):
+            guard role == .follower, from == main else
             {
                 return
             }
-            state.phones[from] = status
-            stateChanged?(state)
+            for (phone, status) in all where phone != from
+            {
+                heard(status, of: phone) // Not of this one, which isn't in its own list
+            }
         }
     }
 }

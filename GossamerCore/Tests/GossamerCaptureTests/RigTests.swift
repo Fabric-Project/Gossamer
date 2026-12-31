@@ -208,3 +208,107 @@ extension RigTests
         #expect(heard.withLock { $0 } == [command])
     }
 }
+
+extension RigTests
+{
+    /// The main phone says what to focus on, and hears once each phone has done so.
+    @Test func allAimAsTheMainPhoneWants() async throws
+    {
+        let room = Room()
+        let main = room.join("main", hostNanoseconds), other = room.join("other", hostNanoseconds), late = room.join("late", hostNanoseconds)
+        var status = RigStatus(name: "other")
+        status.isAiming = false
+        let rigs = [
+            Rig(role: .main, link: main, status: RigStatus(name: "main")), Rig(role: .follower, link: other, status: status),
+            Rig(role: .follower, link: late, status: RigStatus(name: "late"))
+        ]
+        let heard = Mutex<[Aim?]>([]), heardLate = Mutex<[Aim?]>([]), phone = Mutex<RigStatus?>(nil)
+        rigs[1].aimChanged = { new in heard.withLock { $0.append(new) } }
+        rigs[2].aimChanged = { new in heardLate.withLock { $0.append(new) } }
+        rigs[0].stateChanged = { state in phone.withLock { $0 = state.phones["other"] } }
+        rigs.forEach { $0.start() }
+        defer { rigs.forEach { $0.stop() } }
+        room.set([main, other])
+        try await wait { heard.withLock { $0 } == [nil] }
+        try await wait { phone.withLock { $0 }?.isAiming == false }
+
+        let wish = Aim(bias: -0.5)
+        rigs[1].aim(Aim()) // Only the main phone decides.
+        rigs[0].aim(wish)
+        try await wait(0.5) { heard.withLock { $0 } == [nil, wish] }
+        #expect(phone.withLock { $0 }?.isSettling(for: wish) == true)
+
+        (status.aim, status.isAiming) = (wish, true)
+        rigs[1].update(status)
+        try await wait(0.5) { phone.withLock { $0 }?.isAiming == true }
+        #expect(phone.withLock { $0 }?.isSettling(for: wish) == true)
+        status.isAiming = false
+        rigs[1].update(status)
+        try await wait(0.5) { phone.withLock { $0 }?.isSettling(for: wish) == false }
+
+        room.set([main, other, late])
+        try await wait { heardLate.withLock { $0 } == [wish] }
+        rigs[0].aim(nil)
+        try await wait { heard.withLock { $0 } == [nil, wish, nil] && heardLate.withLock { $0 } == [wish, nil] }
+    }
+
+    @Test func aPhoneIsReadyOnceItHasSettled()
+    {
+        let wish = Aim()
+        var status = RigStatus(name: "phone")
+        (status.activity, status.clockError, status.aim, status.isAiming) = (.ready, 0, wish, false)
+        #expect(status.isReady(for: wish))
+        #expect(!status.isReady(for: Aim(id: wish.id, bias: 1)), "has yet to change its exposure")
+        #expect(!status.isReady(for: nil), "still holds on to it")
+        status.isAiming = true
+        #expect(!status.isReady(for: wish))
+        (status.aim, status.isAiming) = (nil, nil)
+        #expect(status.isReady(for: wish), "an older app can't tell, so nobody waits for it")
+    }
+
+    /// Phones may have different versions of the app.
+    @Test func plansOfOlderAppsHaveNoAim() throws
+    {
+        let new = try JSONEncoder().encode(RigMessage.plan(nil, RigSettings(), nil))
+        #expect(!String(decoding: new, as: UTF8.self).contains("_2"), "looks as it did before")
+        #expect(try JSONDecoder().decode(RigMessage.self, from: new) == .plan(nil, RigSettings(), nil))
+    }
+}
+
+extension RigTests
+{
+    /// Followers only listen to the main phone, so that is how they hear of each other.
+    @Test func followersHearOfEachOther() async throws
+    {
+        let room = Room()
+        let links = ["main", "a", "b"].map { room.join($0, hostNanoseconds) }
+        links[1].onlyHears = "main"
+        links[2].onlyHears = "main"
+        var status = RigStatus(name: "Anna")
+        status.activity = .ready
+        status.isAiming = false
+        let rigs = [
+            Rig(role: .main, link: links[0], status: RigStatus(name: "main")), Rig(role: .follower, link: links[1], status: status),
+            Rig(role: .follower, link: links[2], status: RigStatus(name: "Ben"))
+        ]
+        let seen = Mutex<RigStatus?>(nil), names = Mutex<Set<String>>([]), byMain = Mutex<[RigStatus]>([])
+        rigs[2].stateChanged = { state in
+            seen.withLock { $0 = state.phones["a"] }
+            names.withLock { $0 = Set(state.phones.keys) }
+        }
+        rigs[0].stateChanged = { state in byMain.withLock { all in state.phones["a"].map { all.append($0) } } }
+        rigs.forEach { $0.start() }
+        defer { rigs.forEach { $0.stop() } }
+        room.connect()
+        try await wait { seen.withLock { $0 }?.isReady(for: nil) == true }
+        #expect(seen.withLock { $0 }?.name == "Anna")
+        #expect(names.withLock { $0 } == ["main", "a"], "not itself")
+
+        let wish = Aim()
+        status.aim = wish
+        byMain.withLock { $0 = [] }
+        rigs[1].update(status)
+        try await wait(0.5) { seen.withLock { $0 }?.isReady(for: wish) == true }
+        #expect(byMain.withLock { $0 }.allSatisfy { $0.clockError != nil }, "stays in step meanwhile")
+    }
+}

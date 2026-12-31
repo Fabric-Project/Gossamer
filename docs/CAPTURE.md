@@ -258,6 +258,11 @@ Only sharp frames, spread along the way, are used rather than all. At 30 frames 
 - To measure another phone, start a debug build with `GOSSAMER_FORMATS=1`: `FormatProbe` prints every size and what each pair costs.
   `GOSSAMER_CAMERAS="3840x2160 3840x2160 30" GOSSAMER_RECORD=15` records with those sizes.
 - Stabilization is off, for it bends the picture. Focus, exposure and white balance are locked while recording.
+- A tap on the main picture focuses and exposes there once, and both stay until "Auto" is pressed. The second camera aims in the same direction. In a
+  session, only the phone that leads can do that, and the others aim at the middle of their own pictures: distances differ from phone to phone, and
+  `lensPosition` is no distance. The slider then makes all pictures up to 3 stops brighter or darker than each phone would.
+- A take waits up to 4 s until all phones have settled. If a camera that follows the scene still searches when a take is announced, it may go on until just
+  before the movie starts, and is locked then. It used to be locked at once.
 - The longest exposure can be 1/24 to 1/500 s, but never longer than a frame lasts.
 - Depth that comes before the writer is ready waits, instead of being dropped. A take from before that lacked 14% of its depth, one from after 2%.
 - Video has 0.8 bits per pixel, without a limit: 66 Mbit/s for a camera at 1920 x 1440 and 30, 199 at 3840 x 2160 and 30. It was 0.4 before, and
@@ -289,6 +294,10 @@ One phone leads, others join it. Messages say how things are, not what to do: "t
 repeats that every second, so a lost message or a phone that was away for a moment does no harm. A phone that loses the main one goes on
 recording until someone stops it.
 
+What to focus on is an `Aim` in the same message: another `id` means to focus again, another `bias` only changes exposure. Each phone's status has the
+aim it settled on, so a green check next to its name means that it is ready for a take, and a spinner that it isn't yet. Phones with an older app don't tell, and nobody waits for them.
+Followers only listen to the main phone, so it passes on to all how each of them is doing.
+
 Phones on their own look for sessions too, so that they can ask to join. The main phone makes known its name, the session's, and a number for each. A phone
 asks once per session, and never while it records. After a break it joins again by itself, also if the main phone or the session has another name now.
 
@@ -317,7 +326,7 @@ frames of the timecode tells the time to about 2 ms, for the screen itself takes
 ## Send Shoot to Mac
 
 1. Open **File → Receive Shoot** in Gossamer on the Mac. Choose the destination folder and leave the receiver window open. Each start creates a fresh pairing code. The QR code appears immediately. **Reveal in Finder** selects the destination folder even before a transfer. Only show it to trusted people. Anyone who can read it can send files while this receiver is running.
-2. Capture shows an in-app notice when a receiver appears. Point the lead iPhone’s normal Gossamer camera at the QR code while idle and tap **Pair**. If several Macs are available, choose one in **Camera Roll** and tap **Scan with Camera**. You can also enter or paste the code in Camera Roll. “Paired” means the receiver proved it has the same key. The phone reconnects for the actual transfer. Start a session before recording, even for one phone.
+2. Capture shows an in-app notice when a receiver appears. Point the lead iPhone’s normal Gossamer camera at the QR code while idle and tap **Pair**. If several Macs are available, choose one in **Camera Roll** and tap **Scan with Camera**. You can also enter or paste the code in Camera Roll. “Paired” means the receiver proved it has the same key. The phone reconnects for the actual transfer. Start a session before recording, even for one phone. The pairing outlasts sleep and lost networks: Capture looks for the Mac again. It ends with **Unpair**, or when Capture quits. If the Mac stopped receiving meanwhile, it has a new code, so unpair and pair again.
 3. On each follower, choose **Join and Allow Sending** in the invitation, or enable **Session → Let the lead send my takes** after joining. Pairing with a Mac does not grant this permission. Enable it only for a trusted lead. Permission lasts for this session. The lead chooses the destination for all participating phones.
 4. After the last take finishes saving, open **Camera Roll** on the lead. Check the Mac and the sharing status next to each connected follower. Tap **Send Shoot to Mac** once.
 5. Keep Capture open on every phone. Check each phone's result on the lead and the verified counts on the Mac before ending the session. Four phones with five takes each should show five recordings from each of four cameras. A phone that missed a take or disconnected can have fewer. A disconnected phone does not receive commands.

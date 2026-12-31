@@ -93,7 +93,7 @@
                     take = new
                     self.shared = shared
                     hasStarted = false
-                    self.cameras.lock(true)
+                    self.cameras.lock(within: Double(new.start - hostNanoseconds()) / 1e9 - 0.1)
                     startMotion()
                     startTicking()
                     report?(.armed)
@@ -312,7 +312,7 @@
             motion.stopDeviceMotionUpdates()
             ticker?.cancel()
             ticker = nil
-            cameras.lock(false)
+            cameras.unlock()
             guard !isEmpty else
             {
                 writer.cancel()

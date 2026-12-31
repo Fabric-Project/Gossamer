@@ -179,6 +179,31 @@ From iteration 150 of 3,000, a splat's opacity is multiplied by 0.997 each time 
 - One run each with 4 cameras: 0.999 gave 22.3, 0.997 gave 24.0 and 0.99 gave 23.5, with only 15,000 splats. We chose 0.997 on these views;
   the three later runs agree, at 24.1. Not tried with 22 cameras.
 
+### Fade only the room
+
+Fading everything makes people see-through, with any number of cameras. It pulls harder the more opaque a splat is, so that no step of
+the optimizer makes up for it: no splat stays above 0.9. Four times as many steps don't help. **Now only still splats fade.** Three views
+kept out of training, 0.5 s, the app's own number of steps. Performers' PSNR and full-frame PSNR in dB, and the share of performers'
+pixels where the moving splats together are less than 90% opaque. Each cell is fading everything → only the room.
+
+| Recording | Cameras | Runs | Performers | Full frame | See-through | Splats |
+|---|---|---|---|---|---|---|
+| apt-dance-01 | 4 | 3 | 22.7 → 21.4 | 16.2 → 16.2 | 36% → 19% | 302,000 → 380,000 |
+| apt-dance-01 | 8 | 3 | 25.8 → 25.8 | 20.6 → 21.0 | 27% → 14% | 349,000 → 448,000 |
+| apt-dance-01 | 14 | 2 | 28.1 → 28.2 | 23.5 → 23.6 | 32% → 15% | 315,000 → 446,000 |
+| apt-dance-01 | 24 | 1 | 27.8 → 28.7 | 23.8 → 24.0 | 19% → 12% | 311,000 → 531,000 |
+| spidermen-01 | 4 | 3 | 18.2 → 18.0 | 17.6 → 17.6 | 16% → 9% | 245,000 → 346,000 |
+| spidermen-01 | 8 | 3 | 21.5 → 21.3 | 19.9 → 19.9 | 16% → 7% | 358,000 → 568,000 |
+| spidermen-01 | 14 | 2 | 22.3 → 21.9 | 21.0 → 20.6 | 12% → 6% | 453,000 → 758,000 |
+| spidermen-01 | 22 | 1 | 22.6 → 22.4 | 21.8 → 21.5 | 13% → 6% | 426,000 → 788,000 |
+
+- **It costs some PSNR on spidermen-01,** and 1.3 dB with 4 cameras of the dance, nearly all of it in one view from the side. We chose it by
+  eye: people look solid, and the room stays about as clean.
+- **No fading at all** makes people about as solid, but the room gets streaks, and there are up to 1.7 times as many splats as this way.
+- **Fading people a third as much** keeps the PSNR, but almost no splat gets above 0.9, and 8–27% of performers' pixels stay see-through.
+- **Also tried:** fading only early on and then pushing splats to opaque or gone, not fading splats while photos ask for more, and fading
+  that gets weaker toward opaque. All were less solid, lost more PSNR, or both.
+
 ### Starting points from depth
 
 FlashDepth-S on each camera's picture of the empty room. Each depth map gets one scale and one shift, fitted to the room points that the 4

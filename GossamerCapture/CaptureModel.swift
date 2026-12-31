@@ -272,7 +272,7 @@ import os
     {
         guard let receiver = pairedMac, let code = pairedCode else { return }
         guard part == .leading, let shoot = activeShoot, !transferring, !followersSaving, !isBusy, !hasTake else { return }
-        let command = ShootCommand.send(shoot: shoot, receiver: receiver, code: code)
+        let command = ShootCommand.send(shoot: shoot, receiver: receiver, code: code, sessionName: session?.name)
         Logger(subsystem: "graphics.fabric.gossamer", category: "ingest")
             .info("[ingest] Requesting transfer from \(self.participatingPhones) of \(self.phones.count) connected followers")
         rig?.broadcast(command)
@@ -297,7 +297,7 @@ import os
 
     private func handle(_ command: ShootCommand)
     {
-        guard case .send(let shoot, let receiver, let code) = command else { cancelTransfer(); return }
+        guard case .send(let shoot, let receiver, let code, let sessionName) = command else { cancelTransfer(); return }
         if part == .following
         {
             Logger(subsystem: "graphics.fabric.gossamer", category: "ingest")
@@ -317,7 +317,7 @@ import os
             do
             {
                 try await ShootTransfer.send(
-                    movies, shoot: shoot, phone: id, name: name,
+                    movies, shoot: shoot, phone: id, name: name, sessionName: sessionName,
                     to: .service(name: receiver, type: ShootTransfer.service, domain: "local.", interface: nil), code: code
                 ) { [weak self] message in
                     Task { @MainActor in

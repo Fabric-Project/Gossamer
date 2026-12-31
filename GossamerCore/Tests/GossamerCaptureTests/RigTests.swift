@@ -201,7 +201,7 @@ extension RigTests
         try await wait(0.4) { !ready.withLock { $0 } }
         other.update(allowed)
         try await wait(0.4) { ready.withLock { $0 } }
-        let command = ShootCommand.send(shoot: shoot, receiver: "Mac", code: "pairing")
+        let command = ShootCommand.send(shoot: shoot, receiver: "Mac", code: "pairing", sessionName: "Timecode Test")
         other.broadcast(.cancel)
         main.broadcast(command)
         try await wait { heard.withLock { !$0.isEmpty } }

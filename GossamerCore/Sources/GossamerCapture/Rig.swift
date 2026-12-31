@@ -45,7 +45,7 @@ public final class Rig: @unchecked Sendable
             guard role == .main else { return }
             switch command
             {
-            case .send(let shoot, _, _):
+            case .send(let shoot, _, _, _):
                 for (peer, status) in state.phones where status.sharesShoot == shoot
                 {
                     send(.transfer(command), to: peer, reliable: true)

@@ -60,6 +60,54 @@ final class ShootStore
     private var writer: FileHandle?
     private(set) var offset: Int64 = 0
 
+    // Concurrent first arrivals must agree on one folder before writing any manifests.
+    private static let allocation = Locked(())
+
+    static func folder(in root: URL, shoot: UUID, name: String?) throws -> URL
+    {
+        try allocation.withLock { _ in
+            let files = FileManager.default
+            let legacy = root.appending(path: "Shoot \(shoot)")
+            if files.fileExists(atPath: legacy.path)
+            {
+                try directory(legacy)
+                return legacy
+            }
+
+            // A marker travels with the folder even if it is renamed in Finder.
+            let marker = ".gossamer-\(shoot)"
+            let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey]
+            for child in try files.contentsOfDirectory(at: root, includingPropertiesForKeys: Array(keys))
+            {
+                guard let info = try? child.resourceValues(forKeys: keys), info.isDirectory == true,
+                    info.isSymbolicLink == false else { continue }
+                if files.fileExists(atPath: child.appending(path: marker).path) { return child }
+            }
+
+            let excluded = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/:"))
+            let title = (name ?? "").components(separatedBy: excluded).joined(separator: "-")
+                .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
+            guard !title.isEmpty, title.utf8.count <= 200,
+                !(title.lowercased().hasPrefix("shoot ") && UUID(uuidString: String(title.dropFirst(6))) != nil)
+            else
+            {
+                try directory(legacy)
+                return legacy
+            }
+
+            var candidate = root.appending(path: title)
+            var suffix = 2
+            while files.fileExists(atPath: candidate.path)
+            {
+                candidate = root.appending(path: "\(title) \(suffix)")
+                suffix += 1
+            }
+            try files.createDirectory(at: candidate, withIntermediateDirectories: false)
+            try Data().write(to: candidate.appending(path: marker), options: .withoutOverwriting)
+            return candidate
+        }
+    }
+
     static func directory(_ url: URL) throws
     {
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)

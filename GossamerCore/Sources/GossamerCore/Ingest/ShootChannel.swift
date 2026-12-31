@@ -31,6 +31,9 @@ final class ShootChannel: Sendable
     {
         let tls = NWProtocolTLS.Options()
         let options = tls.securityProtocolOptions
+        // Each connection must authenticate with the current receiver code.
+        sec_protocol_options_set_tls_resumption_enabled(options, false)
+        sec_protocol_options_set_tls_tickets_enabled(options, false)
         let key = Array(code.utf8).withUnsafeBytes { DispatchData(bytes: $0) }
         let identity = Array("Gossamer Ingest 1".utf8).withUnsafeBytes { DispatchData(bytes: $0) }
         sec_protocol_options_add_pre_shared_key(options, key as __DispatchData, identity as __DispatchData)

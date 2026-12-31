@@ -76,7 +76,10 @@ extension ShootTransferTests
         {
             try await ShootTransfer.send([movie], shoot: shoot, phone: phone, name: "Camera", to: endpoint, code: code) { _ in }
         }
-        do { try await send(ShootTransfer.newCode()); Issue.record("Accepted a different key") } catch {}
+        for _ in 0..<3
+        {
+            do { try await send(ShootTransfer.newCode()); Issue.record("Accepted a different key") } catch {}
+        }
         let folder = root.appending(path: "Shoot \(shoot)")
         try ShootStore.directory(folder)
         let partial = try ShootStore(folder, phone, ShootEntry(movie))
@@ -97,6 +100,25 @@ extension ShootTransferTests
 
 extension ShootTransferTests
 {
+    @Test func namedFoldersKeepShootIdentity() throws
+    {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try ShootStore.directory(root)
+        let first = UUID(), second = UUID()
+        let folder = try ShootStore.folder(in: root, shoot: first, name: "Timecode Test")
+        #expect(folder.lastPathComponent == "Timecode Test")
+        let retry = try ShootStore.folder(in: root, shoot: first, name: "New title")
+        #expect(retry.resolvingSymlinksInPath().path == folder.resolvingSymlinksInPath().path)
+        let duplicate = try ShootStore.folder(in: root, shoot: second, name: "Timecode Test")
+        #expect(duplicate.lastPathComponent == "Timecode Test 2")
+        let unsafe = try ShootStore.folder(in: root, shoot: UUID(), name: "../outside:folder")
+        #expect(unsafe.deletingLastPathComponent().standardizedFileURL.path == root.standardizedFileURL.path)
+        let legacy = UUID()
+        try ShootStore.directory(root.appending(path: "Shoot \(legacy)"))
+        #expect(try ShootStore.folder(in: root, shoot: legacy, name: "Old").lastPathComponent == "Shoot \(legacy)")
+    }
+
     @MainActor @Test func fourPhonesFiveTakes() async throws
     {
         let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
@@ -117,7 +139,7 @@ extension ShootTransferTests
                         try Data([UInt8(camera), UInt8(index)]).write(to: source)
                         return ShootMovie(take: take, number: index + 1, url: source)
                     }
-                    try await ShootTransfer.send(movies, shoot: shoot, phone: phone, name: "iPhone", to: endpoint, code: code) { _ in }
+                    try await ShootTransfer.send(movies, shoot: shoot, phone: phone, name: "iPhone", sessionName: "Timecode Test", to: endpoint, code: code) { _ in }
                 }
             }
             try await group.waitForAll()
@@ -126,7 +148,7 @@ extension ShootTransferTests
         {
             for (index, take) in takes.enumerated()
             {
-                let url = root.appending(path: "Shoot \(shoot)/Take \(index + 1) - \(take)/\(phone).mov")
+                let url = root.appending(path: "Timecode Test/Take \(index + 1) - \(take)/\(phone).mov")
                 #expect(try Data(contentsOf: url) == Data([UInt8(camera), UInt8(index)]))
             }
         }

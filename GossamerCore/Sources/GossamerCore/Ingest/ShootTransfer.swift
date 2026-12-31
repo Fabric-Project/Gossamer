@@ -8,6 +8,7 @@ struct ShootManifest: Codable, Sendable
     let name: String
     let movies: [ShootEntry]
     var pairing: UUID? = nil
+    var sessionName: String? = nil
 }
 
 public enum ShootTransfer
@@ -52,7 +53,7 @@ public enum ShootTransfer
     }
 
     public static func send(
-        _ movies: [ShootMovie], shoot: UUID, phone: UUID, name: String, to endpoint: NWEndpoint, code: String,
+        _ movies: [ShootMovie], shoot: UUID, phone: UUID, name: String, sessionName: String? = nil, to endpoint: NWEndpoint, code: String,
         progress: @escaping @Sendable (String) -> Void
     ) async throws
     {
@@ -65,7 +66,7 @@ public enum ShootTransfer
         defer { channel.close() }
         try await withTaskCancellationHandler {
             progress("Connecting…")
-            try await channel.send(ShootManifest(shoot: shoot, phone: phone, name: name, movies: entries))
+            try await channel.send(ShootManifest(shoot: shoot, phone: phone, name: name, movies: entries, sessionName: sessionName))
             for (movie, entry) in zip(movies, entries)
             {
                 let offset = try await channel.receive(Int64.self)
@@ -101,8 +102,7 @@ public enum ShootTransfer
     {
         guard !manifest.movies.isEmpty, manifest.name.utf8.count <= 512,
             Set(manifest.movies.map(\.take)).count == manifest.movies.count else { throw ShootError("Invalid shoot manifest.") }
-        let folder = root.appending(path: "Shoot \(manifest.shoot)")
-        try ShootStore.directory(folder)
+        let folder = try ShootStore.folder(in: root, shoot: manifest.shoot, name: manifest.sessionName)
         let index = folder.appending(path: "\(manifest.phone).json")
         try JSONEncoder().encode(manifest).write(to: index, options: .atomic)
         for entry in manifest.movies

@@ -2,7 +2,11 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>CFBundleDocumentTypes</key>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Receive original recordings from paired iPhones on the local network.</string>
+    <key>NSBonjourServices</key>
+    <array><string>_goss-ingest._tcp</string></array>
+    <key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>
 			<key>CFBundleTypeName</key>

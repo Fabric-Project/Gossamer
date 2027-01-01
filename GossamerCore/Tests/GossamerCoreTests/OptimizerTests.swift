@@ -66,8 +66,8 @@ import Testing
         #expect(stats[0].gradientSum > 0)
     }
 
-    /// Geometry, harmonics and motion after two steps
-    private func trained(degree: Int, motion: [Motion]?, collectsStatistics: Bool) throws -> [[Float]]
+    /// Geometry, harmonics and motion after some steps
+    private func trained(degree: Int, motion: [Motion]?, collectsStatistics: Bool, fade: Float = 1, steps: Int = 2) throws -> [[Float]]
     {
         let rasterizer = try Rasterizer(gpu: gpu)
         let loss = try Loss(gpu: gpu)
@@ -80,7 +80,7 @@ import Testing
         let target = try target(rasterizer, Self.cameras[0], settings)
         let rates = LearningRates(
             position: 1e-3, scale: 0.04, rotation: 0.004, opacity: 0.05, dc: 0.0025, rest: 6.5e-4, velocity: 0.01, time: 0.01, duration: 0.01)
-        for step in 1...2
+        for step in 1...steps
         {
             var passes = [
                 try rasterizer.encodeProjection(state.model, camera: Self.cameras[0], degree: degree, settings: settings, slot: 0, slots: 1)
@@ -91,8 +91,8 @@ import Testing
                 image: image, target: gpu.upload(target.rgba, as: "target"), width: 43, height: 35, weights: LossWeights(l1: 0.35, l2: 6, dssim: 0.65), slot: 0)
             _ = try rasterizer.encodeBackward(passes, imageGradients: [gradient])
             try optimizer.encodeStep(
-                state, passes: passes, rasterizer: rasterizer, step: step, rates: rates, penalties: Penalties(scale: 0, entropy: 0),
-                collectsStatistics: collectsStatistics)
+                state, passes: passes, rasterizer: rasterizer, step: step, rates: rates,
+                penalties: Penalties(scale: 0, entropy: 0, fade: fade), collectsStatistics: collectsStatistics)
         }
         try expectRightBoxes(rasterizer, state.model, settings)
         return [
@@ -138,6 +138,27 @@ import Testing
         let moved = try trained(degree: 1, motion: [Motion](repeating: motion, count: 40), collectsStatistics: true)[2]
         #expect((0..<40).contains { moved[$0 * Motion.floatCount] != 0.1 })
         #expect((0..<40).contains { moved[$0 * Motion.floatCount + 4] != 0 })
+    }
+
+    /// Whoever moves stays solid.
+    @Test func onlyStillSplatsFade() throws
+    {
+        let moving = Motion(velocity: [0.1, 0, 0], time: 0, logDuration: 0)
+        let motion = (0..<40).map { $0 % 2 == 0 ? Motion.still : moving }
+        let plain = try opacities(motion, fade: 1)
+        let faded = try opacities(motion, fade: 0.9)
+        for i in motion.indices
+        {
+            // The GPU adds up gradients in any order, so even the same step twice may round differently.
+            #expect(motion[i].isStill ? faded[i] < plain[i] - 0.1 : abs(faded[i] - plain[i]) <= 1e-5)
+        }
+    }
+
+    /// Opacity logits after one step
+    private func opacities(_ motion: [Motion], fade: Float) throws -> [Float]
+    {
+        let geometry = try trained(degree: 0, motion: motion, collectsStatistics: true, fade: fade, steps: 1)[0]
+        return motion.indices.map { geometry[$0 * Splat.floatCount + 10] }
     }
 
     private func target(_ rasterizer: Rasterizer, _ camera: Camera, _ settings: RenderSettings) throws -> Photo

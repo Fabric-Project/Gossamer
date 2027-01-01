@@ -5,12 +5,13 @@ import SwiftUI
 struct PhoneRow: View
 {
     let status: RigStatus
+    /// What it should have focused on
+    let aim: Aim?
 
     var body: some View
     {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Image(systemName: status.activity == .recording ? "record.circle" : "circle.fill").font(.system(size: 8))
-                .foregroundStyle(status.color)
+            ReadyMark(status: status, aim: aim)
             VStack(alignment: .leading, spacing: 0) {
                 Text(status.name).lineLimit(1).truncationMode(.middle)
                 if let concern = status.concern
@@ -20,6 +21,6 @@ struct PhoneRow: View
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(status.name), \(status.concern ?? status.activity.title)")
+        .accessibilityLabel("\(status.name), \(status.concern ?? (status.isSettling(for: aim) ? "Focusing" : status.activity.title))")
     }
 }

@@ -48,17 +48,29 @@ struct SessionView: View
         case .leading: ownSession
         case .following: joinedSession
         }
+        if model.part == .following
+        {
+            Section("Send Shoot to Mac") {
+                Toggle("Let the lead send my takes", isOn: $model.allowsTransfer)
+                    .disabled(model.sending)
+                Text("Only allow a trusted lead to choose where your original recordings go.")
+                if let status = model.transferStatus { Text(status) }
+                if model.sending { Button("Cancel My Transfer", role: .destructive, action: model.cancelTransfer) }
+            }
+        }
         if model.part != .alone, !model.phones.isEmpty
         {
             Section("Connected") {
                 ForEach(model.phones, id: \.id) { phone in
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
+                            ReadyMark(status: phone.status, aim: model.aim)
                             Text(phone.status.name)
                             Spacer()
-                            Text(phone.status.activity.title).foregroundStyle(phone.status.activity == .failed ? .red : .secondary)
+                            Text(phone.status.isSettling(for: model.aim) ? "Focusing" : phone.status.activity.title).foregroundStyle(phone.status.activity == .failed ? .red : .secondary)
                         }
                         Text(Self.details(phone.status)).font(.caption).foregroundStyle(.secondary)
+                        if let transfer = phone.status.transfer { Text(transfer).font(.caption) }
                         if let note = phone.status.note
                         {
                             Text(note).font(.caption).foregroundStyle(.orange)

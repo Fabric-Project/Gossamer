@@ -16,6 +16,7 @@ public final class MultipeerLink: NSObject, RigLink, @unchecked Sendable
     private let lock = NSLock()
     private var seen: [MCPeerID: Leader] = [:]
     /// The one to join, also again after a break
+    private var selectedPeer: MCPeerID?
     private var wanted: String?
     private var hears: (@Sendable (Data, String, Int64) -> Void)?, notes: (@Sendable ([String]) -> Void)?,
         finds: (@Sendable ([Leader]) -> Void)?
@@ -85,7 +86,7 @@ public final class MultipeerLink: NSObject, RigLink, @unchecked Sendable
 
     public func stop()
     {
-        lock.withLock { wanted = nil }
+        lock.withLock { wanted = nil; selectedPeer = nil }
         advertiser?.stopAdvertisingPeer()
         browser?.stopBrowsingForPeers()
         session.disconnect()
@@ -99,7 +100,7 @@ public final class MultipeerLink: NSObject, RigLink, @unchecked Sendable
 
     public func leave()
     {
-        lock.withLock { wanted = nil }
+        lock.withLock { wanted = nil; selectedPeer = nil }
         session.disconnect()
     }
 
@@ -110,6 +111,7 @@ public final class MultipeerLink: NSObject, RigLink, @unchecked Sendable
         {
             return
         }
+        lock.withLock { selectedPeer = peer }
         browser?.invitePeer(peer, to: session, withContext: nil, timeout: 10)
     }
 
@@ -189,6 +191,8 @@ extension MultipeerLink: MCSessionDelegate
     public func session(_ session: MCSession, didReceive data: Data, fromPeer peer: MCPeerID)
     {
         let now = hostNanoseconds()
+        // Only the leader this phone chose may give it recording or transfer instructions.
+        if role == .follower, !lock.withLock({ peer == selectedPeer }) { return }
         received?(data, peer.displayName, now)
     }
 

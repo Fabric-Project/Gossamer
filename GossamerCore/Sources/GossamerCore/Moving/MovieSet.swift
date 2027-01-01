@@ -17,6 +17,8 @@
         /// Seconds that all movies show.
         public let length: Double
         public let frameRates: [Double]
+        /// When the frames of each movie begin
+        let frames: [MovieFrames]
         public let clock: Clock
         /// Where each movie starts, for those with timecode
         let codes: [MovieTimecode?]
@@ -34,13 +36,19 @@
                 [nil] + (usesAllLenses ? CaptureFile.known(url)?.videos.dropFirst().map { $0 } ?? [] : [])
             }
             let own = movies.indices.flatMap { i in videos[i].map { _ in i } }
+            let tracks = videos.flatMap { $0 }
+            let frames = try concurrentMap(own.count) { i in
+                MovieFrames(movies[own[i]], track: tracks[i], length: read[own[i]].length, frameRate: read[own[i]].frameRate)
+            }
             try self.init(
-                own.map { movies[$0] }, tracks: videos.flatMap { $0 }, starts: own.map { starts[$0] }, lengths: own.map { read[$0].length },
-                frameRates: own.map { read[$0].frameRate }, clock: found, codes: own.map { read[$0].code }, nudges: own.map { _ in 0 })
+                own.map { movies[$0] }, tracks: tracks, starts: own.map { starts[$0] }, lengths: own.map { read[$0].length },
+                frameRates: own.map { read[$0].frameRate }, frames: frames, clock: found, codes: own.map { read[$0].code }, nudges: own.map { _ in 0 })
         }
 
-        init(_ movies: [URL], tracks: [CMPersistentTrackID?], starts: [Double], lengths: [Double], frameRates: [Double], clock: Clock, codes: [MovieTimecode?],
-            nudges: [Int]) throws
+        init(
+            _ movies: [URL], tracks: [CMPersistentTrackID?], starts: [Double], lengths: [Double], frameRates: [Double], frames: [MovieFrames],
+            clock: Clock, codes: [MovieTimecode?], nudges: [Int]
+        ) throws
         {
             let length = zip(lengths, starts).map { $0 - $1 }.min()!
             guard length > 0 else
@@ -53,6 +61,7 @@
             self.lengths = lengths
             self.length = length
             self.frameRates = frameRates
+            self.frames = frames
             self.clock = clock
             self.codes = codes
             self.nudges = nudges
@@ -95,11 +104,28 @@
             }
         }
 
-        /// The middle of a movie's nearest frame, so that rounding can't pick its neighbor
+        /// The middle of the frame of a movie that shows a moment
         func frameTime(_ movie: Int, _ seconds: Double) -> CMTime
         {
-            CMTime(
-                seconds: (((starts[movie] + seconds) * frameRates[movie]).rounded() + 0.5) / frameRates[movie], preferredTimescale: 600_000)
+            CMTime(seconds: frames[movie].middle(closestTo: starts[movie] + together(seconds)), preferredTimescale: 600_000)
+        }
+
+        /// The time within half a frame of a moment at which the cameras' frames begin closest together, for their shutters aren't in step. What is asked for
+        /// one frame after the other stays in order.
+        private func together(_ seconds: Double) -> Double
+        {
+            let reach = frames.map(\.interval).max()! / 2
+            let times = frames.indices.map { frames[$0].start(closestTo: starts[$0] + seconds) - starts[$0] }.filter { abs($0 - seconds) <= reach }
+            let spreads = times.map { time in
+                let begins = frames.indices.map { frames[$0].start(closestTo: starts[$0] + time) - starts[$0] }
+                return begins.max()! - begins.min()!
+            }
+            // Equal ones differ by rounding, and then the same camera should tell each time.
+            guard let least = spreads.min(), let best = spreads.firstIndex(where: { $0 < least + 1e-5 }) else
+            {
+                return seconds
+            }
+            return times[best]
         }
 
         /// Per pixel, the middle one of frames spread over the whole movie, without those that show people there.

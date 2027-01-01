@@ -23,8 +23,14 @@ public final class CaptureWriter
     /// Depth that is to be written, at most two seconds of it
     private var waiting: [CMSampleBuffer] = []
     private static let mostWaiting = 60
+    /// Sound that is to be written, and until when there is some in the movie
+    private var waitingSound: [CMSampleBuffer] = []
+    private var soundEnd: CMTime
+    private static let mostWaitingSound = 200
     /// Frames that the encoder was too busy for
     public private(set) var dropped = 0
+    /// Seconds of sound that never came, and are silent in the movie
+    public private(set) var silence = 0.0
     /// How many seconds have their timecode
     private var codes = 0
     public private(set) var frames = 0
@@ -38,6 +44,7 @@ public final class CaptureWriter
         writer.movieFragmentInterval = CMTime(value: 5, timescale: 1) // If the app dies, all but the last 5 s are saved.
         writer.metadata = try Self.metadata(setup.info)
         start = Self.time(setup.start, on: setup.clock)
+        soundEnd = start
         let (writer, start) = (writer, start)
         let add = { try Self.add($0, to: writer, from: start) }
         videos = try setup.info.lenses.indices.map { try add(Self.video(setup, lens: $0, writer)) }
@@ -173,6 +180,7 @@ public final class CaptureWriter
                 ("clock", clock)
             ]
         return "status \(writer.status.rawValue), \(frames) frames, \(dropped) dropped, "
+            + String(format: "%.0f ms of sound missing, ", silence * 1000)
             + all.compactMap { name, track in track.map { String(format: "\(name) %.3f s", ($0.next - start).seconds) } }.joined(
                 separator: ", ")
             + (writer.error.map { ", " + CaptureLog.describe($0) } ?? "")
@@ -181,7 +189,7 @@ public final class CaptureWriter
     /// Whether everything until the end arrived
     public var isComplete: Bool
     {
-        stop != nil && waiting.isEmpty && videos.allSatisfy(\.isDone) && depth?.isDone ?? true && sound?.isDone ?? true
+        stop != nil && waiting.isEmpty && waitingSound.isEmpty && videos.allSatisfy(\.isDone) && depth?.isDone ?? true && sound?.isDone ?? true
     }
     /// Whether nothing that arrives now would be left out
     var hasRoom: Bool { (videos + [sound].compactMap { $0 }).allSatisfy(\.input.isReadyForMoreMediaData) }
@@ -216,6 +224,7 @@ public final class CaptureWriter
     public func addVideo(_ sample: CMSampleBuffer, lens i: Int)
     {
         writeDepth() // It may have waited
+        writeSound()
         let time = CMSampleBufferGetPresentationTimeStamp(sample)
         guard takes(videos[i], time, until(time, rate: setup.frameRate)), videos[i].input.append(sample) else
         {
@@ -321,14 +330,46 @@ public final class CaptureWriter
     public func addSound(_ sample: CMSampleBuffer)
     {
         let time = CMSampleBufferGetPresentationTimeStamp(sample)
-        guard let sound, takes(sound, time, time + CMSampleBufferGetDuration(sample)) else
+        guard let sound, takes(sound, time, time + CMSampleBufferGetDuration(sample), waits: true) else
         {
             return
         }
-        // The writer cuts off what is before the start.
-        if sound.input.append(sample)
+        if waitingSound.count == Self.mostWaitingSound
         {
-            sound.next = max(time + CMSampleBufferGetDuration(sample), start) - CMTime(value: 10, timescale: Self.timescale)
+            waitingSound.removeFirst()
+            dropped += 1
+        }
+        waitingSound.append(sample)
+        sound.next = max(time + CMSampleBufferGetDuration(sample), start) - CMTime(value: 10, timescale: Self.timescale)
+        writeSound()
+    }
+
+    /// Sound that the writer has no room for waits, like depth.
+    private func writeSound()
+    {
+        guard let sound, !isFinishing, writer.status == .writing else
+        {
+            return
+        }
+        while let sample = waitingSound.first, sound.input.isReadyForMoreMediaData
+        {
+            let time = CMSampleBufferGetPresentationTimeStamp(sample)
+            if let quiet = Self.silence(from: soundEnd, to: time, like: sample)
+            {
+                guard sound.input.append(quiet) else
+                {
+                    return
+                }
+                silence += CMSampleBufferGetDuration(quiet).seconds
+                soundEnd = time
+                continue // There may be no more room.
+            }
+            // The writer cuts off what is before the start.
+            guard sound.input.append(waitingSound.removeFirst()) else
+            {
+                return
+            }
+            soundEnd = max(time + CMSampleBufferGetDuration(sample), start)
         }
     }
 
@@ -445,7 +486,8 @@ public final class CaptureWriter
         let end = stop ?? max(CMClockGetTime(setup.clock), start)
         flushMotion()
         writeDepth()
-        dropped += waiting.count
+        writeSound()
+        dropped += waiting.count + waitingSound.count
         isFinishing = true
         guard writer.status == .writing else
         {

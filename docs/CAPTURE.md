@@ -37,7 +37,7 @@ One `.mov` per phone and take. Other apps see an ordinary movie, for only the fi
 1. Wide video, HEVC. No frame reordering, a key frame every second, SDR, 0.8 bits per pixel: 66 Mbit/s at 1920 x 1440 and 30.
 2. Ultra wide or telephoto video, the same.
 3. LiDAR depth, `hdep`, unfiltered: unknown is NaN or 0.
-4. Sound.
+4. Sound. What never came is silent, so that the rest stays where it belongs.
 5. Timecode: the time of day by the main phone's clock, in 1/240 s, once a second. Gossamer lines movies up by it.
 6. Motion, 100 times a second: turning, acceleration, gravity and attitude.
 7. Lenses: focal length, center, exposure, ISO and focus of both, whenever they change.
@@ -258,6 +258,11 @@ Only sharp frames, spread along the way, are used rather than all. At 30 frames 
 - To measure another phone, start a debug build with `GOSSAMER_FORMATS=1`: `FormatProbe` prints every size and what each pair costs.
   `GOSSAMER_CAMERAS="3840x2160 3840x2160 30" GOSSAMER_RECORD=15` records with those sizes.
 - Stabilization is off, for it bends the picture. Focus, exposure and white balance are locked while recording.
+- A tap on the main picture focuses and exposes there once, and both stay until "Auto" is pressed. The second camera aims in the same direction. In a
+  session, only the phone that leads can do that, and the others aim at the middle of their own pictures: distances differ from phone to phone, and
+  `lensPosition` is no distance. The slider then makes all pictures up to 3 stops brighter or darker than each phone would.
+- A take waits up to 4 s until all phones have settled. If a camera that follows the scene still searches when a take is announced, it may go on until just
+  before the movie starts, and is locked then. It used to be locked at once.
 - The longest exposure can be 1/24 to 1/500 s, but never longer than a frame lasts.
 - Depth that comes before the writer is ready waits, instead of being dropped. A take from before that lacked 14% of its depth, one from after 2%.
 - Video has 0.8 bits per pixel, without a limit: 66 Mbit/s for a camera at 1920 x 1440 and 30, 199 at 3840 x 2160 and 30. It was 0.4 before, and
@@ -289,6 +294,10 @@ One phone leads, others join it. Messages say how things are, not what to do: "t
 repeats that every second, so a lost message or a phone that was away for a moment does no harm. A phone that loses the main one goes on
 recording until someone stops it.
 
+What to focus on is an `Aim` in the same message: another `id` means to focus again, another `bias` only changes exposure. Each phone's status has the
+aim it settled on, so a green check next to its name means that it is ready for a take, and a spinner that it isn't yet. Phones with an older app don't tell, and nobody waits for them.
+Followers only listen to the main phone, so it passes on to all how each of them is doing.
+
 Phones on their own look for sessions too, so that they can ask to join. The main phone makes known its name, the session's, and a number for each. A phone
 asks once per session, and never while it records. After a break it joins again by itself, also if the main phone or the session has another name now.
 
@@ -302,3 +311,30 @@ is called by its model and a number, such as "iPhone X 3F2A", until someone type
 The first take of two phones, an iPhone 14 Pro and an iPhone 17 Pro, 11 s: both have all 345 frames of both cameras, without gaps. By their sound, compared at
 48 kHz, their clocks agreed to 0.2 ms, though the second phone only vouched for 2 to 3 ms. Frames were 0.2 ms apart at the start and 0.9 ms at the end, which was luck:
 shutters aren't matched.
+
+An iPhone 14 Pro and an iPhone X filmed a screen with running timecode at 60 frames a second, 13.5 s, on 2026-12-31. How far each picture was between two
+frames of the timecode tells the time to about 2 ms, for the screen itself takes a while to change, and rolling shutters aren't corrected:
+
+- By the shared clock, the phones agreed to 1 ms on average, though the iPhone X only vouched for 2 ms.
+- By the first snap of fingers, their sound agreed to 1.1 ms.
+- No phone lost a color frame, and frames came within 0.05 ms of when they should. But the 14 Pro made 59.994 a second and the X 60.009, so their shutters
+  drift apart by 14 ms a minute. Each frame's time in the file accounts for that.
+- The iPhone X lost 52 ms of sound, and in other takes up to 166 ms. The writer closes such gaps, so later sound came too early. One older take was lined up
+  5 frames wrong by that. Gaps are now filled with silence, sound waits if the writer has no room, and the log says how much is missing. Gossamer trusts
+  the shared clock for phones of one take, whatever their sound says.
+
+## Send Shoot to Mac
+
+1. Open **File → Receive Shoot** in Gossamer on the Mac. Choose the destination folder and leave the receiver window open. Each start creates a fresh pairing code. The QR code appears immediately. **Reveal in Finder** selects the destination folder even before a transfer. Only show it to trusted people. Anyone who can read it can send files while this receiver is running.
+2. Capture shows an in-app notice when a receiver appears. Point the lead iPhone’s normal Gossamer camera at the QR code while idle and tap **Pair**. If several Macs are available, choose one in **Camera Roll** and tap **Scan with Camera**. You can also enter or paste the code in Camera Roll. “Paired” means the receiver proved it has the same key. The phone reconnects for the actual transfer. Start a session before recording, even for one phone. The pairing outlasts sleep and lost networks: Capture looks for the Mac again. It ends with **Unpair**, or when Capture quits. If the Mac stopped receiving meanwhile, it has a new code, so unpair and pair again.
+3. On each follower, choose **Join and Allow Sending** in the invitation, or enable **Session → Let the lead send my takes** after joining. Pairing with a Mac does not grant this permission. Enable it only for a trusted lead. Permission lasts for this session. The lead chooses the destination for all participating phones.
+4. After the last take finishes saving, open **Camera Roll** on the lead. Check the Mac and the sharing status next to each connected follower. Tap **Send Shoot to Mac** once.
+5. Keep Capture open on every phone. Check each phone's result on the lead and the verified counts on the Mac before ending the session. Four phones with five takes each should show five recordings from each of four cameras. A phone that missed a take or disconnected can have fewer. A disconnected phone does not receive commands.
+
+The active session includes movies saved locally since that phone started or joined the session. Ending the session, leaving, or restarting Capture clears this selection. Camera Roll sharing remains available for older recordings. Originals remain on each phone.
+
+The rig sends the receiver name and pairing key over its encrypted connection to opted-in followers. Each phone independently resolves the Mac's Bonjour service and sends its own files over a TLS connection with the pairing key. Allow local network access on all devices. The transport allows peer-to-peer Wi-Fi. A shared Wi-Fi network is the simplest setup. This workflow does not use AirDrop.
+
+The Mac names each new shoot folder after the lead’s session at first transfer (for example, **Timecode Test**). A different shoot with the same name gets a numeric suffix. Keep the hidden UUID marker so later transfers find the same folder. Existing **Shoot UUID** folders remain in use. Inside each folder the Mac writes a JSON manifest per phone and one folder per take number and UUID. Each movie is named by phone UUID so identical camera names do not collide. The manifests describe the expected files, including their sizes and SHA-256 digests. Only verified recordings receive a .mov extension. Files keep all original tracks and metadata.
+
+**Retrying.** If a transfer stops, choose the same folder and send again while the session is still active. Use the new code if the receiver restarted. The Mac resumes hidden partial files, verifies completed files and refuses to overwrite a conflicting recording. A checksum failure discards only the damaged partial. Send again to start that file from the beginning. Stop Receiving or close the receiver window to stop accepting connections.

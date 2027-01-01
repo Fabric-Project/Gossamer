@@ -8,9 +8,20 @@
         /// That of its start
         let code: MovieTimecode?
         let sound: [Float]
+        /// Which take of Gossamer Capture it belongs to
+        let take: UUID?
 
         /// The time of day at which it starts, in seconds
         var timecode: Double? { code?.start }
+
+        init(length: Double, frameRate: Double, code: MovieTimecode?, sound: [Float], take: UUID?)
+        {
+            self.length = length
+            self.frameRate = frameRate
+            self.code = code
+            self.sound = sound
+            self.take = take
+        }
 
         /// Reading the sound takes longest, so it can be left out.
         init(_ url: URL, hears: Bool = true) throws
@@ -37,6 +48,7 @@
             frameRate = Double(video.rate)
             code = codes.lazy.compactMap { Self.timecode(asset, $0, Double(video.rate)) }.first
             sound = try (hears ? sounds : nil).map { try Self.sound(asset, $0) } ?? []
+            take = CaptureFile.known(url)?.info.take
         }
 
         /// Where the movie starts, from its timecode track. Sony's own kind isn't one that macOS reads.

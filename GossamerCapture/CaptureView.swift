@@ -8,6 +8,7 @@ import simd
 struct CaptureView: View
 {
     @ObservedObject var model: CaptureModel
+    @Environment(\.scenePhase) private var phase
     @State private var showsSession = false
     @State private var showsCameraSettings = false
     /// Whether another view is up, or still on its way down
@@ -18,9 +19,14 @@ struct CaptureView: View
         ZStack {
             Color.black.ignoresSafeArea()
             CameraPreview(layers: model.camera.layers(isMain: true)).ignoresSafeArea().accessibilityLabel("Wide camera")
+                .onTapGesture { model.aim(at: $0) }
             if model.showsDepth
             {
                 DepthOverlay(live: model.live)
+            }
+            if let tapped = model.tapped, !model.isBusy
+            {
+                FocusMark(place: tapped, isAiming: model.isAiming)
             }
             if case .unavailable(let reason) = model.activity
             {
@@ -33,6 +39,11 @@ struct CaptureView: View
                         .background(.black.opacity(0.6), in: .capsule).transition(.opacity)
                 }
                 top
+                if let mac = model.detectedMac
+                {
+                    Button("Pair with \(mac)", action: model.pairDetectedMac)
+                        .buttonStyle(.borderedProminent)
+                }
                 Spacer()
                 if let text = model.problem ?? model.note
                 {
@@ -44,6 +55,12 @@ struct CaptureView: View
             .animation(.default, value: model.notice)
         }
         .task { await model.start() }
+        .onChange(of: phase) { new in
+            if new == .active
+            {
+                model.browseReceiversAgain()
+            }
+        }
         .sheet(isPresented: $showsSession, onDismiss: { isCovered = false }) {
             SessionView(model: model).presentationDetents([.medium, .large])
         }
@@ -73,7 +90,7 @@ struct CaptureView: View
         Button(action: openSession) {
             StatusPanel(
                 lens: model.cameras?.lenses.first, frameRate: model.cameras?.frameRate, notes: notes, session: model.summary,
-                phones: model.phones)
+                mac: model.macStatus, phones: model.phones, aim: model.aim)
         }
         .buttonStyle(.plain).accessibilityHint("Opens the session")
     }
@@ -134,6 +151,14 @@ struct CaptureView: View
             else if model.activity == .armed
             {
                 Text("Starting…").font(.title3)
+            }
+            else if model.isAwaitingFocus
+            {
+                Text("Focusing…").font(.title3)
+            }
+            else if model.canAim, let aim = model.aim
+            {
+                ExposureBar(model: model, bias: aim.bias)
             }
             HStack(spacing: 0) {
                 cameraRollButton.frame(maxWidth: .infinity, alignment: .leading)

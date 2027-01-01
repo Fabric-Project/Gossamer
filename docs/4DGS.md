@@ -437,6 +437,32 @@ Each camera gets a small turn and shift, learned along with the splats (`CameraP
 - **Photos gain next to nothing:** 0 dB on Truck, 0.07 on Stump and 0.09 on Bonsai, 2 runs each, and training takes 30% longer. COLMAP's cameras are
   good already. It stays off for photos.
 
+### Drop splats at random
+
+With few cameras, training pictures get better and better while views in between fall apart: splats learn to cover for each other from just those
+few places. So each view does without some splats, chosen at random each time, as in [DropGaussian](https://arxiv.org/abs/2504.00773) (CVPR
+2025). The share grows from 0 to its full size by the end. Cameras corrected in all rows, 3 runs (16 cameras: 2), performers / full frame:
+
+| Left out | Dance, 5 cameras | spidermen-01, 5 cameras | Joika, Take 5 | Dance, 16 cameras |
+|---|---|---|---|---|
+| None | 22.9 / 21.3 | 26.0 / 21.5 | 15.5 / 16.5 | 26.4 / 24.2 |
+| 20% | 22.7 / 21.0 | 26.5 / 22.4 | 16.2 / 17.4 | 26.4 / 24.3 |
+| **30% (now used)** | 23.1 / 21.2 | **26.5 / 22.6** | **16.3 / 17.6** | 26.3 / 24.3 |
+| SSIM, none → 30% | 0.783 → 0.785 | 0.770 → 0.787 | 0.739 → 0.768 | 0.829 → 0.833 |
+
+Photos, every nth of the training photos, 2 runs, PSNR:
+
+| | Truck | | | Stump | | | Bonsai | | |
+|---|---|---|---|---|---|---|---|---|---|
+| Photos | 219 | 55 | 22 | 109 | 28 | 11 | 255 | 64 | 26 |
+| None left out | 25.4 | 23.4 | 20.3 | 27.1 | 22.1 | 18.0 | 30.7 | 29.7 | 25.2 |
+| 20% | 25.2 | 23.7 | 20.7 | 27.1 | 22.8 | 18.7 | 30.2 | 29.6 | 25.7 |
+| 30% | | 23.7 | **20.7** | | **23.0** | **18.9** | | 29.5 | **25.7** |
+
+- **0.4 to 0.9 dB for all three scenes with 28 photos or fewer,** at no cost in time.
+- **With hundreds it costs up to 0.4 dB.** So it is only on with fewer than 50 cameras. All frames of a movie count as one camera. The thinned scenes still
+  start from points that COLMAP found in all photos, the same for every row.
+
 ## What to try, in order
 
 | | Idea | From | Why |

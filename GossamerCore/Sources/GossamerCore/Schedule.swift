@@ -102,6 +102,12 @@ struct Schedule: Sendable
         return refines || t < 0.1 ? 0 : 0.1 * pow(0.01, t)
     }
 
+    /// Dropout grows as splats get better at fitting single photos.
+    func dropoutShare(_ i: Int) -> Float
+    {
+        refines ? 1 : Float(i) / Float(iterations)
+    }
+
     /// Whether splats that no photo asks for fade by now, see `TrainingOptions.fade`.
     func fades(_ i: Int) -> Bool
     {

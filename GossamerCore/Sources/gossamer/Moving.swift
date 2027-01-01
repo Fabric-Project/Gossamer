@@ -5,7 +5,7 @@ import Metal
 private let movingUsage = """
     usage: gossamer moving <movies> --model model [--start 0] [--length 2] [--rate frames per second] [--size 1920|full] [--output splats.trigsbin]
                 [--steps 3000] [--density 0.5] [--degree 0-3] [--fade 0.997] [--depth 0.5] [--lidar off] [--seed 0] [--colors off] [--cameras folder] [--use-cameras folder] [--hold-out n,...] [--score clip folder] [--train off]
-                [--sync auto|sound|timecode|start] [--nudge 0,0,2,...] [--moving-cameras on] [--lenses all|first] [--adjust on|off]
+                [--sync auto|sound|timecode|start] [--nudge 0,0,2,...] [--moving-cameras on] [--lenses all|first] [--adjust on|off] [--dropout 0-0.9]
     Makes a moving splat of at least 3 movies of the same moment, whose cameras stand still. With
     --moving-cameras on, they may have moved, as phones in hands do. --start and --length are in seconds, from when
     the last movie starts. It uses all frames of the slowest movie, and as many of the others, or about --rate per second if that is less. --cameras saves the cameras, and
@@ -13,12 +13,14 @@ private let movingUsage = """
     all lenses of a phone. They still help to find the cameras. --lidar off leaves out the depth
     that Gossamer Capture recorded. --score compares renders with cameras that were held out.
     --sync start takes the first frames of all movies as the same moment. --nudge tells for each movie how many frames later than thought it
-    started. --adjust off leaves the cameras where they were found, instead of correcting them while training.
+    started. --adjust off leaves the cameras where they were found, instead of correcting them while training. --dropout is
+    the share of splats that each view does without while training.
     """
 
 private let movingOptions: Set<String> = [
     "--model", "--depth", "--lidar", "--start", "--length", "--rate", "--size", "--output", "--steps", "--density", "--degree", "--fade",
-    "--seed", "--colors", "--cameras", "--hold-out", "--score", "--train", "--sync", "--nudge", "--use-cameras", "--moving-cameras", "--lenses", "--adjust"
+    "--seed", "--colors", "--cameras", "--hold-out", "--score", "--train", "--sync", "--nudge", "--use-cameras", "--moving-cameras", "--lenses", "--adjust",
+    "--dropout"
 ]
 
 func makeMovingSplat(_ arguments: [String]) throws
@@ -136,6 +138,7 @@ private func movieSettings(_ values: [String: String]) -> MovieSettings
     settings.training.degree = values["--degree"].flatMap(Int.init) ?? settings.training.degree
     settings.training.fade = values["--fade"].flatMap(Float.init) ?? settings.training.fade
     settings.training.depth = values["--depth"].flatMap(Float.init) ?? settings.training.depth
+    settings.training.dropout = values["--dropout"].flatMap(Float.init)
     settings.training.seed = values["--seed"].flatMap(UInt64.init) ?? settings.training.seed
     settings.camerasMove = values["--moving-cameras"] == "on"
     if let adjust = values["--adjust"]

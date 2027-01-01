@@ -94,7 +94,7 @@ static bool projectSplat(constant Uniforms& u, Splat s, device const Rest& rest,
     float c01 = cross2(a[0], a[1]), c02 = cross2(a[0], a[2]), c12 = cross2(a[1], a[2]);
     float unfiltered = max(1e-6f, c01 * c01 + c02 * c02 + c12 * c12);
     Projected p;
-    p.opacity = min(sqrt(unfiltered / determinant) / (1 + exp(-s.opacityLogit)), kMaxAlpha);
+    p.opacity = min(sqrt(unfiltered / determinant) / (1 + exp(-s.opacityLogit)) / (1 - u.dropout), kMaxAlpha);
     p.mean = u.focal * v.t.xy / v.t.z + u.center;
     p.conic = float3(covariance.z, -covariance.y, covariance.x) / determinant;
     Footprint f;
@@ -149,6 +149,14 @@ kernel void boxSplats(device const Splat* splats [[buffer(0)]], device const Mot
     keepBox(boxes, i, splats[i], motion[i].logDuration);
 }
 
+/// Whether the view does without this splat. Even bits for any pair of numbers (PCG).
+static bool isDropped(constant Uniforms& u, uint i) {
+    if (u.dropout == 0) return false;
+    uint state = (i ^ u.seed) * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28) + 4)) ^ state) * 277803737u;
+    return float((word >> 22) ^ word) < u.dropout * 4294967296.0f;
+}
+
 kernel void projectSplats(constant Uniforms& u [[buffer(0)]], device const Splat* splats [[buffer(1)]],
                           device Projected* projected [[buffer(2)]], device uint* tileCounts [[buffer(3)]],
                           device uint* depthKeys [[buffer(4)]], device uint* order [[buffer(5)]],
@@ -164,7 +172,14 @@ kernel void projectSplats(constant Uniforms& u [[buffer(0)]], device const Splat
     }
     Splat splat = splats[i];
     if (kMoving) splat = moveSplat(u, splat, motion[i]).splat;
-    bool isVisible = projectSplat(u, splat, rest[i], projected[i], tileCounts[i], depthKeys[i]);
+    bool isVisible = false;
+    if (isDropped(u, i)) {
+        projected[i].opacity = 0;
+        tileCounts[i] = 0;
+        depthKeys[i] = 0xffffffff;
+    } else {
+        isVisible = projectSplat(u, splat, rest[i], projected[i], tileCounts[i], depthKeys[i]);
+    }
     uint count = simd_sum(uint(isVisible));
     if (simd_is_first()) atomic_fetch_add_explicit(&visible, count, memory_order_relaxed);
 }

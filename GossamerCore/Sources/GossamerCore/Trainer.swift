@@ -30,6 +30,8 @@ public final class Trainer
     /// How many splats to aim for, once known
     private var goal: Int?
     private let most: Int
+    /// See `TrainingOptions.dropout`.
+    private let dropout: Float
     /// How many there were after the last restructuring
     private var restructured = 0
     private var random: SeededRandom
@@ -95,6 +97,7 @@ public final class Trainer
                     pose: photos[i].pose ?? photos[i].source ?? i)
             }
         }
+        dropout = options.dropout(cameras: Set(targets.map { $0[0].pose! }).count)
         poses = options.adjustsCameras ? CameraPoses(targets.map { ($0[0].pose!, $0[0].camera) }, distance: radius) : nil
         // Parts of one photo share its exposure and colors.
         var whole: [Int: TrainingPhoto] = [:]
@@ -213,9 +216,12 @@ public final class Trainer
         readAhead(i + 1)
         let depth = depths.randomElement(using: &random).map { (target: posed($0.target), nearness: $0.nearness) }
         let slots = batch.count + (depth == nil ? 0 : 1)
+        var settings = options.renderSettings
+        settings.dropout = dropout * schedule.dropoutShare(i)
         var passes = try batch.enumerated().map { slot, target in
-            try rasterizer.encodeProjection(
-                state.model, camera: target.camera, degree: schedule.degree(i), settings: options.renderSettings, slot: slot, slots: slots)
+            settings.seed = settings.dropout > 0 ? UInt32.random(in: 0...UInt32.max, using: &random) : 0
+            return try rasterizer.encodeProjection(
+                state.model, camera: target.camera, degree: schedule.degree(i), settings: settings, slot: slot, slots: slots)
         }
         if let depth
         {

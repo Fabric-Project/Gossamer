@@ -17,6 +17,9 @@ public struct RenderSettings: Sendable
     var sliceLength = 512
     /// Above 0, shows this divided by depth in red, instead of colors.
     var nearness: Float = 0
+    /// The share of splats that are left out at random, which `seed` picks. The others get more opaque to make up for it.
+    var dropout: Float = 0
+    var seed: UInt32 = 0
 
     public init() {}
 }

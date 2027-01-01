@@ -13,6 +13,8 @@ struct ViewUniforms
     var sliceLength: UInt32
     var time: Float
     var nearness: Float
+    var dropout: Float
+    var seed: UInt32
 
     init(_ camera: Camera, settings: RenderSettings, splatCount: Int, degree: Int)
     {
@@ -31,6 +33,8 @@ struct ViewUniforms
         sliceLength = UInt32(settings.sliceLength)
         time = camera.time
         nearness = settings.nearness
+        dropout = settings.dropout
+        seed = settings.seed
         self.splatCount = UInt32(splatCount)
         pairCount = 0
         self.degree = UInt32(degree)

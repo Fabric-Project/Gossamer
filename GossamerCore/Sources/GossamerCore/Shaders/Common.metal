@@ -21,6 +21,8 @@ struct Uniforms {
     uint sliceLength;        // Longer tile lists are cut into slices of this many splats.
     float time;              // Seconds into the clip at which the photo was taken.
     float nearness;          // Above 0, a splat's color is (nearness / depth, 0, 0) instead of its own.
+    float dropout;           // The share of splats left out at random
+    uint seed;               // Which ones those are
 };
 
 struct Splat {

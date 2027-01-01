@@ -20,21 +20,28 @@
         /// `progress` runs from 0 to 1.
         func find(_ movies: MovieSet, rooms: [MovieSet.Room], _ progress: (Double) throws -> Void = { _ in }) throws -> Reconstruction
         {
-            // Lenses of one phone are too close to each other to tell how far away anything is, which this goes by.
+            // Lenses of one phone are too close to each other to tell how far away anything is, which this goes by. So the others follow once the
+            // first ones are found.
             let first = movies.movies.indices.filter { movies.tracks[$0] == nil }
-            var found = try findFirst(movies.only(first), rooms: first.map { rooms[$0] }, progress)
+            let others = movies.movies.indices.filter { movies.tracks[$0] != nil }
+            var (found, placed) = try findFirst(movies, first, rooms: rooms, others, progress)
+            let order = first + placed
             for i in found.shots.indices
             {
-                found.shots[i].photo = first[found.shots[i].photo]
+                found.shots[i].photo = order[found.shots[i].photo]
             }
-            found.leftOut = found.leftOut.map { LeftOut(photo: first[$0.photo], reason: $0.reason) }
-            found.leftOut += movies.movies.indices.filter { movies.tracks[$0] != nil }.map { LeftOut(photo: $0, reason: .unclear) }
+            found.leftOut = found.leftOut.map { LeftOut(photo: order[$0.photo], reason: $0.reason) }
+            found.leftOut += others.filter { !placed.contains($0) }.map { LeftOut(photo: $0, reason: .unclear) }
             return found
         }
 
-        /// The same, if each movie was filmed with one lens
-        private func findFirst(_ movies: MovieSet, rooms: [MovieSet.Room], _ progress: (Double) throws -> Void) throws -> Reconstruction
+        /// Goes by the first lens of each phone, then places the `others`. In the result, photos are the first ones, then those of the others that were
+        /// `placed`.
+        private func findFirst(
+            _ all: MovieSet, _ first: [Int], rooms: [MovieSet.Room], _ others: [Int], _ progress: (Double) throws -> Void
+        ) throws -> (found: Reconstruction, placed: [Int])
         {
+            let movies = try all.only(first)
             guard movies.movies.count >= 3 else
             {
                 throw GossamerError.scene("Gossamer needs at least 3 movies")
@@ -42,19 +49,83 @@
             timings = []
             log = []
             let gpu = refiner.gpu
-            let infos = rooms.map(\.info)
-            let photos = PhotoSet(infos, decoded: rooms.map(\.photo), processor: try ImageProcessor(gpu: gpu))
+            let infos = first.map { rooms[$0].info }
+            let photos = PhotoSet(infos, decoded: first.map { rooms[$0].photo }, processor: try ImageProcessor(gpu: gpu))
             let moments = try timed("moments") { try movies.moments(Self.moments, like: infos, device: gpu.device) }
             try progress(0.15)
             let candidates = try guessAll(photos, moments)
-            let features = try timed("features") { try findFeatures(photos, moments) }
+            var features = try timed("features") { try findFeatures(photos, moments) }
             try progress(0.4)
             let sizes = infos.indices.map { photos.size($0, longestSide: settings.matchingSize) }
             let starts = candidates.map { cameras in zip(cameras, sizes).map { $0.resized(width: $1.width, height: $1.height) } }
-            var solver = try FixedCameraRefiner(starts, features: features, gpu: gpu)
-            defer { log = [Self.describe(features)] + solver.log }
-            let found = try timed("cameras") { try solver.refine { try progress(0.4 + 0.6 * $0) } }
-            return try reconstruction(found, features[0], infos)
+            let focals = zip(first, sizes).map { movie, size in
+                toldLens(all, movie).map { Double($0.camera.resized(width: size.width, height: size.height).focal.x) }
+            }
+            var solver = try FixedCameraRefiner(starts, focals: focals, features: features, gpu: gpu)
+            defer { log = [Self.describe(features)] + solver.log + log }
+            var found = try timed("cameras") { try solver.refine { try progress(0.4 + 0.5 * $0) } }
+            let placed = try timed("second lenses") { try placeOthers(all, others, first, rooms, &found, &features) }
+            try progress(1)
+            return (try reconstruction(found, features[0], (first + placed).map { rooms[$0].info }), placed)
+        }
+
+        /// Adds the other lenses of each phone to what was found, if the phone says where they are. Returns those that could be placed.
+        private func placeOthers(
+            _ movies: MovieSet, _ others: [Int], _ first: [Int], _ rooms: [MovieSet.Room], _ found: inout FixedCameraRefiner.Result,
+            _ features: inout [[Features]]
+        ) throws -> [Int]
+        {
+            let known = others.filter { toldLens(movies, $0)?.offset != nil }
+            guard !known.isEmpty else
+            {
+                return []
+            }
+            let infos = known.map { rooms[$0].info }
+            let photos = PhotoSet(infos, decoded: known.map { rooms[$0].photo }, processor: try ImageProcessor(gpu: refiner.gpu))
+            let moments = try movies.only(known).moments(Self.moments, like: infos, device: refiner.gpu.device)
+            let own = try findFeatures(photos, moments)
+            let placer = FixedCameraRefiner.SecondLensPlacer(found, features: features)
+            var placed: [Int] = []
+            for (k, movie) in known.enumerated()
+            {
+                let size = photos.size(k, longestSide: settings.matchingSize)
+                let told = toldLens(movies, movie)!
+                let second = FixedCameraRefiner.SecondLens(
+                    first: first.firstIndex { movies.movies[$0] == movies.movies[movie] }!, offset: told.offset!,
+                    camera: told.camera.resized(width: size.width, height: size.height), features: own.map { $0[k] })
+                guard let (camera, distortion, seen, note) = try placer.place(second) else
+                {
+                    log.append("\(infos[k].movieName): too little in common with the other lenses")
+                    continue
+                }
+                log.append("\(infos[k].movieName): \(note)")
+                found.add(camera, distortion, seen)
+                for moment in features.indices
+                {
+                    features[moment].append(second.features[moment])
+                }
+                placed.append(movie)
+            }
+            return placed
+        }
+
+        /// How much one of a phone's lenses shows, and where it is, seen from the first one, as far as the phone says. The camera's place means nothing.
+        private func toldLens(_ movies: MovieSet, _ movie: Int) -> (camera: Camera, offset: LensOffset?)?
+        {
+            guard let file = CaptureFile.known(movies.movies[movie]),
+                let number = movies.tracks[movie].map({ file.videos.firstIndex(of: $0) }) ?? 0, number < file.info.lenses.count,
+                let focal = file.info.lenses[number].focal
+            else
+            {
+                return nil
+            }
+            let lens = file.info.lenses[number]
+            let isTurned = file.quarterTurns % 2 == 1
+            let (width, height) = isTurned ? (lens.height, lens.width) : (lens.width, lens.height)
+            let camera = Camera(
+                rotation: ([1, 0, 0], [0, 1, 0], [0, 0, 1]), translation: .zero, focal: isTurned ? [focal.y, focal.x] : focal,
+                center: [Float(width) / 2, Float(height) / 2], width: width, height: height)
+            return (camera, LensOffset(fromFirst: lens.fromFirst, quarterTurns: file.quarterTurns))
         }
 
         private func timed<Value>(_ part: String, _ body: () throws -> Value) rethrows -> Value

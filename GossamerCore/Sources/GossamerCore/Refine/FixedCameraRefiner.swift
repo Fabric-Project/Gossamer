@@ -10,15 +10,16 @@ import simd
 /// about above it is matched at several moments. Off the floor a third camera must agree, for about half of those matches are wrong.
 struct FixedCameraRefiner
 {
-    private let features: [[Features]], candidates: [[Camera]], matcher: LineMatcher
+    private let features: [[Features]], candidates: [[Camera]], matcher: LineMatcher, focals: [Double?]
     /// Where features are, per moment and camera
     private let pixels: [[[SIMD2<Double>]]]
     private(set) var log: [String] = []
 
     /// Every one of the `guesses` has all cameras, in pixels of the photos in which the features were found. Features are listed per moment
-    /// and camera.
-    init(_ guesses: [[Camera]], features: [[Features]], gpu: GPU) throws
+    /// and camera. `focals` are those that phones told, one per camera, in pixels of these photos.
+    init(_ guesses: [[Camera]], focals: [Double?]? = nil, features: [[Features]], gpu: GPU) throws
     {
+        self.focals = focals ?? guesses[0].map { _ in nil }
         candidates = guesses
         self.features = features
         pixels = features.map { $0.map { $0.positions.map { SIMD2<Double>($0) } } }
@@ -57,7 +58,7 @@ struct FixedCameraRefiner
 
     private func attempt(_ guess: Int, isQuick: Bool) -> Attempt
     {
-        Attempt(candidates[guess], features: features, pixels: pixels, matcher: matcher, isQuick: isQuick)
+        Attempt(candidates[guess], focals: focals, features: features, pixels: pixels, matcher: matcher, isQuick: isQuick)
     }
 
     /// How many matches off the floor agree with each guess

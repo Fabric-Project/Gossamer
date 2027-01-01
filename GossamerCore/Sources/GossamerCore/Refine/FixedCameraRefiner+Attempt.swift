@@ -20,9 +20,9 @@ extension FixedCameraRefiner
         private var matches: [[Match]] = [], plane: SIMD3<Double>?
         private(set) var log: [String] = []
 
-        init(_ cameras: [Camera], features: [[Features]], pixels: [[[SIMD2<Double>]]], matcher: LineMatcher, isQuick: Bool)
+        init(_ cameras: [Camera], focals: [Double?], features: [[Features]], pixels: [[[SIMD2<Double>]]], matcher: LineMatcher, isQuick: Bool)
         {
-            guess = Guess(cameras)
+            guess = Guess(cameras, focals: focals)
             views = Views(pairs: guess.pairs, pixels: pixels)
             self.features = features
             self.matcher = matcher

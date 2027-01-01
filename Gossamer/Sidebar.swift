@@ -126,7 +126,7 @@ struct Sidebar: View, SettingControls
                     imageSize
                     check(
                         "Cameras Moved", $session.camerasMove,
-                        session.camerasMove ? "Calculates the camera pose for every frame." : "Treats each camera as stationary, and uses only its first lens.",
+                        session.camerasMove ? "Calculates the camera pose for every frame." : "Treats each camera as stationary. A second lens is used if Gossamer Capture recorded where it is.",
                         "Turn this on if someone held the cameras, even if they tried to stand still. Leave it off for cameras on stands, which are found more exactly that way and may be farther apart. Movies of Gossamer Capture tell by themselves."
                     )
                     matching

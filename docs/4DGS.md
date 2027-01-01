@@ -482,7 +482,7 @@ What Gossamer did before and does now, without any settings. 3 runs each, perfor
 
 One phone in someone's hand used to make the whole take count as handheld. Now each camera is judged alone, and by its pictures: 7 of them
 are compared, and most of what a camera on a stand sees stays in place. Of 59 movies of phones, those in hands had at most 1% of it in place,
-and those on stands at least 29%. Going by the phone's turn alone, two that drifted by less than 6° had counted as standing.
+and those on stands at least 35%. Going by the phone's turn alone, two that drifted by less than 6° had counted as standing.
 
 In a mixed take, a camera that stood still is placed by 4 frames instead of every second one, keeps one place, and shows what differs from
 its empty room. Against `main` before this, one camera held out, 1 s, 1,000 steps, one run each, full frame, not aligned:

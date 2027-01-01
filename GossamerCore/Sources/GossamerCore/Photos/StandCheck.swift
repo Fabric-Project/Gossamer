@@ -14,7 +14,7 @@ enum StandCheck
     private static let leastLikeness: Float = 0.8
     private static let fewestTiles = 20
     /// So many of the tiles have to stay in place in all but one of the pictures.
-    /// Of 59 movies of phones, those in hands had 1% at most, and those on stands 29% or more.
+    /// Of 59 movies of phones, those in hands had 1% at most, and those on stands 35% or more.
     private static let leastShare: Float = 0.12
 
     struct Picture

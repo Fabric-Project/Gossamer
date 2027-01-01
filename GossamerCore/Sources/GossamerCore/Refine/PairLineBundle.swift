@@ -39,6 +39,6 @@ struct PairLineBundle
         let backY = yz + simd_muladd(yy, v, yx * u)
         let distance = u * lineX + v * lineY + lineZ
         let lengths = lineX * lineX + lineY * lineY + backX * backX + backY * backY
-        return distance / simd_max(lengths, SIMD8(repeating: 1e-30)).squareRoot() * focal
+        return distance / simd_max(lengths, SIMD8(repeating: 1e-30)).squareRoot() * (focal / scale)
     }
 }

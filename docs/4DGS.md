@@ -498,8 +498,23 @@ So it is quicker, and about as good. Differences this small are within what two 
 - **Recorded focal lengths** now also start cameras that moved. That changed little: +0.1 and +0.4 dB.
 - **A phone's two lenses** aren't tied to each other when it moves. They were found within 0.4° of what the phone says anyway.
 - **Clocks:** training learns how far they are off, unless all movies are from one take of Gossamer Capture. Spidermen won 0.2 to 0.3 dB and
-  apt-dance-01 nothing. It is no cure for movies that are badly lined up: of one frame's shift that we made on purpose, it found a few ms.
+  apt-dance-01 nothing. Movies that are badly lined up it only partly corrects: of a shift of one frame (33 ms) that we made on purpose, it found
+  12 ms in 3,000 steps. Depth now moves along with the clocks, which changed neither that nor the scores.
 - **Not tested:** phones of Gossamer Capture together with other cameras. We have no such take.
+
+**Held-out views of takes with moving cameras used to score too well.** The cameras held out still took part in measuring depth, and in dropping
+depth that others contradict. They don't anymore, so scores from before, the table above included, can't be compared with newer ones. Camera
+positions are still found with all movies. Same settings as above, mean of 3 seeds, performers / full frame:
+
+| Held out | With the leak | Without |
+|---|---|---|
+| Studio Take 4, movie 4 | 19.71 / 14.35 dB | 19.54 / 14.36 dB |
+| Take 5, movie 1 | 15.83 / 16.70 dB | 11.91 / 13.90 dB |
+| Take 5, movie 2 | 16.08 / 12.39 dB | 14.85 / 12.20 dB |
+
+"Without" also has the change to clocks and depth. With clocks off, one run each, Take 5's movie 1 still lost 2.2 / 2.0 dB. Without the held-out
+camera, fewer wrong depths are dropped there: training starts from 496,000 points of depth instead of 346,000. Trainings that hold out none are
+not affected.
 
 ### Tried without gain
 

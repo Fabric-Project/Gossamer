@@ -485,6 +485,7 @@ enum Movie
             {
                 generator.maximumSize = CGSize(width: longestSide, height: longestSide)
             }
+            let own = track == nil ? nil : try await AVURLAsset(url: url).loadTracks(withMediaType: .video).first { $0.trackID == track }
             var found: [CMTime: Read<Value>] = [:]
             // It leaves out times that come twice, and may answer in another order.
             for await result in generator.images(for: Array(Set(times)).sorted())
@@ -494,7 +495,8 @@ enum Movie
                 {
                     break
                 }
-                found[asked] = Read(value: try body(image), start: actual.seconds)
+                let start: Double? = if let own { try await MovieFrames.start(at: asked, own) } else { nil }
+                found[asked] = Read(value: try body(image), start: start ?? actual.seconds)
             }
             return found
         }

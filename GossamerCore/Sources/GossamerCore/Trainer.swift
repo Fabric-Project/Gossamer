@@ -44,6 +44,10 @@ public final class Trainer
     let poseSlopes: PoseSlopes
     /// The groups of the photos that the GPU works on
     private var lastPoses: [Int] = []
+    /// If `learnsTiming`, and there are clocks to compare
+    private(set) var timing: CameraTiming?
+    /// The clock of each photo that the GPU works on
+    private var lastClocks: [Int?] = []
     private let fisheyeLenses: Set<Int>
     private var controllers: [Int: PPISPController] = [:]
     private var lensNumbers: [PhotoInfo.Lens: Int] = [:]
@@ -94,7 +98,7 @@ public final class Trainer
                     photo: photos[i].source ?? i, lens: photos[i].lens, exposure: photos[i].exposure, camera: camera,
                     pixels: picture.pixels,
                     part: photos[i].fisheye.map { PPISP.Part(camera, $0.side, of: $0.lens) } ?? PPISP.Part(),
-                    pose: photos[i].pose ?? photos[i].source ?? i)
+                    pose: photos[i].pose ?? photos[i].source ?? i, clock: photos[i].clock)
             }
         }
         dropout = options.dropout(cameras: Set(targets.map { $0[0].pose! }).count)
@@ -212,7 +216,7 @@ public final class Trainer
     private func step(_ i: Int) throws
     {
         let level = schedule.downscale(i).trailingZeroBitCount
-        let batch = try nextBatch(schedule.batch(i)).map { try posed(targets[$0][level]).loaded() }
+        let batch = try nextBatch(schedule.batch(i)).map { try timed(posed(targets[$0][level])).loaded() }
         readAhead(i + 1)
         let depth = depths.randomElement(using: &random).map { (target: posed($0.target), nearness: $0.nearness) }
         let slots = batch.count + (depth == nil ? 0 : 1)
@@ -230,6 +234,7 @@ public final class Trainer
         try gpu.commit(wait: true)
         noteLoss()
         try updatePoses(i, next: batch)
+        let timeSlopes = try updateTiming(i, next: batch)
         lastBatch = batch.count
         cameras?.update(rate: schedule.cameraRate(i))
         for slot in batch.indices
@@ -263,7 +268,8 @@ public final class Trainer
         }
         try optimizer.encodeStep(
             state, passes: passes, rasterizer: rasterizer, step: stepsDone + i, rates: schedule.rates(i, radius: radius),
-            penalties: penalties, collectsStatistics: schedule.collectsDensityStatistics(i))
+            penalties: penalties, collectsStatistics: schedule.collectsDensityStatistics(i),
+            timeSlopes: timeSlopes)
         if let averages
         {
             try optimizer.encodeAverages(state.model, into: averages, decay: schedule.averagingDecay)
@@ -306,6 +312,43 @@ public final class Trainer
         let slopes = try poseSlopes.read(lastPoses.count)
         poses!.update(Array(zip(lastPoses, slopes)).map { (group: $0, slope: $1) }, rate: schedule.poseRate(i))
         lastPoses = next.map { $0.pose! }
+    }
+
+    // MARK: Timing
+
+    /// Compares the clocks from now on, if there are at least two. None is believed to be off by more than `limit` seconds.
+    func learnTiming(limit: Double)
+    {
+        let clocks = Set(targets.compactMap { $0[0].clock })
+        timing = options.learnsTiming == true && clocks.count > 1 ? CameraTiming(clocks: clocks.max()! + 1, limit: limit) : nil
+    }
+
+    /// The same, but taken when its clock is now believed to have taken it
+    private func timed(_ target: Target) -> Target
+    {
+        guard let timing, let clock = target.clock else
+        {
+            return target
+        }
+        var target = target
+        target.camera.time += Float(timing.delays[clock])
+        return target
+    }
+
+    /// Learns from the batch before, and returns where to add up the slopes of the `next` one. The GPU must be idle.
+    private func updateTiming(_ i: Int, next: [Target]) throws -> MTLBuffer?
+    {
+        guard timing != nil else
+        {
+            return nil
+        }
+        let buffer = try gpu.buffer("timeSlopes", length: 16 * 4)
+        let slopes = buffer.contents().assumingMemoryBound(to: Float.self)
+        let found = lastClocks.enumerated().compactMap { k, clock in clock.map { (clock: $0, slope: Double(slopes[k])) } }
+        timing!.update(found, rate: schedule.timingRate(i))
+        slopes.update(repeating: 0, count: 16)
+        lastClocks = next.map(\.clock)
+        return buffer
     }
 
     /// Compares an image with its photo. Returns how each of its pixels should change.
@@ -473,7 +516,7 @@ public final class Trainer
         let count = min(limit, targets.count)
         return try (0..<count).reduce(0) { sum, i in
             try check()
-            let target = posed(targets[i * targets.count / count][0])
+            let target = timed(posed(targets[i * targets.count / count][0]))
             return try sum
                 + autoreleasepool {
                     try psnr(target.pixels.buffer(), target.camera, cameras?.settings(photo: target.photo, lens: target.lens), target.part)

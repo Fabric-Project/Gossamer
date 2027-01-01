@@ -478,7 +478,34 @@ What Gossamer did before and does now, without any settings. 3 runs each, perfor
 - **The dance loses 0.1 to 0.3 dB,** about as much as its runs differ, though its walls look cleaner too.
 - What stays: blurred fur and limbs where phones are far apart, and smears where only one camera looks. Those need more cameras.
 
+### Each camera by itself
+
+One phone in someone's hand used to make the whole take count as handheld. Now each camera is judged alone, and by its pictures: 7 of them
+are compared, and most of what a camera on a stand sees stays in place. Of 59 movies of phones, those in hands had at most 1% of it in place,
+and those on stands at least 35%. Going by the phone's turn alone, two that drifted by less than 6° had counted as standing.
+
+In a mixed take, a camera that stood still is placed by 4 frames instead of every second one, keeps one place, and shows what differs from
+its empty room. Against `main` before this, one camera held out, 1 s, 1,000 steps, one run each, full frame, not aligned:
+
+| | Cameras found in | Held-out view |
+|---|---|---|
+| Studio Take 4, 1 of 4 phones in a hand | 21 → 13 s | 14.16 → 14.26 dB |
+| Studio Take 2, 1 of 4 phones in a hand | 21 → 13 s | 13.68 → 13.82 dB |
+| Bed, all 4 in hands | 26 → 26 s | 21.04 → 20.82 dB |
+
+So it is quicker, and about as good. Differences this small are within what two runs of the same differ by.
+
+- **Recorded focal lengths** now also start cameras that moved. That changed little: +0.1 and +0.4 dB.
+- **A phone's two lenses** aren't tied to each other when it moves. They were found within 0.4° of what the phone says anyway.
+- **Clocks:** training learns how far they are off, unless all movies are from one take of Gossamer Capture. Spidermen won 0.2 to 0.3 dB and
+  apt-dance-01 nothing. It is no cure for movies that are badly lined up: of one frame's shift that we made on purpose, it found a few ms.
+- **Not tested:** phones of Gossamer Capture together with other cameras. We have no such take.
+
 ### Tried without gain
+
+- **What moves between moments, for takes where all cameras stand.** People alone are looked for there once most cameras see some, so animals
+  are missed. Comparing moments as in mixed takes won 0.3 to 0.7 dB on spidermen, but lost 1 dB on one camera of apt-dance-01, with both of two
+  seeds.
 
 Same test, cameras corrected, 2 runs unless it says otherwise. Performers / full frame in dB. The code is not in Gossamer.
 

@@ -673,7 +673,7 @@ import UniformTypeIdentifiers
         unreadable = []
         clipStart = 0
         clipLength = min(2, max(set.length, 0.1))
-        camerasMove = draft.check?.turned.isEmpty == false
+        camerasMove = draft.check?.moved.isEmpty == false
         accept()
         reopen()
     }

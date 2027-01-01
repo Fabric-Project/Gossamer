@@ -44,6 +44,15 @@ public struct CameraPath: Sendable
             })
     }
 
+    /// Whether the camera stood still all along
+    var isStanding: Bool { places.count == 1 }
+
+    /// The same as if it had stood still, in the middle of all places
+    func standing() -> CameraPath
+    {
+        places.isEmpty ? self : CameraPath([Self.mean(places.map { ($0, 1) }, at: places[0].seconds)])
+    }
+
     private static func mean(_ places: [(place: Place, weight: Float)], at seconds: Double) -> Place
     {
         let first = places.max { $0.weight < $1.weight }!.place

@@ -1,7 +1,7 @@
 import AVFoundation
 import simd
 
-/// What a movie's header says. Reads no frames and no sound, so it's quick.
+/// What a movie's header and a few of its frames say. Reads no sound, so it's quick.
 public struct MovieFacts: Sendable
 {
     public let url: URL
@@ -12,8 +12,8 @@ public struct MovieFacts: Sendable
     public let hasSound, hasTimecode: Bool
     /// If Gossamer Capture made it
     public let capture: CaptureFile?
-    /// Whether the phone turned while it filmed. Nil if the movie doesn't tell.
-    public let hasTurned: Bool?
+    /// Whether the camera moved while it filmed. Nil if nothing tells.
+    public let hasMoved: Bool?
 
     /// In radians. Stands and hands on them shake a little.
     private static let leastTurn: Float = 0.1
@@ -45,7 +45,19 @@ public struct MovieFacts: Sendable
         hasSound = kinds.contains(.audio)
         hasTimecode = kinds.contains(.timecode)
         capture = CaptureFile.known(url)
-        hasTurned = capture.flatMap(Self.hasTurned)
+        hasMoved = Self.hasMoved(url, capture, length: video.length)
+    }
+
+    /// Phones know if they turned far. Pictures also show if a camera turned a little or slid, no matter who made it.
+    static func hasMoved(_ url: URL, _ capture: CaptureFile?, length: Double) -> Bool?
+    {
+        let hasTurned = capture.flatMap(hasTurned)
+        if hasTurned == true
+        {
+            return true
+        }
+        let stood = (try? StandCheck.pictures(url, track: nil, length: length)).flatMap(StandCheck.stood)
+        return stood.map { !$0 } ?? hasTurned
     }
 
     private static func hasTurned(_ file: CaptureFile) -> Bool?

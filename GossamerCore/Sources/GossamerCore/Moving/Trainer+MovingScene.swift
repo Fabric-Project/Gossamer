@@ -24,6 +24,7 @@ extension Trainer
     {
         let (splats, motion) = scene.start()
         try self.init(gpu: gpu, photos: photos, splats: splats, motion: motion, depths: depths, options: options)
+        learnTiming(limit: 1 / scene.frameRate)
         // From half a frame to longer than the scene
         // With few cameras, a splat can grow into a sheet across the whole scene that no training camera minds.
         state.longestScale = ColmapScene.radius(of: photos.map(\.camera))

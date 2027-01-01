@@ -112,6 +112,8 @@
             for i in shots.indices
             {
                 let size = size(i, settings.longestSide)
+                // All lenses of a phone share a clock.
+                let clock = movies.movies.firstIndex(of: movies.movies[shots[i].photo])
                 for (k, image) in try corrected(i, batch.read[i].map(\.photo), size, frames: Array(batch.range)).enumerated()
                 {
                     let frame = batch.range.lowerBound + k
@@ -119,7 +121,9 @@
                     camera.time = time(batch, i, k)
                     if i < used
                     {
-                        photos.append(TrainingPhoto(image: image, camera: camera, lens: i, gain: place(i, frame)?.gain ?? shots[i].gain, pose: i))
+                        photos.append(
+                            TrainingPhoto(
+                                image: image, camera: camera, lens: i, clock: clock, gain: place(i, frame)?.gain ?? shots[i].gain, pose: i))
                     }
                     else
                     {

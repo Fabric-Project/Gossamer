@@ -42,7 +42,7 @@ extension CameraRefinement
         }
         // Each round starts where the last one ended, so only the last needs to settle.
         try solve(Array(Self.exactRounds.dropLast()), until: 1e-3, shifts: true, share: 0.88...0.95)
-        try solve(Array(Self.exactRounds.suffix(1)), until: 1e-5, shifts: true, share: 0.95...1)
+        try solve(Array(Self.exactRounds.suffix(1)), until: 1e-5, shifts: true, usesAllPoints: true, share: 0.95...1)
         logTurns()
         // The phone knows where parts are that see too little of each other.
         let dropped = try release(limit: 2, keepsGroups: isPosed || keepsGroups)

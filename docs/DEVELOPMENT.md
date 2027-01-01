@@ -101,7 +101,8 @@ cd GossamerCore && swift run -c release gossamer-train ../../Data/tandt_db/tandt
    The details are spread over the whole photo, or a busy texture would take them all.
 4. A last solve finds the cameras, points, each lens's focal lengths and distortion, and where each photo is centered, because phones
    shift their crop (bundle adjustment). Photos that are not firmly tied to the largest set are taken back, and placed again from
-   what is left.
+   what is left. From 50 photos on, all solves but the very last go by about 200 points per photo, those that the most photos
+   see, and at least 10 per two photos that share any.
 5. The photos are straightened where a lens bends by more than half a pixel, and training starts.
 
 VGGT-μ sees photos 256 pixels long, and its cameras are 0.5 to 1.3° off (median). The solve corrects them.

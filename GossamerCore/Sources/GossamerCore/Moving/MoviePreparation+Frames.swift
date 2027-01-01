@@ -119,7 +119,7 @@
                     camera.time = time(batch, i, k)
                     if i < used
                     {
-                        photos.append(TrainingPhoto(image: image, camera: camera, lens: i, gain: place(i, frame)?.gain ?? shots[i].gain))
+                        photos.append(TrainingPhoto(image: image, camera: camera, lens: i, gain: place(i, frame)?.gain ?? shots[i].gain, pose: i))
                     }
                     else
                     {
@@ -142,7 +142,12 @@
                     return (picture: pictures[i][k], camera: camera)
                 }
                 frameTimes.append((0..<used).map { batch.read[$0][place].start })
-                frameMaps.append(try depth(views))
+                var maps = try depth(views)
+                for i in maps.indices
+                {
+                    maps[i].pose = i
+                }
+                frameMaps.append(maps)
                 if !paths.isEmpty
                 {
                     framePictures.append(views.map(\.picture))

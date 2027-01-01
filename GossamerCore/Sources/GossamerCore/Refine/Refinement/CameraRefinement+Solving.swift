@@ -33,28 +33,37 @@ extension CameraRefinement
         lap("first solve")
     }
 
-    /// Solves for all placed cameras and their points, once per round.
-    func solve(_ rounds: [Round], iterations: Int = 30, until: Double = 1e-4, shifts: Bool = false, share: ClosedRange<Double>) throws
+    /// Solves for all placed cameras, once per round. Without `usesAllPoints`, it goes by the points seen in the most photos. That takes a fraction of
+    /// the time, and is close enough to start the last solve from.
+    func solve(
+        _ rounds: [Round], iterations: Int = 30, until: Double = 1e-4, shifts: Bool = false, usesAllPoints: Bool = false,
+        share: ClosedRange<Double>
+    ) throws
     {
         let length = (share.upperBound - share.lowerBound) / Double(rounds.count)
         for (index, round) in rounds.enumerated()
         {
-            try solve(round, iterations: iterations, until: until, shifts: shifts) { done in
+            try solve(round, iterations: iterations, until: until, shifts: shifts, usesAllPoints: usesAllPoints) { done in
                 try self.progress(share.lowerBound + length * (Double(index) + done))
             }
         }
     }
 
-    private func solve(_ round: Round, iterations: Int, until: Double, shifts: Bool, progress: (Double) throws -> Void) throws
+    private func solve(
+        _ round: Round, iterations: Int, until: Double, shifts: Bool, usesAllPoints: Bool, progress: (Double) throws -> Void
+    ) throws
     {
         let placed = cameras.indices.filter { cameras[$0] != nil }
-        let solved = CameraRefiner.useful(try CameraRefiner.triangulate(tracks, cameras, limit: round.limit).compactMap { $0 })
-        guard solved.count >= 50 else
+        let useful = CameraRefiner.useful(try CameraRefiner.triangulate(tracks, cameras, limit: round.limit).compactMap { $0 })
+        guard useful.count >= 50 else
         {
             throw GossamerError.scene(
                 "Gossamer couldn't work out where these photos were taken. Take more of them, with a small step between one and the next, so that each shows most of what the one before does"
             )
         }
+        // Few photos are solved quickly anyway, and need every point that holds them together.
+        let usesAllPoints = usesAllPoints || placed.count < Self.manyPhotos
+        let solved = usesAllPoints ? useful : CameraRefiner.leading(useful)
         let numbering = SolverNumbering(placed: placed, photoCount: cameras.count, groupOf: layout.groupOf) { fisheyes[$0] != nil }
         var solver = makeSolver(solved, numbering, shifts: shifts)
         try solver.solve(scale: round.scale, iterations: iterations, until: until, progress: progress)
@@ -66,8 +75,9 @@ extension CameraRefinement
         updateTemplates()
         try straighten()
         moveTracks()
-        let positions = solver.points
-        points = try concurrentElements(solved.count) { .init(position: positions[$0], color: Self.meanColor(solved[$0].0)) }
+        // Whoever watches sees all points, those left out of this solve where they were before it.
+        let positions = usesAllPoints ? solver.points : useful.map(\.1)
+        points = try concurrentElements(useful.count) { .init(position: positions[$0], color: Self.meanColor(useful[$0].0)) }
         watch?(cameras, points)
         logSolve(round, placed, solved.map(\.0))
     }

@@ -12,6 +12,8 @@ extension Trainer
         var camera: Camera
         var pixels: TargetPixels
         var part = PPISP.Part()
+        /// Which of `CameraPoses` it goes by
+        var pose: Int?
 
         /// The same with its pixels in memory
         func loaded() throws -> Target

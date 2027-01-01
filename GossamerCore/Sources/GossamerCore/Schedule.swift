@@ -95,6 +95,19 @@ struct Schedule: Sendable
         return 0.01 * min(1, 0.01 + t * 60) * pow(0.01, t)
     }
 
+    /// For `CameraPoses`, in pixels. Before a tenth of all steps, splats haven't found their places yet. When going on, cameras stay where they are.
+    func poseRate(_ i: Int) -> Double
+    {
+        let t = Double(i) / Double(iterations)
+        return refines || t < 0.1 ? 0 : 0.1 * pow(0.01, t)
+    }
+
+    /// Dropout grows as splats get better at fitting single photos.
+    func dropoutShare(_ i: Int) -> Float
+    {
+        refines ? 1 : Float(i) / Float(iterations)
+    }
+
     /// Whether splats that no photo asks for fade by now, see `TrainingOptions.fade`.
     func fades(_ i: Int) -> Bool
     {

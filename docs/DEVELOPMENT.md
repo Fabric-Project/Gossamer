@@ -101,7 +101,8 @@ cd GossamerCore && swift run -c release gossamer-train ../../Data/tandt_db/tandt
    The details are spread over the whole photo, or a busy texture would take them all.
 4. A last solve finds the cameras, points, each lens's focal lengths and distortion, and where each photo is centered, because phones
    shift their crop (bundle adjustment). Photos that are not firmly tied to the largest set are taken back, and placed again from
-   what is left.
+   what is left. From 50 photos on, all solves but the very last go by about 200 points per photo, those that the most photos
+   see, and at least 10 per two photos that share any.
 5. The photos are straightened where a lens bends by more than half a pixel, and training starts.
 
 VGGT-μ sees photos 256 pixels long, and its cameras are 0.5 to 1.3° off (median). The solve corrects them.
@@ -161,7 +162,8 @@ works is in the [design](4DGS-DESIGN.md), and what it reaches in the [research](
   placed as many photos as Balanced, or more, on all scenes tried.
 - **Pose Retry:** how often to try again with photos that could not be tied to the rest. It takes no time if there are none.
 - **Training Steps:** usually 4 per photo, and always 1,000 to 10,000 in all. Moving splats use 12.5 per frame, and up to
-  20,000 in all at 60 frames per second, in proportion to the frame rate above 30.
+  20,000 in all at 60 frames per second, in proportion to the frame rate above 30. With few cameras, more steps can make views in between
+  [worse](4DGS.md#tried-without-gain).
 - **Color Detail:** how much colors may change with the direction one looks from (spherical harmonics of degree 0 to 3). Files get
   73%, 58% and 34% smaller at 0, 1 and 2.
 - **Splat Density:** from a quarter to four times the splats that the scene asks for.

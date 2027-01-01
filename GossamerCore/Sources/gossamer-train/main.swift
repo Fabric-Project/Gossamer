@@ -11,7 +11,7 @@ func fail(_ message: String) -> Never
 }
 
 let usage =
-    "usage: gossamer-train <scene folder> [--images images] [--dssim 1] [--coverage 0.7] [--seed 0] [--ppisp 1] [--output splats.ply] [--renders folder] [--profile 1] [--sparse folder with .bin files] [--degree 3] [--splats count] [--steps 1000] [--density 0.5]"
+    "usage: gossamer-train <scene folder> [--images images] [--dssim 1] [--coverage 0.7] [--seed 0] [--ppisp 1] [--output splats.ply] [--renders folder] [--profile 1] [--sparse folder with .bin files] [--degree 3] [--splats count] [--steps 1000] [--density 0.5] [--adjust 1] [--align 1] [--dropout 0-0.9] [--every n, to train on fewer photos]"
 var arguments = Array(CommandLine.arguments.dropFirst())
 var values: [String: String] = [:]
 var folder: String?
@@ -23,7 +23,7 @@ while let argument = arguments.first
         guard
             [
                 "--images", "--dssim", "--coverage", "--seed", "--ppisp", "--output", "--renders", "--profile", "--sparse", "--degree",
-                "--splats", "--steps", "--density"
+                "--splats", "--steps", "--density", "--adjust", "--align", "--dropout", "--every"
             ].contains(argument), let value = arguments.first
         else
         {
@@ -60,6 +60,8 @@ options.coverage = number("--coverage", 0.7)
 options.seed = UInt64(number("--seed", 0))
 options.learnsCameras = number("--ppisp", 0) != 0
 options.degree = Int(number("--degree", 3))
+options.adjustsCameras = number("--adjust", 0) != 0
+options.dropout = values["--dropout"].map { _ in number("--dropout", 0) }
 options.steps = Int(number("--steps", 1000))
 options.density = Double(number("--density", 0.5))
 if values["--splats"] != nil
@@ -75,9 +77,10 @@ do
         defer { clock = Date() }
         return Date().timeIntervalSince(clock)
     }
-    let scene = try ColmapScene(
+    var scene = try ColmapScene(
         folder: URL(fileURLWithPath: folder), images: values["--images"] ?? "images",
         sparse: values["--sparse"].map { URL(fileURLWithPath: $0) })
+    scene.thin(to: max(Int(number("--every", 1)), 1))
     let trainer = try Trainer(device: MTLCreateSystemDefaultDevice()!, scene: scene, options: options)
     print(String(format: "loaded %d photos and %d points in %.1f s", scene.train.count, scene.points.count, lap()))
     var before: [String: Double] = [:]
@@ -120,6 +123,16 @@ do
         String(
             format: "%d held-out photos: PSNR %.2f dB, SSIM %.3f  (%.1f s)", quality.count,
             quality.reduce(0) { $0 + $1.psnr } / count, quality.reduce(0) { $0 + $1.ssim } / count, lap()))
+    if values["--align"] != nil
+    {
+        let photos = try scene.test.map { try Photo(contentsOf: $0.url) }
+        let aligned = try zip(scene.test, photos).map { view, photo in
+            try trainer.render(trainer.align(photo, view.camera, steps: 100)).matchingColors(of: photo)
+        }
+        let fitted = zip(aligned, photos).map { ImageQuality($0, $1) }
+        let (psnr, ssim) = (fitted.reduce(0) { $0 + $1.psnr } / count, fitted.reduce(0) { $0 + $1.ssim } / count)
+        print(String(format: "aligned: PSNR %.2f dB, SSIM %.3f  (%.1f s)", psnr, ssim, lap()))
+    }
 }
 catch
 {

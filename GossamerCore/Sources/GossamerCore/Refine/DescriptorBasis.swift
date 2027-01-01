@@ -5,8 +5,9 @@ import GossamerLAPACK
 /// of their 128 dimensions, so that a few directions tell nearly all about how similar two of them are.
 struct DescriptorBasis
 {
-    /// The share of the descriptors' squared length that the directions must hold
-    private static let wantedShare = 0.97
+    /// The share of the descriptors' squared length that the directions must hold. They only have to find the few that may be most similar,
+    /// which are then compared exactly. For photos this takes about 32.
+    private static let wantedShare = 0.94
     /// Directions come in groups of 8, for the GPU compares descriptors in matrices of 8 x 8.
     private static let groupSize = 8
     private static let mostSamples = 16384

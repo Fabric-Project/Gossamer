@@ -23,14 +23,15 @@ struct PairMatches
 
     var indices: Range<Int> { first.indices }
 
-    /// Distance in pixels to the line where the match should be (Sampson's approximation).
+    /// Distance in pixels to the line where the match should be (Sampson's approximation). A longer focal length brings directions closer together, but the
+    /// distance stays one in the photo. Else zooming in would make every error smaller.
     func error(_ lines: PairLines, _ match: Int) -> Double
     {
         let x = SIMD3(first[match] * lines.scale, 1)
         let y = SIMD3(second[match] * lines.scale, 1)
         let l = lines.essential * x
         let m = lines.transposed * y
-        return simd_dot(y, l) / max(l.x * l.x + l.y * l.y + m.x * m.x + m.y * m.y, 1e-30).squareRoot() * focal
+        return simd_dot(y, l) / max(l.x * l.x + l.y * l.y + m.x * m.x + m.y * m.y, 1e-30).squareRoot() * (focal / lines.scale)
     }
 
     /// The same for eight lines at once

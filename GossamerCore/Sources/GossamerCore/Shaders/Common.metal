@@ -21,6 +21,8 @@ struct Uniforms {
     uint sliceLength;        // Longer tile lists are cut into slices of this many splats.
     float time;              // Seconds into the clip at which the photo was taken.
     float nearness;          // Above 0, a splat's color is (nearness / depth, 0, 0) instead of its own.
+    float dropout;           // The share of splats left out at random
+    uint seed;               // Which ones those are
 };
 
 struct Splat {
@@ -185,6 +187,7 @@ struct SplatGradient {
     float opacityLogit;
     float3 color;             // dL/dRGB; harmonics gradients are this times their basis values
     float3 direction;
+    float3 byDirection;       // The part of position that comes from harmonics seen from another side
 };
 
 static inline float2x2 conicMatrix(Projected p) {
@@ -238,6 +241,7 @@ static inline SplatGradient splatGradient(constant Uniforms& u, Splat s, device 
     g.opacityLogit = sums.e / flat.opacity * opacity * (1 - opacity);
 
     g.color = select(float3(0), float3(sums.color), float3(flat.color) > 0);
+    g.byDirection = 0;
     if (u.nearness > 0) {
         g.position -= g.color.x * u.nearness / (v.t.z * v.t.z) * u.row2.xyz;
         g.color = 0;
@@ -252,7 +256,8 @@ static inline SplatGradient splatGradient(constant Uniforms& u, Splat s, device 
         for (uint k = 0; k < kRestCoefficients; ++k)
             weights[k] = k < restCount(u.degree) ? dot(float3(rest.c[k]), g.color) : 0;
         float3 dDirection = shBasisGradient(g.direction, u.degree, weights);
-        g.position += (dDirection - g.direction * dot(g.direction, dDirection)) * inverseDistance;
+        g.byDirection = (dDirection - g.direction * dot(g.direction, dDirection)) * inverseDistance;
+        g.position += g.byDirection;
     }
     return g;
 }

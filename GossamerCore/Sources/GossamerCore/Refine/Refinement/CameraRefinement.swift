@@ -10,6 +10,8 @@ final class CameraRefinement
     typealias Round = (limit: Float, scale: Double)
     static let approximateRounds: [Round] = [(40, 8), (12, 3), (5, 1.5)]
     static let exactRounds: [Round] = [(5, 1.5), (3, 1), (2, 1)]
+    /// From here on, all solves but the last go by some of the points only.
+    static let manyPhotos = 50
 
     let layout: PhotoLayout
     let pairs: [(Int, Int)]

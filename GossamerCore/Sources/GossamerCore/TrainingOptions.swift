@@ -13,6 +13,13 @@ public struct TrainingOptions: Sendable
     public var steps = 1000
     /// Learns what the cameras did to the light, so that the splats show none of it. See `PPISP`.
     public var learnsCameras = false
+    /// Learns how far the cameras are from where they were found. See `CameraPoses`. For movies: photos gain at most 0.1 dB.
+    public var adjustsCameras = false
+    /// The share of splats that each view does without by the end of training, chosen at random each time. None can then count on others to hide
+    /// what it gets wrong, as splats do that only look right from where photos were taken (DropGaussian, CVPR 2025). Nil for `usualDropout` with
+    /// fewer than `manyCameras`, and none with more, which don't need it. All frames of a movie count as one camera.
+    public var dropout: Float?
+    public static let usualDropout: Float = 0.3, manyCameras = 50
     /// The highest degree of spherical harmonics, from 0 for colors that look the same from everywhere to 3.
     public var degree = 3
     /// How many splats to aim for, or nil for as many as the photos ask for.
@@ -44,6 +51,11 @@ public struct TrainingOptions: Sendable
     public static func splatShare(density: Double) -> Double
     {
         pow(4, 2 * min(max(density, 0), 1) - 1)
+    }
+
+    func dropout(cameras: Int) -> Float
+    {
+        min(max(dropout ?? (cameras < Self.manyCameras ? Self.usualDropout : 0), 0), 0.9)
     }
 
     public var renderSettings: RenderSettings

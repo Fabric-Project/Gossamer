@@ -7,7 +7,7 @@ public struct ColmapScene: Sendable
 {
     private static let holdOutInterval = 8
 
-    public let train: [View]
+    public private(set) var train: [View]
     public let test: [View]
     public let points: [Point]
     /// 1.1 times the largest distance of a training camera from their mean. Position learning rates scale with it.
@@ -28,6 +28,12 @@ public struct ColmapScene: Sendable
         test = views.indices.filter { testIndices.contains($0) }.map { views[$0] }
         points = try reader.readPoints()
         radius = Self.radius(of: train.map(\.camera))
+    }
+
+    /// Keeps only every `n`th training photo, to see what fewer do.
+    public mutating func thin(to n: Int)
+    {
+        train = train.indices.filter { $0 % n == 0 }.map { train[$0] }
     }
 
     static func radius(of cameras: [Camera]) -> Float

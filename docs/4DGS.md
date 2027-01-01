@@ -405,6 +405,109 @@ the two held-out cameras, in dB:
 - Weights and variants were chosen on these held-out cameras, so expect somewhat less elsewhere. Differences of 0.5 dB in the full frame are noise.
 - Points for performers from depth instead of silhouettes gained nothing on the dance and lost 1.2 dB on camera 10.
 
+### Five cameras in front
+
+How the next sections measure. A person picked the cameras by looking at their pictures: those that see faces, as anyone would place them who
+has only five. 1 s of each recording, and two cameras that training never sees:
+
+| Recording | Trained on | Held out | Steps |
+|---|---|---|---|
+| apt-dance-01, from 16.985 s | 01, 13, 28, 38, 41 | 09, 10 | 1,900 |
+| spidermen-01, from 15 s | 01, 10, 12, 24, 35 | 42, 44 | 1,900 |
+| Joika, Take 5, from 3 s: our own, five phones | four phones, nine lenses | the fifth phone, both lenses | 2,050 |
+| apt-dance-01 with 16 cameras, 0.5 s | 01, 02, 05, 07, 13, 14, 16, 18, 21, 23, 28, 29, 33, 37, 38, 41 | 09, 10 | 3,000 |
+
+Held-out cameras were found together with the others, and are off by a few pixels too. That error would hide what training gains. So each is
+**aligned** first: moved by up to 300 steps to where the finished splat fits its pictures best, and its colors fitted by one line for each of
+red, green and blue. Each cell is performers / full frame in dB, and means of 3 runs unless it says otherwise.
+
+### Correct the cameras while training
+
+Each camera gets a small turn and shift, learned along with the splats (`CameraPoses`).
+
+| | As found | **Corrected (now used)** | SSIM |
+|---|---|---|---|
+| Dance, 5 cameras | 23.0 / 21.5 | 22.9 / 21.3 | 0.782 → 0.783 |
+| spidermen-01, 5 cameras | 25.5 / 21.2 | **26.0 / 21.5** | 0.748 → 0.770 |
+| Joika, Take 5 | 15.2 / 16.0 | **15.5 / 16.5** | 0.732 → 0.739 |
+| Dance, 16 cameras, 2 runs | 26.2 / 24.0 | **26.4 / 24.2** | 0.826 → 0.829 |
+
+- **A few tenths of a dB on three of four, and nothing on the dance with 5.** In the test, a camera 8.6 px off ends up 1.4 px off.
+- **Without aligning, the 16 cameras seem to lose 0.4 dB on performers.** Training moves the scene together with its cameras, away from those held out.
+- **Photos gain next to nothing:** 0 dB on Truck, 0.07 on Stump and 0.09 on Bonsai, 2 runs each. COLMAP's cameras are good already. It stays off for photos.
+- **It takes no extra time:** 28 s for 1,000 steps of spidermen-01 with and without. Looking at all splats instead of a quarter each step took 35 s, for the
+  same quality.
+
+### Drop splats at random
+
+With few cameras, training pictures get better and better while views in between fall apart: splats learn to cover for each other from just those
+few places. So each view does without some splats, chosen at random each time, as in [DropGaussian](https://arxiv.org/abs/2504.00773) (CVPR
+2025). The share grows from 0 to its full size by the end. Cameras corrected in all rows, 3 runs (16 cameras: 2), performers / full frame:
+
+| Left out | Dance, 5 cameras | spidermen-01, 5 cameras | Joika, Take 5 | Dance, 16 cameras |
+|---|---|---|---|---|
+| None | 22.9 / 21.3 | 26.0 / 21.5 | 15.5 / 16.5 | 26.4 / 24.2 |
+| 20% | 22.7 / 21.0 | 26.5 / 22.4 | 16.2 / 17.4 | 26.4 / 24.3 |
+| **30% (now used)** | 23.1 / 21.2 | **26.5 / 22.6** | **16.3 / 17.6** | 26.3 / 24.3 |
+| SSIM, none → 30% | 0.783 → 0.785 | 0.770 → 0.787 | 0.739 → 0.768 | 0.829 → 0.833 |
+
+Photos, every nth of the training photos, 2 runs, PSNR:
+
+| | Truck | | | Stump | | | Bonsai | | |
+|---|---|---|---|---|---|---|---|---|---|
+| Photos | 219 | 55 | 22 | 109 | 28 | 11 | 255 | 64 | 26 |
+| None left out | 25.4 | 23.4 | 20.3 | 27.1 | 22.1 | 18.0 | 30.7 | 29.7 | 25.2 |
+| 20% | 25.2 | 23.7 | 20.7 | 27.1 | 22.8 | 18.7 | 30.2 | 29.6 | 25.7 |
+| 30% | | 23.7 | **20.7** | | **23.0** | **18.9** | | 29.5 | **25.7** |
+
+- **0.4 to 0.9 dB for all three scenes with 28 photos or fewer,** at no cost in time.
+- **With hundreds it costs up to 0.4 dB.** So it is only on with fewer than 50 cameras. All frames of a movie count as one camera. The thinned scenes still
+  start from points that COLMAP found in all photos, the same for every row.
+
+### Both together
+
+What Gossamer did before and does now, without any settings. 3 runs each, performers / full frame, SSIM:
+
+| | Before | Now |
+|---|---|---|
+| Dance, 5 cameras | 23.0 / 21.5, 0.782 | 22.9 / 21.1, 0.787 |
+| spidermen-01, 5 cameras | 25.5 / 21.2, 0.748 | **26.5 / 22.6, 0.787** |
+| Joika, Take 5 | 15.2 / 16.0, 0.732 | **16.3 / 17.6, 0.767** |
+
+- **Over 1 dB on two of three.** Streaks in the air and on walls mostly go away, and poles and edges get cleaner.
+- **The dance loses 0.1 to 0.3 dB,** about as much as its runs differ, though its walls look cleaner too.
+- What stays: blurred fur and limbs where phones are far apart, and smears where only one camera looks. Those need more cameras.
+
+### Tried without gain
+
+Same test, cameras corrected, 2 runs unless it says otherwise. Performers / full frame in dB. The code is not in Gossamer.
+
+| | Dance, 5 cameras | spidermen-01, 5 cameras | Joika, Take 5 |
+|---|---|---|---|
+| To compare with (3 runs) | 22.9 / 21.3 | 26.0 / 21.5 | 15.5 / 16.5 |
+| Twice the steps | 23.8 / 21.5 | 26.0 / 21.5 | **13.8 / 14.8** (3 runs) |
+| Twice the steps, 20% of splats left out | 24.0 / 21.4 | 26.5 / 22.5 | 15.1 / 15.7 |
+| New splats where depth shows a hole | 23.4 / 21.3 | 26.1 / 21.8 | 15.3 / 16.2 |
+| Frames in which much changes, more often | 23.3 / 21.5 | 26.0 / 21.4 | 15.4 / 16.3 |
+
+- **More steps are no cure for views in between.** They match the training pictures better, by 0.3 to 1.1 dB, yet our own take loses 1.7 dB between its
+  phones. Only the dance gains. So the limit of 10,000 steps stays. Dropping splats makes up for most of the loss, not for all.
+- **Depth finds few holes:** 1,000 to 5,000, next to 230,000 to 300,000 splats. Starting points from depth have filled them already.
+- **Looking more at fast frames** gains 0.4 dB on the dance's performers and nothing elsewhere.
+- **Skipping splats that don't show at a moment** before working out where they are saves no time: 35 s before, 35 to 41 s with it.
+
+**Depth Anything 3 for photos,** for scenes without LiDAR: a loss from its depth, weight 0.1, and up to 100,000 more points to start from. PSNR, 2 runs, before
+splats were dropped:
+
+| | Truck | | | Stump | | | Bonsai | | |
+|---|---|---|---|---|---|---|---|---|---|
+| Photos | 219 | 55 | 22 | 109 | 28 | 11 | 255 | 64 | 26 |
+| Without | 25.4 | 23.4 | 20.3 | 27.1 | 22.1 | 18.0 | 30.7 | 29.8 | 25.2 |
+| Loss | 25.3 | 23.6 | 20.4 | 27.1 | 22.2 | 18.2 | 30.6 | 29.6 | 25.1 |
+| Loss and points | 25.3 | 23.3 | 20.0 | 27.0 | 22.3 | 18.4 | 30.5 | 29.2 | 24.0 |
+
+- **The loss gains at most 0.2 dB, and only with few photos.** Dropping splats gains more, for free. The points cost Bonsai over 1 dB.
+
 ## What to try, in order
 
 | | Idea | From | Why |
@@ -412,9 +515,11 @@ the two held-out cameras, in dB:
 | Done | Constant opacity fading | 4C4D | [2.5 dB with 4 cameras](#fading) |
 | Done | Silhouettes that don't rely on an empty room | our numbers | [2.5 dB on the full frame, 0.9 on performers](#telling-people-from-the-room) |
 | 1 | Find out what limits spidermen-01 | [our worst result](#another-recording) | Silhouettes and, with 6 movies, cameras are ruled out as the main reason |
+| Done | Correct the cameras while training | our numbers | [0.2 to 0.5 dB on three of four](#correct-the-cameras-while-training) |
+| Done | Drop splats at random | DropGaussian | [Up to 1.1 dB with 5 cameras](#drop-splats-at-random) |
 | Done | Background starting points from depth | all but 4C4D | [About 3 dB on the full frame with 4 cameras](#starting-points-from-depth) |
 | Done | Depth from all cameras together, and a loss from it | all but 4C4D | [Results](#depth-from-all-cameras-together) |
-| 2 | New splats where checked depth finds a hole | D²-4DGS | The largest single part of its gain |
+| Dropped | New splats where checked depth finds a hole | D²-4DGS | [Few holes, no gain](#tried-without-gain) |
 | 3 | Make splats move: starting velocities from tracked points, and lifetimes that can't shrink | our numbers | For slow motion and frames in between. Not what breaks few cameras |
 | 4 | Drop splats whose lifetime contains no frame | [Flash4DGS](#two-more-to-know-about) | Cheap. They can only show between frames |
 | 5 | Color that depends on the view, only for splats where several cameras agree that it helps | [Flash4DGS](#two-more-to-know-about) | Less to go wrong with 4 cameras than for all splats, and smaller files |

@@ -194,6 +194,8 @@
             }
             let infos = try rooms.isEmpty ? movies.stills(at: settings.start) : rooms.map(\.info)
             let tools = MoviePreparation.Tools(gpu: gpu, processor: processor, people: people, moving: moving)
+            var settings = settings
+            settings.training.learnsTiming = settings.training.learnsTiming ?? !movies.sharesClock
             let preparation = try MoviePreparation(
                 movies, all, infos, rooms, holdOut: holdOut, settings: settings, frameCount: frameCount, frameRate: frameRate, tools: tools)
             rooms = []
@@ -226,6 +228,10 @@
                 try self.report(.training, Estimate.trainingTime(Double(p.iteration) / Double(p.iterations))) { try report($0, p) }
             }
             timings.append(("train", Date().timeIntervalSince(start)))
+            if let delays = trainer.timing?.delays
+            {
+                log.append("cameras later than thought, in ms: " + delays.map { String(format: "%.1f", $0 * 1000) }.joined(separator: " "))
+            }
         }
     }
 #endif

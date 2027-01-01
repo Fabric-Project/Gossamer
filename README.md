@@ -173,6 +173,8 @@ Gossamer builds on the work of these researchers.
   cameras, from the authors' Base network.
 - **[FreeTimeGS](https://arxiv.org/abs/2506.05348)**: Splats with a moment, a lifetime and a velocity.
 - **[4C4D](https://arxiv.org/abs/2604.04063)**: Fading opacity, so that few cameras are enough.
+- **[Open4DGS](https://open4dgs.asunemlabs.com)**: Learning how far each camera's clock is off while training. Tehrani, Mitchell, Yezbick and
+  de la Peña, Arizona State University. The implementation is our own. Their recordings are also what Gossamer is tested on.
 
 **Benchmarks**
 

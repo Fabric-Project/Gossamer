@@ -5,7 +5,7 @@
     <key>NSLocalNetworkUsageDescription</key>
     <string>Receive original recordings from paired iPhones on the local network.</string>
     <key>NSBonjourServices</key>
-    <array><string>_goss-ingest._tcp</string></array>
+    <array><string>_goss-ingest._tcp</string><string>_goss-pair._tcp</string></array>
     <key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>

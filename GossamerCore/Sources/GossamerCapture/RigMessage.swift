@@ -2,7 +2,8 @@ import Foundation
 
 public enum ShootCommand: Codable, Sendable, Equatable
 {
-    case send(shoot: UUID, receiver: String, code: String, sessionName: String? = nil)
+    case send(shoot: UUID, receiver: String, code: String, sessionName: String? = nil, streaming: Bool? = nil)
+    case clearVerified(phone: String, offer: CleanupOffer)
     case cancel
 }
 

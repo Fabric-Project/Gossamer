@@ -182,3 +182,167 @@ extension ShootTransferTests
         #expect(watch.finish() < 200_000_000)
     }
 }
+
+extension ShootTransferTests
+{
+    /// Hold the first two uploads at their resume offsets so scheduling does not
+    /// depend on disk speed, file size or the order in which TCP connects.
+    @MainActor @Test(.timeLimit(.minutes(1))) func queuedPhonesResumeInOrderAfterDisconnect() async throws
+    {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try ShootStore.directory(root)
+        let source = root.appending(path: "camera.mov")
+        let bytes = Data(repeating: 17, count: 4096)
+        try bytes.write(to: source)
+        let movie = ShootMovie(take: UUID(), number: 1, url: source)
+        let entry = try ShootEntry(movie)
+        let shoot = UUID()
+        var queued: [String] = []
+        var admitted: [String] = []
+        var verified: [URL] = []
+        let receiver = try ShootReceiver(folder: root, advertise: false, verified: { verified.append($0) }) { camera, message in
+            if message == "Queued" { queued.append(camera) }
+            if message.hasPrefix("Receiving ") { admitted.append(camera) }
+        }
+        defer { receiver.stop() }
+        for _ in 0..<100 where receiver.port == nil { try await Task.sleep(for: .milliseconds(20)) }
+        let endpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: try #require(receiver.port))
+        let code = receiver.code
+        let channels = (1...3).map { index in
+            ShootChannel(NWConnection(to: endpoint, using: ShootChannel.parameters(code)), role: "Camera \(index)")
+        }
+        defer { channels.forEach { $0.close() } }
+        for (index, channel) in channels.enumerated()
+        {
+            let manifest = ShootManifest(shoot: shoot, phone: UUID(), name: "Camera \(index + 1)", movies: [entry], canQueue: true)
+            try await channel.send(manifest)
+            let offset = try await channel.receive(Int64.self)
+            try #require(offset == (index < 2 ? 0 : -1))
+        }
+        #expect(admitted.count == 2)
+        #expect(queued.count == 1)
+
+        let phone = UUID()
+        let fourth = Task {
+            try await ShootTransfer.send([movie], shoot: shoot, phone: phone, name: "Camera 4", to: endpoint, code: code) { _ in }
+        }
+        defer { fourth.cancel() }
+        for _ in 0..<200 where queued.count < 2 { try await Task.sleep(for: .milliseconds(25)) }
+        try #require(queued.count == 2)
+        #expect(queued[0].hasPrefix("Camera 3 "))
+        #expect(queued[1].hasPrefix("Camera 4 "))
+        try await ShootTransfer.pair(to: endpoint, code: code)
+        #expect(admitted.count == 2)
+        #expect(verified.isEmpty)
+
+        channels[0].close()
+        var offset = try await channels[2].receive(Int64.self)
+        while offset == -1 { offset = try await channels[2].receive(Int64.self) }
+        #expect(offset == 0)
+        #expect(Array(admitted.dropFirst(2)) == [queued[0]])
+        channels[2].close()
+        try await fourth.value
+        for _ in 0..<100 where verified.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(Array(admitted.dropFirst(2)) == queued)
+        #expect(verified.count == 1)
+        let folder = try #require(verified.first)
+        let destination = folder.appending(path: "Take 1 - \(movie.take)/\(phone).mov")
+        #expect(try Data(contentsOf: destination) == bytes)
+    }
+}
+
+extension ShootTransferTests
+{
+    @MainActor @Test(.timeLimit(.minutes(1))) func rememberedLeadGetsFreshUploadAccessAfterReceiverRestarts() async throws
+    {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try ShootStore.directory(root)
+        let credential = MacPairing(id: UUID(), code: ShootTransfer.newCode())
+        var previous: String?
+        for _ in 0..<2
+        {
+            let receiver = try ShootReceiver(folder: root, advertise: false, pairing: credential) { _, _ in }
+            defer { receiver.stop() }
+            for _ in 0..<100 where receiver.port == nil || receiver.pairingPort == nil
+            {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            let pairing = NWEndpoint.hostPort(host: "127.0.0.1", port: try #require(receiver.pairingPort))
+            let upload = NWEndpoint.hostPort(host: "127.0.0.1", port: try #require(receiver.port))
+            await #expect(throws: (any Error).self) {
+                try await credential.reconnect(to: pairing, instance: UUID())
+            }
+            let temporary = try await credential.reconnect(to: pairing, instance: receiver.instance)
+            #expect(temporary != credential.code)
+            #expect(temporary != previous)
+            try await ShootTransfer.pair(to: upload, code: temporary)
+            if let previous
+            {
+                await #expect(throws: (any Error).self) { try await ShootTransfer.pair(to: upload, code: previous) }
+            }
+            previous = temporary
+        }
+    }
+}
+
+extension ShootTransferTests
+{
+    @MainActor @Test(.timeLimit(.minutes(1))) func streamingResumesAndVerifiesFullMovies() async throws
+    {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try ShootStore.directory(root)
+        var completed = 0
+        let receiver = try ShootReceiver(folder: root, advertise: false, verified: { _ in completed += 1 }) { _, _ in }
+        defer { receiver.stop() }
+        for _ in 0..<100 where receiver.port == nil { try await Task.sleep(for: .milliseconds(20)) }
+        let endpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: try #require(receiver.port))
+        let phone = UUID(), shoot = UUID()
+        let folder = try ShootStore.folder(in: root, shoot: shoot, name: "Stream")
+        let data = Data(repeating: 31, count: 1_048_581) + Data(repeating: 52, count: 1_048_606)
+        let source = root.appending(path: "source.mov")
+        try data.write(to: source)
+        let first = ShootMovie(take: UUID(), number: 1, url: source)
+        let second = ShootMovie(take: UUID(), number: 2, url: source)
+        let entry = try ShootEntry(first)
+        let partial = try ShootStore(folder, phone, entry)
+        try partial.append(data.prefix(1_048_579))
+        for round in 1...2
+        {
+            let receipts = try await ShootTransfer.sendVerified([first, second], shoot: shoot, phone: phone, name: "Phone",
+                sessionName: "Stream", to: endpoint, code: receiver.code, streaming: true) { _ in }
+            #expect(receipts == [first.take: entry.digest, second.take: entry.digest])
+            let manifest = try JSONDecoder().decode(ShootManifest.self, from: Data(contentsOf: folder.appending(path: "\(phone).json")))
+            #expect(manifest.movies.map(\.digest) == [entry.digest, entry.digest])
+            #expect(try Data(contentsOf: partial.destination) == data)
+            for _ in 0..<100 where completed < round { try await Task.sleep(for: .milliseconds(10)) }
+            try #require(completed == round)
+        }
+    }
+
+    @Test func invalidTrailerCannotPublishOrReplaceAMovie() throws
+    {
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try ShootStore.directory(folder)
+        let url = folder.appending(path: "original.mov")
+        let data = Data([5, 6, 7])
+        try data.write(to: url)
+        let phone = UUID(), movie = ShootMovie(take: UUID(), number: 1, url: url)
+        let entry = try ShootEntry(movie, streaming: true)
+        #expect(entry.digest.isEmpty)
+        let wrong = Data(repeating: 0, count: 32)
+        let failed = try ShootStore(folder, phone, entry, streaming: true)
+        try failed.append(data)
+        #expect(throws: (any Error).self) { try failed.finish(trailer: wrong) }
+        #expect(!FileManager.default.fileExists(atPath: failed.destination.path))
+        let valid = try ShootStore(folder, phone, entry, streaming: true)
+        try valid.append(data)
+        try valid.finish(trailer: ShootEntry.hash(url))
+        let retry = try ShootStore(folder, phone, entry, streaming: true)
+        #expect(throws: (any Error).self) { try retry.finish(trailer: wrong) }
+        #expect(try Data(contentsOf: valid.destination) == data)
+    }
+}

@@ -8,10 +8,11 @@ extension Room
 {
     final class Link: RigLink, @unchecked Sendable
     {
+        var localID: String { name }
         let name: String, room: Room, clock: @Sendable () -> Int64
         var received: (@Sendable (Data, String, Int64) -> Void)?
         var changed: (@Sendable ([String]) -> Void)?
-        /// As `MultipeerLink` does for followers, if set
+        /// As `NetworkRigLink` does for followers, if set
         var onlyHears: String?
         init(_ name: String, _ room: Room, _ clock: @escaping @Sendable () -> Int64)
         {

@@ -51,12 +51,27 @@ struct SendShootSection: View
                 }
                 else
                 {
-                    Text("Paired with \(mac). Start a session before recording the takes you want to send.")
+                    Text("Paired with \(mac). Open a saved session below to send this iPhone’s takes, or start a new session.")
                     Button("Start Session") { model.lead(SessionName.suggestion) }
                 }
                 if !model.seesPairedMac
                 {
                     Text("Looking for \(mac)… Keep File → Receive Shoot open there.").foregroundStyle(.orange)
+                }
+                if let pairing = model.currentPairing
+                {
+                    if model.rememberedMac?.id == pairing.id
+                    {
+                        Text("This iPhone reconnects when Receive Shoot opens on this Mac.")
+                    }
+                    else
+                    {
+                        Button("Remember This Mac", action: model.rememberMac)
+                    }
+                }
+                else
+                {
+                    Text("To reconnect automatically, enable “Allow remembered leads” on the Mac before choosing a folder.")
                 }
                 Button("Unpair", action: model.unpair)
             }
@@ -98,8 +113,12 @@ struct SendShootSection: View
                         }
                     }
                 }
-                if let issue = model.pairingIssue { Text(issue).foregroundStyle(.orange) }
             }
+            if model.rememberedMac != nil, !model.transferring
+            {
+                Button("Forget Saved Mac", role: .destructive, action: model.forgetMac)
+            }
+            if let issue = model.pairingIssue { Text(issue).foregroundStyle(.orange) }
         }
         .onAppear(perform: model.browseReceivers)
         .confirmationDialog("Send without some followers?", isPresented: $confirmPartial, titleVisibility: .visible) {

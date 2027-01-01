@@ -1,6 +1,6 @@
 import Foundation
 
-extension MultipeerLink
+extension NetworkRigLink
 {
     /// A phone nearby that leads a session
     public struct Leader: Sendable, Identifiable, Hashable
@@ -10,5 +10,6 @@ extension MultipeerLink
         /// As people named the phone
         public let name: String
         public let session: Session
+        public let publicKey: Data
     }
 }

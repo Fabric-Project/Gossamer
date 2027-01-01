@@ -7,6 +7,11 @@ public struct ShootMovie: Sendable
     let number: Int
     public let url: URL
 
+    public func matchesDigest(_ digest: Data) throws -> Bool
+    {
+        try ShootEntry.hash(url) == digest
+    }
+
     public init(take: UUID, number: Int, url: URL)
     {
         self.take = take
@@ -27,14 +32,19 @@ struct ShootEntry: Codable, Sendable
     let take: UUID
     let number: Int
     let bytes: Int64
-    let digest: Data
+    var digest: Data
 
     init(_ movie: ShootMovie) throws
+    {
+        try self.init(movie, streaming: false)
+    }
+
+    init(_ movie: ShootMovie, streaming: Bool) throws
     {
         take = movie.take
         number = movie.number
         bytes = Int64(try movie.url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
-        digest = try Self.hash(movie.url)
+        digest = streaming ? Data() : try Self.hash(movie.url)
     }
 
     static func hash(_ url: URL) throws -> Data
@@ -122,9 +132,9 @@ final class ShootStore
         }
     }
 
-    init(_ folder: URL, _ phone: UUID, _ entry: ShootEntry) throws
+    init(_ folder: URL, _ phone: UUID, _ entry: ShootEntry, streaming: Bool = false) throws
     {
-        guard entry.number > 0, entry.bytes > 0, entry.digest.count == 32 else { throw ShootError("Invalid movie details.") }
+        guard entry.number > 0, entry.bytes > 0, entry.digest.count == (streaming ? 0 : 32) else { throw ShootError("Invalid movie details.") }
         self.entry = entry
         let take = folder.appending(path: "Take \(entry.number) - \(entry.take)")
         try Self.directory(take)
@@ -134,7 +144,9 @@ final class ShootStore
         try Self.rejectLink(partial)
         if FileManager.default.fileExists(atPath: destination.path)
         {
-            guard try ShootEntry.hash(destination) == entry.digest else { throw ShootError("A different recording already exists.") }
+            let size = try destination.resourceValues(forKeys: [.fileSizeKey]).fileSize
+            guard size == Int(exactly: entry.bytes) else { throw ShootError("A different recording already exists.") }
+            if !streaming { try verifyExisting(entry.digest) }
             offset = entry.bytes
             return
         }
@@ -159,12 +171,23 @@ final class ShootStore
         offset += Int64(data.count)
     }
 
-    func finish() throws
+    private func verifyExisting(_ digest: Data) throws
     {
-        guard let writer else { return }
+        guard try ShootEntry.hash(destination) == digest else { throw ShootError("A different recording already exists.") }
+    }
+
+    func finish(trailer: Data? = nil) throws
+    {
+        let digest = trailer ?? entry.digest
+        guard digest.count == 32, entry.digest.isEmpty == (trailer != nil) else { throw ShootError("Invalid checksum.") }
+        guard let writer else
+        {
+            if let trailer { try verifyExisting(trailer) }
+            return
+        }
         try writer.close()
         self.writer = nil
-        guard offset == entry.bytes, try ShootEntry.hash(partial) == entry.digest else
+        guard offset == entry.bytes, try ShootEntry.hash(partial) == digest else
         {
             try FileManager.default.removeItem(at: partial)
             throw ShootError("Checksum mismatch. Send the shoot again.")

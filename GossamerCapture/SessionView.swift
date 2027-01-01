@@ -8,6 +8,9 @@ struct SessionView: View
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var session = ""
+    @State private var nextName = ""
+    @State private var creating = false
+    @State private var selected: NetworkRigLink.Leader?
 
     var body: some View
     {
@@ -19,6 +22,19 @@ struct SessionView: View
             .navigationTitle("Session")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .sheet(item: $selected) { JoinSessionView(model: model, leader: $0) }
+            .alert("New Session", isPresented: $creating) {
+                TextField("Session name", text: $nextName)
+                Button("Cancel", role: .cancel) {}
+                Button("Start") {
+                    useName()
+                    useSession()
+                    model.lead(SessionName.from(nextName))
+                    session = model.session?.name ?? session
+                }
+            } message: {
+                Text("Keep the current camera settings and start at Take 1. Earlier recordings stay in Camera Roll.")
+            }
             .onAppear {
                 name = model.name
                 session = model.session?.name ?? SessionName.suggestion
@@ -48,14 +64,71 @@ struct SessionView: View
         case .leading: ownSession
         case .following: joinedSession
         }
+        if model.part != .following, !model.resumable.isEmpty
+        {
+            Section {
+                DisclosureGroup("Resume Session") {
+                    ForEach(model.resumable) { saved in
+                        Button {
+                            useName()
+                            useSession()
+                            model.resume(saved)
+                            session = model.session?.name ?? session
+                        } label: {
+                            VStack(alignment: .leading) {
+                                Text(saved.name)
+                                Text("\(saved.created, format: .dateTime.month().day().hour().minute()) · Next take \(saved.nextTake.number)")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+            .disabled(!model.canChangeSession)
+        }
         if model.part == .following
         {
+            if let lead = model.joined, !model.trusts(lead)
+            {
+                Section {
+                    Button("Trust \(lead.name) and Auto-Join", action: model.trustJoinedLead)
+                        .disabled(!model.phones.contains { $0.id == lead.id })
+                } footer: {
+                    Text("This lead can start recording on this iPhone in future sessions. You can separately allow sending in future sessions below.")
+                }
+            }
             Section("Send Shoot to Mac") {
                 Toggle("Let the lead send my takes", isOn: $model.allowsTransfer)
                     .disabled(model.sending)
-                Text("Only allow a trusted lead to choose where your original recordings go.")
+                Toggle("Let the lead delete verified takes", isOn: $model.allowsCleanup)
+                Text("For this session only. Deletion lets the lead clear this iPhone’s takes after Mac verification without another prompt.")
+                if let result = model.cleanupResult { Text(result) }
                 if let status = model.transferStatus { Text(status) }
                 if model.sending { Button("Cancel My Transfer", role: .destructive, action: model.cancelTransfer) }
+            }
+        }
+        if !model.trustedLeads.isEmpty
+        {
+            Section {
+                ForEach(model.trustedLeads) { lead in
+                    LabeledContent(lead.name) {
+                        Button("Forget", role: .destructive) { model.forgetLead(lead) }
+                    }
+                    Toggle("Allow sending in future sessions", isOn: Binding(
+                        get: { lead.allowsTransfer },
+                        set: { model.setTransferPermission($0, for: lead) }
+                    ))
+                    .accessibilityLabel("Allow \(lead.name) to send takes in future sessions")
+                    Toggle("Allow deleting verified takes in future sessions", isOn: Binding(
+                        get: { lead.allowsCleanup },
+                        set: { model.setCleanupPermission($0, for: lead) }
+                    ))
+                    .accessibilityLabel("Allow \(lead.name) to delete verified takes in future sessions")
+                }
+            } header: {
+                Text("Trusted Leads")
+            } footer: {
+                Text("Trusted leads can start recording automatically. Sending and deletion permissions apply now and on future joins. Deletion needs no further prompt on this phone. Forget clears all saved permissions.")
             }
         }
         if model.part != .alone, !model.phones.isEmpty
@@ -90,10 +163,11 @@ struct SessionView: View
                 session = SessionName.from(session)
                 model.lead(session)
             }
+            .disabled(!model.canChangeSession)
         } header: {
             Text("Lead a Session")
         } footer: {
-            Text("Up to 7 iPhones nearby can join. Each one with Gossamer Capture open is asked. Recording here then records on all.")
+            Text("Up to 31 other iPhones can join. Phones that trust this lead join automatically when Capture is ready.")
         }
     }
 
@@ -111,7 +185,7 @@ struct SessionView: View
             ForEach(model.leaders) { leader in
                 Button {
                     useName()
-                    model.join(leader)
+                    selected = leader
                 } label: {
                     LabeledContent(leader.session.name, value: leader.name)
                 }
@@ -127,7 +201,13 @@ struct SessionView: View
                     useSession)
             }
             LabeledContent("Next", value: "Take \(model.nextTake?.number ?? 1)")
+            Button("New Session") {
+                nextName = ""
+                creating = true
+            }
+            .disabled(!model.canChangeSession)
             Button("End Session", role: .destructive) { model.leaveSession() }
+                .disabled(!model.canChangeSession)
         }
     }
 
@@ -145,6 +225,9 @@ struct SessionView: View
                 LabeledContent("In step within", value: Self.milliseconds(error))
             }
             Button("Leave Session", role: .destructive) { model.leaveSession() }
+                .disabled(model.checkingFiles)
+            Text("Stay independent for this session, even after reopening Capture. You can still rejoin from Sessions Nearby.")
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 

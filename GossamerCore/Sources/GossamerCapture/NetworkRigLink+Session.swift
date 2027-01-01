@@ -1,6 +1,6 @@
 import Foundation
 
-extension MultipeerLink
+extension NetworkRigLink
 {
     /// What the main phone invites others to
     public struct Session: Sendable, Hashable

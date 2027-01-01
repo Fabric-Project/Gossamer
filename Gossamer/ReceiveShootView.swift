@@ -5,6 +5,8 @@ import UniformTypeIdentifiers
 
 struct ReceiveShootView: View
 {
+    @AppStorage("allowRememberedLeads") private var allowRememberedLeads = false
+    @State private var showPairingCode = false
     @State private var choosing = false
     @State private var receiver: ShootReceiver?
     @State private var folder: URL?
@@ -17,20 +19,42 @@ struct ReceiveShootView: View
             Text("Receive Shoot").font(.title).bold()
             if let receiver
             {
-                HStack {
-                    PairingCode(code: receiver.code)
-                    VStack(alignment: .leading) {
-                        Text("Point the lead iPhone’s Gossamer camera at this code and tap Pair. Keep the code private.")
-                        Text("For manual entry in Camera Roll")
-                            .font(.caption).foregroundStyle(.secondary)
-                        Text(receiver.code).font(.headline.monospaced()).textSelection(.enabled)
-                        Button("Stop Receiving", role: .destructive, action: stop)
+                if !allowRememberedLeads || showPairingCode
+                {
+                    HStack {
+                        PairingCode(code: receiver.code)
+                        VStack(alignment: .leading) {
+                            Text("Scan with the lead iPhone’s Gossamer camera or enter this code in Camera Roll.")
+                            Text(receiver.code).font(.headline.monospaced()).textSelection(.enabled)
+                            if allowRememberedLeads
+                            {
+                                Text("Keep this reusable code private. On the lead, choose Remember This Mac after pairing.")
+                            }
+                        }
                     }
                 }
+                if allowRememberedLeads
+                {
+                    Button(showPairingCode ? "Hide Pairing Code" : "Pair Another Lead") { showPairingCode.toggle() }
+                }
+                Button("Stop Receiving", role: .destructive, action: stop)
             }
             else
             {
                 Text("Choose where to save the original movies. Only share the pairing code with a trusted rig.")
+                Toggle("Allow remembered leads", isOn: $allowRememberedLeads)
+                if allowRememberedLeads
+                {
+                    Text("Remembered leads reconnect when you choose a folder. Reset the code to revoke access for all leads.")
+                    Button("Reset Pairing Code", role: .destructive) {
+                        do
+                        {
+                            try DeviceCredential.receiverIdentity.forget()
+                            status["Pairing"] = "Previous code revoked"
+                        }
+                        catch { status["Pairing"] = error.localizedDescription }
+                    }
+                }
                 Button("Choose Folder…") { choosing = true }
             }
             if let folder
@@ -58,7 +82,19 @@ struct ReceiveShootView: View
                 folder = directory
                 status = [:]
                 latestShoot = nil
-                receiver = try ShootReceiver(folder: directory, verified: { latestShoot = $0 }) { name, message in
+                var pairing: MacPairing?
+                if allowRememberedLeads
+                {
+                    pairing = try MacPairing.load(from: .receiverIdentity)
+                    if pairing == nil
+                    {
+                        let new = MacPairing(id: UUID(), code: ShootTransfer.newCode())
+                        try new.save(to: .receiverIdentity)
+                        pairing = new
+                        showPairingCode = true
+                    }
+                }
+                receiver = try ShootReceiver(folder: directory, pairing: pairing, verified: { latestShoot = $0 }) { name, message in
                     status[name] = message
                 }
             }
@@ -69,6 +105,7 @@ struct ReceiveShootView: View
 
     private func stop()
     {
+        showPairingCode = false
         receiver?.stop()
         receiver = nil
         status["Receiver"] = "Stopped"

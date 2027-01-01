@@ -11,6 +11,9 @@ public struct RigStatus: Codable, Sendable, Equatable
     /// Only the current session may request recordings. Nil until the owner opts in.
     public var sharesShoot: UUID?
     public var isSending: Bool?
+    public var cleanupOffer: CleanupOffer?
+    public var cleanupResult: String?
+    public var isCleaning: Bool?
     /// What it focused on and exposed for last, and whether it still does. Nil from apps that can't.
     public var aim: Aim?
     public var isAiming: Bool?

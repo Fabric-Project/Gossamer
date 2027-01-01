@@ -1,3 +1,4 @@
+import CryptoKit
 import AVFoundation
 import Combine
 import GossamerCapture
@@ -31,10 +32,10 @@ import os
     @Published private(set) var note: String?
     /// The last thing that went wrong
     @Published var problem: String?
-    @Published private(set) var leaders: [MultipeerLink.Leader] = []
-    @Published private(set) var joined: MultipeerLink.Leader?
+    @Published private(set) var leaders: [NetworkRigLink.Leader] = []
+    @Published private(set) var joined: NetworkRigLink.Leader?
     /// What this phone invites others to, if it leads
-    @Published private(set) var session: MultipeerLink.Session?
+    @Published private(set) var session: NetworkRigLink.Session?
     /// News of other phones, for a few seconds
     @Published private(set) var notice: String?
     @Published private(set) var phones: [(id: String, status: RigStatus)] = []
@@ -92,17 +93,33 @@ import os
     private let id: UUID
     private lazy var recorder = TakeRecorder(camera)
     private var rig: Rig?
-    private var link: MultipeerLink?
+    private var link: NetworkRigLink?
+    private var leadIdentity: Curve25519.KeyAgreement.PrivateKey?
+    @Published private(set) var trustedLeads: [TrustedLead] = []
+    {
+        didSet { UserDefaults.standard.set(try? JSONEncoder().encode(trustedLeads), forKey: "trustedLeads") }
+    }
     private var pulse: Timer?
     private var dropped = 0
     private var freeBytes = CaptureModel.measureFreeBytes()
     private var lastTake: UUID?
     /// What the take is called that this phone was told to record last
     private var followed: Take.Label?
-    private let counter = TakeCounter()
+    @Published private(set) var history: SessionHistory?
+    private var pendingTrust: TrustedLead?
+    @Published private(set) var checkingFiles = false
+    @Published var storageIssue: String?
+    var canChangeSession: Bool { !isBusy && !hasTake && !isAwaitingFocus && !transferring && !checkingFiles && !followersCleaning }
+    var resumable: [SavedSession]
+    {
+        history?.sessions.filter { $0.leadID == id.uuidString && $0.id != activeShoot } ?? []
+    }
     private var attendance = Attendance()
     /// Sessions that this phone doesn't want to be asked about again
     @Published private var declined: Set<String> = []
+    {
+        didSet { UserDefaults.standard.set(Array(declined), forKey: "skippedSessions") }
+    }
 
     static let folder = URL.documentsDirectory.appending(path: "Takes")
 
@@ -112,11 +129,58 @@ import os
         id = store.string(forKey: "phone").flatMap(UUID.init) ?? UUID()
         store.set(id.uuidString, forKey: "phone")
         name = store.string(forKey: "name") ?? Self.ownName(id)
+        if let data = store.data(forKey: "trustedLeads")
+        {
+            trustedLeads = (try? JSONDecoder().decode([TrustedLead].self, from: data)) ?? []
+        }
+        declined = Set(store.stringArray(forKey: "skippedSessions") ?? [])
+        do { history = try SessionHistory(file: URL.applicationSupportDirectory.appending(path: "CaptureSessions.json")) }
+        catch { problem = "Couldn’t open saved sessions. \(error.localizedDescription)" }
+        do { rememberedMac = try MacPairing.load(from: .rememberedMac) }
+        catch { pairingIssue = error.localizedDescription }
         refresh()
         UIDevice.current.isBatteryMonitoringEnabled = true
     }
 
     // MARK: Sending this session
+
+    @Published var allowsCleanup = false
+    {
+        didSet
+        {
+            cleanupResult = nil
+            renewCleanupAuthorization()
+            tellStatus()
+        }
+    }
+    private var cleanupAuthorization: UUID?
+    @Published private(set) var cleanupResult: String?
+
+    private func renewCleanupAuthorization()
+    {
+        cleanupAuthorization = allowsCleanup ? UUID() : nil
+    }
+
+    private var cleanupOffer: CleanupOffer?
+    {
+        guard part == .following, allowsCleanup, activity == .ready, !transferring, !isMakingSplat,
+            let joined, phones.contains(where: { $0.id == joined.id }),
+            let current = history?.active, current.belongs(to: joined.id, key: joined.publicKey),
+            let group = sessionGroups.first(where: { $0.id == current.id }) else { return nil }
+        return CleanupOffer(shoot: current.id, recordings: group.recordings, authorization: cleanupAuthorization)
+    }
+
+    var followersCleaning: Bool { part == .leading && phones.contains { $0.status.isCleaning == true } }
+
+    func clearFollowers(_ confirmed: [String: CleanupOffer])
+    {
+        guard part == .leading, canChangeSession, let activeShoot else { return }
+        for phone in phones
+        {
+            guard let offer = confirmed[phone.id], offer.shoot == activeShoot, offer == phone.status.cleanupOffer else { continue }
+            rig?.broadcast(.clearVerified(phone: phone.id, offer: offer))
+        }
+    }
 
     @Published var allowsTransfer = false
     {
@@ -141,18 +205,20 @@ import os
     @Published private(set) var sending = false { didSet { updateScreenLock() } }
     private var transfer: Task<Void, Never>?
     private var request: UUID?
-    private var recordings: [ShootMovie] = []
-    var recordingCount: Int
+    var recordingCount: Int { sessionGroups.first { $0.id == activeShoot }?.files.count ?? 0 }
+    var activeShoot: UUID? { history?.activeID }
+
+    private func updateSession(_ change: (inout SavedSession) throws -> Void)
     {
-        let saved = Set(takes.map(\.url.lastPathComponent))
-        return recordings.count { saved.contains($0.url.lastPathComponent) }
+        do { try history?.update(change) }
+        catch { problem = "Couldn’t save the session. \(error.localizedDescription)" }
     }
-    private var activeShoot: UUID? { (session ?? joined?.session).flatMap { UUID(uuidString: $0.id) } }
 
     private func resetTransfer()
     {
         cancelTransfer()
-        recordings.removeAll()
+        pendingTrust = nil
+        allowsCleanup = false
         transferStatus = nil
         allowsTransfer = false
     }
@@ -163,6 +229,44 @@ import os
     @Published private(set) var pairingIssue: String?
     @Published private(set) var pairing: Task<Void, Never>? { didSet { updateScanner() } }
     private var pairedCode: String?
+    private var advertisements: [String: MacAdvertisement] = [:]
+    private var pairedAdvertisement: MacAdvertisement?
+    private var retryAfter = ContinuousClock.now
+    @Published private(set) var rememberedMac: MacPairing?
+    @Published private(set) var currentPairing: MacPairing?
+
+    func rememberMac()
+    {
+        guard let currentPairing else { return }
+        do
+        {
+            try currentPairing.save(to: .rememberedMac)
+            rememberedMac = currentPairing
+            pairingIssue = nil
+        }
+        catch { pairingIssue = error.localizedDescription }
+    }
+
+    func forgetMac()
+    {
+        if pairing != nil { clearConnection() }
+        do
+        {
+            try DeviceCredential.rememberedMac.forget()
+            rememberedMac = nil
+            pairingIssue = nil
+        }
+        catch { pairingIssue = error.localizedDescription }
+    }
+
+    private func reconnectMac()
+    {
+        guard part != .following, pairing == nil, pairedMac == nil, !transferring, !isBusy,
+            ContinuousClock.now >= retryAfter, let rememberedMac,
+            let target = advertisements.values.first(where: { $0.pairingID == rememberedMac.id })
+        else { return }
+        pair(target.name, code: rememberedMac.code, automatic: true)
+    }
 
     var scanReceiver: String? { didSet { updateScanner() } }
     @Published private(set) var detectedMac: String?
@@ -203,12 +307,13 @@ import os
         return receivers.isEmpty ? nil : "Mac available"
     }
 
-    /// The Mac drops out of sight while this phone sleeps, or if the network does. The pairing stays, for its code is good until the Mac stops receiving.
-    var seesPairedMac: Bool { pairedMac.map(receivers.contains) ?? false }
+    /// An upload code belongs to a single run of Receive Shoot, even if the Bonjour name stays the same.
+    var seesPairedMac: Bool { pairedMac.map { advertisements[$0] == pairedAdvertisement && pairedAdvertisement != nil } ?? false }
 
     /// After the app was in the background, where iOS may end the search without a word
-    func browseReceiversAgain()
+    func resumeDiscovery()
     {
+        link?.resumeDiscovery()
         guard let old = receiverBrowser else
         {
             return
@@ -223,17 +328,27 @@ import os
         guard receiverBrowser == nil else { return }
         let parameters = NWParameters.tcp
         parameters.includePeerToPeer = true
-        let browser = NWBrowser(for: .bonjour(type: ShootTransfer.service, domain: "local."), using: parameters)
+        let browser = NWBrowser(for: .bonjourWithTXTRecord(type: ShootTransfer.service, domain: "local."), using: parameters)
         browser.browseResultsChangedHandler = { [weak self, weak browser] results, _ in
-            let names: Set<String> = Set(results.compactMap { result in
-                if case .service(let name, _, _, _) = result.endpoint { return name }
-                return nil
-            })
+            let discovered = Dictionary(results.compactMap(MacAdvertisement.init).map { ($0.name, $0) },
+                uniquingKeysWith: { first, _ in first })
             Task { @MainActor in
                 guard let self, let browser, self.receiverBrowser === browser else { return }
+                let names = Set(discovered.keys)
                 let newlyAvailable = names.subtracting(self.receivers)
+                self.advertisements = discovered
+                if let paired = self.pairedAdvertisement, let replacement = discovered[paired.name], replacement != paired
+                {
+                    self.clearConnection()
+                }
+                if let remembered = self.rememberedMac, self.currentPairing?.id == remembered.id,
+                    let renamed = discovered.values.first(where: { $0.pairingID == remembered.id }), renamed != self.pairedAdvertisement
+                {
+                    self.clearConnection()
+                }
                 self.receivers = names.sorted()
-                if let name = newlyAvailable.sorted().first, self.part != .following,
+                self.reconnectMac()
+                if self.pairing == nil, let name = newlyAvailable.sorted().first, self.part != .following,
                    self.pairedMac == nil, !self.isBusy, self.notice == nil
                 {
                     self.tell(self.receivers.count == 1 ? "Point the camera at the QR code on \(name)." : "Choose a Mac in Camera Roll.")
@@ -245,6 +360,7 @@ import os
             {
                 Task { @MainActor in
                     guard let self, let browser, self.receiverBrowser === browser else { return }
+                    self.advertisements = [:]
                     self.receivers = []
                     self.receiverBrowser = nil
                     self.pairingIssue = error.localizedDescription
@@ -260,32 +376,63 @@ import os
 
     func unpair()
     {
+        if currentPairing?.id == rememberedMac?.id, rememberedMac != nil { forgetMac() }
+        clearConnection()
+        retryAfter = .now + .seconds(15)
+    }
+
+    private func clearConnection()
+    {
+        currentPairing = nil
+        pairedAdvertisement = nil
         pairing?.cancel()
         pairing = nil
         pairedMac = nil
         pairedCode = nil
-        pairingIssue = nil
     }
 
-    func pair(_ receiver: String, code: String)
+    func pair(_ receiver: String, code: String, automatic: Bool = false)
     {
-        guard receivers.contains(receiver), !transferring, part != .following else { return }
-        unpair()
+        guard let target = advertisements[receiver], !transferring, part != .following else { return }
+        clearConnection()
+        pairingIssue = nil
         pairing = Task { [weak self] in
             do
             {
-                let endpoint = NWEndpoint.service(name: receiver, type: ShootTransfer.service, domain: "local.", interface: nil)
-                try await ShootTransfer.pair(to: endpoint, code: code)
-                guard !Task.isCancelled, let self else { return }
-                if self.receivers.contains(receiver)
+                let uploadCode: String
+                let credential: MacPairing?
+                if let id = target.pairingID, let instance = target.instance
                 {
+                    let pairing = MacPairing(id: id, code: code)
+                    uploadCode = try await pairing.reconnect(instance: instance)
+                    credential = pairing
+                }
+                else
+                {
+                    let endpoint = NWEndpoint.service(name: receiver, type: ShootTransfer.service, domain: "local.", interface: nil)
+                    try await ShootTransfer.pair(to: endpoint, code: code)
+                    uploadCode = code
+                    credential = nil
+                }
+                guard !Task.isCancelled, let self else { return }
+                if self.advertisements[receiver] == target, self.part != .following
+                {
+                    self.pairedAdvertisement = target
+                    self.currentPairing = credential
+                    self.pairedCode = uploadCode
                     self.pairedMac = receiver
-                    self.pairedCode = code
                 }
             }
             catch
             {
                 guard !Task.isCancelled else { return }
+                self?.retryAfter = .now + .seconds(30)
+                if automatic
+                {
+                    self?.pairingIssue = "Couldn’t reconnect. Check Receive Shoot or forget this Mac and pair again."
+                    self?.pairing = nil
+                    return
+                }
                 self?.pairingIssue = "Couldn’t pair. Check the Mac and its current code."
                 if self?.showsCameraRoll == false { self?.tell("Pairing failed. Check the Mac’s code.") }
             }
@@ -296,8 +443,8 @@ import os
     func sendShoot()
     {
         guard let receiver = pairedMac, let code = pairedCode, seesPairedMac else { return }
-        guard part == .leading, let shoot = activeShoot, !transferring, !followersSaving, !isBusy, !hasTake else { return }
-        let command = ShootCommand.send(shoot: shoot, receiver: receiver, code: code, sessionName: session?.name)
+        guard part == .leading, let shoot = activeShoot, canChangeSession, !followersSaving else { return }
+        let command = ShootCommand.send(shoot: shoot, receiver: receiver, code: code, sessionName: session?.name, streaming: pairedAdvertisement?.streaming)
         Logger(subsystem: "graphics.fabric.gossamer", category: "ingest")
             .info("[ingest] Requesting transfer from \(self.participatingPhones) of \(self.phones.count) connected followers")
         rig?.broadcast(command)
@@ -322,33 +469,57 @@ import os
 
     private func handle(_ command: ShootCommand)
     {
-        guard case .send(let shoot, let receiver, let code, let sessionName) = command else { cancelTransfer(); return }
+        if case .clearVerified(let phone, let offer) = command
+        {
+            guard phone == id.uuidString, !checkingFiles, cleanupOffer == offer,
+                let group = sessionGroups.first(where: { $0.id == offer.shoot }) else { return }
+            Task { await deleteVerifiedTakes(group, requestedByLead: offer) }
+            return
+        }
+        guard case .send(let shoot, let receiver, let code, let sessionName, let streaming) = command else { cancelTransfer(); return }
         if part == .following
         {
             Logger(subsystem: "graphics.fabric.gossamer", category: "ingest")
-                .info("[ingest] Follower received request. Session matches \(shoot == self.activeShoot), allowed \(self.allowsTransfer), busy \(self.isBusy), recordings \(self.recordings.count)")
+                .info("[ingest] Follower received request. Session matches \(shoot == self.activeShoot), allowed \(self.allowsTransfer), busy \(self.isBusy), recordings \(self.recordingCount)")
         }
-        guard shoot == activeShoot, !sending else { return }
+        guard let current = history?.active, shoot == current.id, !sending, !checkingFiles else { return }
         guard part == .leading || allowsTransfer else { updateTransfer("Permission needed in Session"); return }
         guard !isBusy, !isMakingSplat else { updateTransfer("Busy. Try again later."); return }
-        let movies = recordings.filter { FileManager.default.fileExists(atPath: $0.url.path) }
+        upload(current, receiver: receiver, code: code, sessionName: sessionName, streaming: streaming == true)
+    }
+
+    func sendLocal(_ shoot: UUID)
+    {
+        guard part != .following, canChangeSession, !isMakingSplat, seesPairedMac, let receiver = pairedMac,
+            let code = pairedCode, let saved = history?.sessions.first(where: { $0.id == shoot }) else { return }
+        upload(saved, receiver: receiver, code: code, sessionName: saved.name, streaming: pairedAdvertisement?.streaming == true)
+    }
+
+    private func upload(_ saved: SavedSession, receiver: String, code: String, sessionName: String?, streaming: Bool)
+    {
+        let shoot = saved.id
+        let movies = saved.movies(in: Self.folder)
         guard !movies.isEmpty else { updateTransfer("No recordings in this session"); return }
         let token = UUID()
         request = token
+        renewCleanupAuthorization()
+        cleanupResult = nil
         sending = true
         updateTransfer("Sending to \(receiver)…")
         transfer = Task { [weak self, id, name] in
             let result: String
             do
             {
-                try await ShootTransfer.send(
+                let receipts = try await ShootTransfer.sendVerified(
                     movies, shoot: shoot, phone: id, name: name, sessionName: sessionName,
-                    to: .service(name: receiver, type: ShootTransfer.service, domain: "local.", interface: nil), code: code
+                    to: .service(name: receiver, type: ShootTransfer.service, domain: "local.", interface: nil), code: code, streaming: streaming
                 ) { [weak self] message in
                     Task { @MainActor in
                         if let self, self.request == token { self.updateTransfer(message) }
                     }
                 }
+                guard let self, self.request == token else { return }
+                try self.history?.update(shoot) { $0.verified(receipts) }
                 result = "Verified \(movies.count) recordings on \(receiver)"
             }
             catch
@@ -376,7 +547,7 @@ import os
         default: false
         }
     }
-    var canRecord: Bool { canAim && !transferring }
+    var canRecord: Bool { canAim && !transferring && !checkingFiles && !followersCleaning }
 
     func start() async
     {
@@ -646,27 +817,114 @@ import os
     // MARK: Other phones
 
     /// The session to ask about, unless this phone is in one already
-    var invitation: MultipeerLink.Leader?
+    var invitation: NetworkRigLink.Leader?
     {
-        guard !isBusy, part != .leading, phones.isEmpty, !leaders.contains(where: { $0.id == joined?.id }) else
+        guard canChangeSession, part != .leading, phones.isEmpty,
+            !leaders.contains(where: { $0.id == joined?.id && $0.session.id == joined?.session.id && $0.publicKey == joined?.publicKey })
+        else
         {
             return nil
         }
-        return leaders.first { !declined.contains($0.session.id) }
+        return leaders.first { !declined.contains($0.session.id) && !trusts($0) }
+    }
+
+    func trusts(_ leader: NetworkRigLink.Leader) -> Bool
+    {
+        trustedLeads.contains { $0.matches(leader) }
+    }
+
+    func trustJoinedLead()
+    {
+        guard let joined, phones.contains(where: { $0.id == joined.id }) else { return }
+        remember(TrustedLead(joined))
+    }
+
+    private func remember(_ trust: TrustedLead)
+    {
+        trustedLeads = [trust] + trustedLeads.filter { $0.id != trust.id }
+    }
+
+    func setTransferPermission(_ allowed: Bool, for lead: TrustedLead)
+    {
+        guard let index = trustedLeads.firstIndex(where: { $0.id == lead.id }) else { return }
+        trustedLeads[index].allowsTransfer = allowed
+        if let joined, trustedLeads[index].matches(joined)
+        {
+            if !allowed && sending { cancelTransfer() }
+            allowsTransfer = allowed
+        }
+    }
+
+    func setCleanupPermission(_ allowed: Bool, for lead: TrustedLead)
+    {
+        guard let index = trustedLeads.firstIndex(where: { $0.id == lead.id }) else { return }
+        trustedLeads[index].allowsCleanup = allowed
+        if let joined, trustedLeads[index].matches(joined) { allowsCleanup = allowed }
+    }
+
+    func forgetLead(_ lead: TrustedLead)
+    {
+        if let joined, lead.matches(joined) { allowsCleanup = false }
+        if lead.allowsTransfer { setTransferPermission(false, for: lead) }
+        trustedLeads.removeAll { $0.id == lead.id }
+    }
+
+    private func autoJoin()
+    {
+        guard activity == .ready, !showsCameraRoll, !isMakingSplat, !transferring, !isAwaitingFocus,
+            part != .leading, phones.isEmpty else { return }
+        if let match = JoinChoice.automatic(nearby: leaders, trusted: trustedLeads, skipped: declined, following: joined)
+        {
+            join(match.leader, choice: match.choice)
+        }
     }
 
     /// What the next take of the session is called
-    var nextTake: Take.Label? { session.map { counter.next(in: $0.name) } }
+    var nextTake: Take.Label? { part == .leading ? history?.active?.nextTake : nil }
 
     /// Invites the phones nearby to record along with this one.
     func lead(_ name: String)
     {
+        startSession(name, id: UUID())
+    }
+
+    func resume(_ saved: SavedSession)
+    {
+        guard resumable.contains(where: { $0.id == saved.id }) else { return }
+        startSession(saved.name, id: saved.id)
+    }
+
+    private func startSession(_ name: String, id shoot: UUID)
+    {
+        guard canChangeSession, part != .following, history != nil else { return }
+        do
+        {
+            if let saved = try DeviceCredential.leadIdentity.read()
+            {
+                leadIdentity = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: saved)
+            }
+            else
+            {
+                let identity = Curve25519.KeyAgreement.PrivateKey()
+                try DeviceCredential.leadIdentity.save(identity.rawRepresentation)
+                leadIdentity = identity
+            }
+            guard let leadIdentity else { return }
+            let sessionName = NetworkRigLink.Session(name: name, id: shoot.uuidString).name
+            try history?.open(SavedSession(id: shoot, name: sessionName, settings: settings, leadID: id.uuidString,
+                leadKey: leadIdentity.publicKey.rawRepresentation))
+        }
+        catch { problem = error.localizedDescription; return }
         resetTransfer()
         SessionName.remember(name)
         part = .leading
         joined = nil
-        session = MultipeerLink.Session(name: name, id: UUID().uuidString)
+        session = history?.active?.session
+        let restored = history?.active?.settings ?? settings
+        let changed = restored != settings
+        settings = restored
         connect()
+        if changed { Task { await startCameras() } }
     }
 
     func renameSession(_ name: String)
@@ -676,30 +934,50 @@ import os
             return
         }
         SessionName.remember(name)
-        let new = MultipeerLink.Session(name: name, id: old.id)
+        let new = NetworkRigLink.Session(name: name, id: old.id)
         session = new
+        updateSession { $0.name = new.name }
         link?.rename(new)
     }
 
-    func join(_ leader: MultipeerLink.Leader, allowTransfer: Bool = false)
+    func join(_ leader: NetworkRigLink.Leader, choice: JoinChoice)
     {
+        guard canChangeSession, part != .leading, history != nil, leaders.contains(leader),
+            let shoot = UUID(uuidString: leader.session.id) else { return }
+        do
+        {
+            try history?.open(SavedSession(id: shoot, name: leader.session.name, settings: settings,
+                leadID: leader.id, leadKey: leader.publicKey))
+        }
+        catch
+        {
+            decline(leader)
+            problem = "Couldn’t reopen this session. Check the lead’s identity and local storage."
+            return
+        }
         resetTransfer()
-        forgetAim() // The other phone decides now.
+        declined.remove(leader.session.id)
+        pendingTrust = choice.trust(for: leader)
+        forgetAim()
         part = .following
         joined = leader
         session = nil
         connect()
-        allowsTransfer = allowTransfer
+        allowsTransfer = choice.allowTransfer
+        allowsCleanup = choice.allowCleanup
     }
 
-    func decline(_ leader: MultipeerLink.Leader)
+    func decline(_ leader: NetworkRigLink.Leader)
     {
         declined.insert(leader.session.id)
     }
 
     func leaveSession()
     {
+        guard !isBusy, !checkingFiles, part != .leading || canChangeSession else { return }
         resetTransfer()
+        history?.close()
+        leadIdentity = nil
         joined.map(decline) // Or it would ask right away.
         if part == .following
         {
@@ -721,7 +999,7 @@ import os
         attendance = Attendance()
         clockError = nil
         hasTake = false
-        let link = MultipeerLink(role: part == .leading ? .main : .follower, name: name, phone: id, session: session)
+        let link = NetworkRigLink(role: part == .leading ? .main : .follower, name: name, phone: id, session: session, identity: leadIdentity)
         link.found = { [weak self, weak link] found in
             Task { @MainActor in
                 if let self, let link, self.link === link
@@ -743,14 +1021,17 @@ import os
         joined.map(link.join)
     }
 
-    private func found(_ leaders: [MultipeerLink.Leader])
+    private func found(_ leaders: [NetworkRigLink.Leader])
     {
         self.leaders = leaders
-        if let renamed = leaders.first(where: { $0.id == joined?.id })
+        if let joined, let renamed = leaders.first(where: {
+            $0.id == joined.id && $0.session.id == joined.session.id && $0.publicKey == joined.publicKey
+        })
         {
-            if renamed.session.id != joined?.session.id { resetTransfer() }
-            joined = renamed
+            if renamed.session.name != joined.session.name { updateSession { $0.name = renamed.session.name } }
+            self.joined = renamed
         }
+        autoJoin()
     }
 
     private func makeRig(_ link: any RigLink) -> Rig
@@ -761,16 +1042,22 @@ import os
                 if let self, let rig, self.rig === rig, self.part == .following { self.handle(command) }
             }
         }
-        rig.takeChanged = { [weak self, camera, recorder] take in
+        rig.takeChanged = { [weak self, weak rig, camera, recorder] take in
             guard let take else
             {
                 recorder.stop()
                 return
             }
             let turns = camera.quarterTurns // Waits for the cameras' setup, so not in the main thread
-            Task { @MainActor in self?.follow(take, turns) }
+            Task { @MainActor in
+                if let self, let rig, self.rig === rig { self.follow(take, turns) }
+            }
         }
-        rig.settingsChanged = { [weak self] new in Task { @MainActor in await self?.use(new) } }
+        rig.settingsChanged = { [weak self, weak rig] new in
+            Task { @MainActor in
+                if let self, let rig, self.rig === rig { await self.use(new) }
+            }
+        }
         rig.aimChanged = { [weak self, weak rig] new in
             Task { @MainActor in
                 if let self, let rig, self.rig === rig
@@ -792,9 +1079,17 @@ import os
 
     private func use(_ state: Rig.State)
     {
+        let connectionChanged = phones.isEmpty != state.phones.isEmpty
+        if connectionChanged { renewCleanupAuthorization() }
         phones = state.phones.map { ($0.key, $0.value) }.sorted { $0.id < $1.id }
         clockError = state.clockError
         hasTake = state.hasTake
+        if connectionChanged, part == .following, allowsCleanup { tellStatus() }
+        if let pendingTrust, let joined, pendingTrust.matches(joined), state.phones[joined.id] != nil
+        {
+            remember(pendingTrust)
+            self.pendingTrust = nil
+        }
         guard part == .leading else
         {
             return
@@ -834,6 +1129,7 @@ import os
             return
         }
         settings = new
+        if part == .leading { updateSession { $0.settings = new } }
         if !isBusy
         {
             await startCameras()
@@ -855,6 +1151,9 @@ import os
             }
         status.sharesShoot = part == .following && allowsTransfer ? activeShoot : nil
         status.isSending = sending
+        status.cleanupOffer = checkingFiles ? nil : cleanupOffer
+        status.isCleaning = checkingFiles
+        status.cleanupResult = cleanupResult
         status.transfer = transferStatus ?? (part == .following ? (allowsTransfer ? "Sharing allowed" : "Sharing off") : nil)
         status.take = lastTake
         status.aim = aim
@@ -882,6 +1181,8 @@ import os
 
     private func beat() async
     {
+        autoJoin()
+        reconnectMac()
         freeBytes = await Task.detached(priority: .utility) { Self.measureFreeBytes() }.value
         tellStatus()
     }
@@ -940,7 +1241,6 @@ import os
         recordingShoot = activeShoot
         followed = take.take.label
         lastTake = take.take.id
-        take.take.label.map(counter.heard)
         let phone = TakeRecorder.Phone(
             id: id, name: name, model: Self.model, isMain: part != .following, sharesName: phones.contains { $0.status.name == name })
         recorder.follow(take, cameras, phone, quarterTurns: turns, to: Self.folder) { rig.shared(at: $0) }
@@ -951,14 +1251,17 @@ import os
         switch event
         {
         case .armed:
+            cleanupResult = nil
+            renewCleanupAuthorization()
             activity = .armed
             currentTake = followed
+            if let followed, part == .leading { updateSession { $0.heard(followed.number) } }
             live.forgetWay()
         case .recording: activity = .recording(since: Date())
         case .saved(let url, let dropped):
             if let lastTake, let currentTake, let recordingShoot, recordingShoot == activeShoot
             {
-                recordings.append(ShootMovie(take: lastTake, number: currentTake.number, url: url))
+                updateSession { try $0.saved(take: lastTake, number: currentTake.number, url: url) }
             }
             activity = .ready
             self.dropped = dropped
@@ -1022,8 +1325,52 @@ import os
         picture(of: splat).deletingPathExtension().appendingPathExtension("json")
     }
 
+    func deleteVerifiedTakes(_ group: SessionGroup, requestedByLead offer: CleanupOffer? = nil) async
+    {
+        guard canChangeSession, group.verified, !isMakingSplat else { return }
+        if let offer, offer != cleanupOffer || offer.shoot != group.id { return }
+        storageIssue = nil
+        checkingFiles = true
+        cleanupResult = nil
+        tellStatus()
+        defer {
+            renewCleanupAuthorization()
+            checkingFiles = false
+            refresh()
+            tellStatus()
+        }
+        let folder = Self.folder, session = group.session, selection = group.recordings
+        do
+        {
+            let urls = try await Task.detached(priority: .utility) {
+                try session.checkedFiles(selection, in: folder)
+            }.value
+            if let offer, offer != cleanupOffer
+            {
+                cleanupResult = "Cleanup stopped"
+                return
+            }
+            guard !isBusy, !transferring, !isMakingSplat, opened == nil,
+                sessionGroups.first(where: { $0.id == group.id })?.recordings == selection,
+                urls == group.files.map(\.url) else { throw CocoaError(.fileReadUnknown) }
+            for url in urls { try FileManager.default.removeItem(at: url) }
+            try history?.finishCleanup(of: group.id)
+            if offer != nil
+            {
+                cleanupResult = "Cleared \(urls.count) verified takes"
+                tell("Lead cleared \(urls.count) verified takes.")
+            }
+        }
+        catch
+        {
+            if offer != nil { cleanupResult = "Cleanup incomplete. Check this phone." }
+            storageIssue = "Couldn’t finish cleanup. Check the remaining takes and send them again if needed."
+        }
+    }
+
     func delete(_ take: Saved)
     {
+        guard !checkingFiles, !sending else { return }
         try? FileManager.default.removeItem(at: take.url)
         if take.isSplat
         {

@@ -9,19 +9,33 @@ struct CameraRollView: View
     var body: some View
     {
         NavigationStack {
+            let groups = model.sessionGroups
+            let grouped = Set(groups.flatMap { $0.files.map(\.url) })
             List {
                 if model.part != .following { SendShootSection(model: model) }
+                if model.part == .leading, !model.phones.isEmpty { FollowerCleanupSection(model: model) }
+                if model.checkingFiles { ProgressView("Checking local copies…") }
+                if let issue = model.storageIssue { Text(issue).foregroundStyle(.orange) }
+                if !groups.isEmpty
+                {
+                    Section("Sessions") {
+                        ForEach(groups) { group in
+                            SessionFilesView(model: model, group: group, row: row)
+                        }
+                    }
+                }
+                section("On This iPhone", model.takes.filter { !grouped.contains($0.url) })
                 section("Splats", model.splats)
-                section("Captures", model.takes)
                 if model.latest == nil
                 {
                     EmptyNote(title: "No Captures", symbol: "photo.on.rectangle", reason: "What you record appears here.")
                 }
             }
+            .disabled(model.checkingFiles)
             .navigationTitle("Camera Roll")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Camera") { model.showsCameraRoll = false } }
+                ToolbarItem(placement: .cancellationAction) { Button("Camera") { model.showsCameraRoll = false }.disabled(model.checkingFiles) }
             }
             .confirmationDialog(
                 doomed?.isSplat == true ? "Delete this splat?" : "Delete this capture?",

@@ -16,8 +16,8 @@ Trained locally on your Mac, at warp speed. Gossamer is a native app written in 
   60 to 250 sharp frames.
 - **Splats that move, or 4DGS (experimental).** From 3 or more movies of the same moment, filmed by cameras on stands or in hands. Gossamer lines
   them up by their sound, timecode or first frames, and plays the result.
-- **iPhone capture (experimental).** [Gossamer Capture](#gossamer-capture) films with up to two cameras and LiDAR at once, in step with up to 7
-  other iPhones, and makes 3D splats on the phone.
+- **iPhone capture (experimental).** [Gossamer Capture](#gossamer-capture) films with up to two cameras and LiDAR at once and makes 3D splats on the phone.
+  The experimental Wi-Fi transport is designed for one lead and up to 31 followers. Large rigs still need hardware validation.
 - **Projects.** Save a splat with its cameras and settings, then export it again or train it further later.
 - **Your own cameras.** Use cameras from COLMAP or from an earlier take, and save Gossamer's in COLMAP's format.
 - **Automatic cameras.** Finds where each photo was taken, and corrects lens distortion.

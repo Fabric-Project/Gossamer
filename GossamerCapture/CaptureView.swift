@@ -58,7 +58,7 @@ struct CaptureView: View
         .onChange(of: phase) { new in
             if new == .active
             {
-                model.browseReceiversAgain()
+                model.resumeDiscovery()
             }
         }
         .sheet(isPresented: $showsSession, onDismiss: { isCovered = false }) {

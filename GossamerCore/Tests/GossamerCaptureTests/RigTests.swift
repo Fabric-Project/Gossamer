@@ -312,3 +312,133 @@ extension RigTests
         #expect(byMain.withLock { $0 }.allSatisfy { $0.clockError != nil }, "stays in step meanwhile")
     }
 }
+
+extension RigTests
+{
+    @Test func followerTracksThirtyOtherFollowersThroughOneConnection() async throws
+    {
+        let room = Room()
+        let lead = room.join("lead", hostNanoseconds)
+        let follower = room.join("self", hostNanoseconds)
+        let rig = Rig(role: .follower, link: follower, status: RigStatus(name: "Self"))
+        let names = Mutex<Set<String>>([])
+        rig.stateChanged = { state in names.withLock { $0 = Set(state.phones.keys) } }
+        rig.start()
+        defer { rig.stop() }
+        follower.changed?([lead.name])
+        let plan = RigMessage.plan(nil, RigSettings(), nil)
+        follower.received?(try JSONEncoder().encode(plan), lead.name, hostNanoseconds())
+        var roster = Dictionary(uniqueKeysWithValues: (1...30).map { ("phone-\($0)", RigStatus(name: "Camera")) })
+        roster[follower.name] = RigStatus(name: "Self")
+        follower.received?(try JSONEncoder().encode(RigMessage.phones(roster)), lead.name, hostNanoseconds())
+        try await wait { names.withLock { $0.count == 31 } }
+        #expect(names.withLock { $0.contains("lead") && !$0.contains("self") })
+        let remaining = RigMessage.phones([follower.name: RigStatus(name: "Self")])
+        follower.received?(try JSONEncoder().encode(remaining), lead.name, hostNanoseconds())
+        try await wait { names.withLock { $0 == ["lead"] } }
+    }
+}
+
+extension RigTests
+{
+    @Test func thirtyTwoPhonesAgreeOnTakeBoundaries() async throws
+    {
+        let room = Room()
+        let offsets = (0..<32).map { Int64($0) * 3_000_000_123 }
+        let links = offsets.enumerated().map { index, offset in
+            room.join("phone-\(index)") { hostNanoseconds() + offset }
+        }
+        let lead = links[0]
+        let rigs = links.map { link in
+            if link !== lead { link.onlyHears = lead.name }
+            return Rig(role: link === lead ? .main : .follower, link: link, status: RigStatus(name: "Camera"), now: link.clock)
+        }
+        let observations = rigs.map { rig in
+            let observation = Heard()
+            observation.listen(to: rig)
+            rig.start()
+            return observation
+        }
+        defer { rigs.forEach { $0.stop() } }
+        lead.changed?(links.dropFirst().map(\.name))
+        for follower in links.dropFirst() { follower.changed?([lead.name]) }
+
+        // The room injects independent one-way jitter and drops one in five clock packets.
+        try await wait(20) {
+            zip(rigs, links).allSatisfy { ($0.shared(at: $1.clock())?.error ?? .max) < 4_000_000 }
+        }
+        let reference = hostNanoseconds()
+        for (rig, offset) in zip(rigs, offsets)
+        {
+            let estimate = try #require(rig.shared(at: reference + offset))
+            #expect(abs(estimate.nanoseconds - reference) <= estimate.error + 1_000)
+        }
+        rigs[0].record(as: Take.Label(session: "Large rig", number: 1))
+        try await wait { observations.allSatisfy { $0.last != nil } }
+        let take = try #require(observations[0].last)
+        #expect(take.start > hostNanoseconds())
+        try await Task.sleep(for: .seconds(2))
+        rigs[0].endTake()
+        try await wait { observations.allSatisfy { $0.last?.stop != nil } }
+        let stop = try #require(observations[0].last?.stop)
+        for (observation, offset) in zip(observations, offsets)
+        {
+            let local = try #require(observation.last)
+            let localStop = try #require(local.stop)
+            #expect(local.take.id == take.take.id)
+            #expect(abs(local.start - offset - take.start) < 5_000_000)
+            #expect(abs(localStop - offset - stop) < 5_000_000)
+        }
+    }
+}
+
+extension RigTests
+{
+    @Test func cleanupNeedsSeparateConsentAndTheConfirmedBatch() async throws
+    {
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appending(path: "test.mov")
+        try Data([4]).write(to: url)
+        let shoot = UUID(), take = UUID()
+        var saved = SavedSession(id: shoot, name: "Shoot", settings: RigSettings(), leadID: "lead", leadKey: Data())
+        try saved.saved(take: take, number: 1, url: url)
+        let token = UUID()
+        #expect(CleanupOffer(shoot: shoot, recordings: saved.recordings, authorization: token) == nil)
+        saved.verified([take: Data(repeating: 1, count: 32)])
+        #expect(CleanupOffer(shoot: shoot, recordings: saved.recordings, authorization: nil) == nil)
+        let offer = try #require(CleanupOffer(shoot: shoot, recordings: saved.recordings, authorization: token))
+        let stale = try #require(CleanupOffer(shoot: shoot, recordings: saved.recordings, authorization: UUID()))
+        let room = Room()
+        var status = RigStatus(name: "Camera")
+        status.sharesShoot = shoot
+        let lead = Rig(role: .main, link: room.join("lead", hostNanoseconds), status: RigStatus(name: "Lead"))
+        let denied = Rig(role: .follower, link: room.join("denied", hostNanoseconds), status: status)
+        status.cleanupOffer = offer
+        let allowed = Rig(role: .follower, link: room.join("allowed", hostNanoseconds), status: status)
+        let ready = Mutex(false), received = Mutex<[ShootCommand]>([])
+        lead.stateChanged = { state in
+            ready.withLock { $0 = state.phones["allowed"]?.cleanupOffer == offer && state.phones["denied"]?.sharesShoot == shoot }
+        }
+        denied.shootCommand = { _ in Issue.record("Transfer permission must not grant cleanup") }
+        allowed.shootCommand = { command in received.withLock { $0.append(command) } }
+        let rigs = [lead, denied, allowed]
+        rigs.forEach { $0.start() }
+        defer { rigs.forEach { $0.stop() } }
+        room.connect()
+        try await wait { ready.withLock { $0 } && allowed.shared(at: hostNanoseconds()) != nil }
+        let request = ShootCommand.clearVerified(phone: "allowed", offer: offer)
+        denied.broadcast(request)
+        lead.broadcast(.clearVerified(phone: "denied", offer: offer))
+        lead.broadcast(.clearVerified(phone: "allowed", offer: stale))
+        lead.broadcast(request)
+        try await wait { received.withLock { !$0.isEmpty } }
+        status.cleanupOffer = nil
+        allowed.update(status)
+        try await wait { !ready.withLock { $0 } }
+        lead.broadcast(request)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(received.withLock { $0 } == [request])
+    }
+}

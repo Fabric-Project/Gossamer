@@ -17,6 +17,10 @@ public final class Rig: @unchecked Sendable
     private let link: any RigLink
     private let now: @Sendable () -> Int64
     private let queue = DispatchQueue(label: "graphics.fabric.gossamer.rig", qos: .userInitiated)
+    private let probeTick = Int.random(in: 0..<10)
+    private var lastStatus: RigStatus?
+    private var rosterChanged = false
+    private var rosterScheduled = false
     private var clock = SharedClock()
     private var state = State()
     private var take: Take?, settings = RigSettings(), aim: Aim?, own: RigStatus
@@ -49,11 +53,14 @@ public final class Rig: @unchecked Sendable
             guard role == .main else { return }
             switch command
             {
-            case .send(let shoot, _, _, _):
+            case .send(let shoot, _, _, _, _):
                 for (peer, status) in state.phones where status.sharesShoot == shoot
                 {
                     send(.transfer(command), to: peer, reliable: true)
                 }
+            case .clearVerified(let phone, let offer):
+                guard state.phones[phone]?.cleanupOffer == offer else { return }
+                send(.transfer(command), to: phone, reliable: true)
             case .cancel:
                 send(.transfer(command), reliable: true)
             }
@@ -77,7 +84,9 @@ public final class Rig: @unchecked Sendable
             queue.async { self.connected(names) }
         }
         let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now(), repeating: .milliseconds(50), leeway: .milliseconds(5))
+        // Spread both the initial 20 Hz sampling burst and the later 2 Hz probes.
+        let phase = role == .follower ? Int.random(in: 0..<50) : 0
+        timer.schedule(deadline: .now() + .milliseconds(phase), repeating: .milliseconds(50), leeway: .milliseconds(5))
         timer.setEventHandler { [weak self] in self?.tick() }
         queue.async {
             self.timer = timer
@@ -125,7 +134,7 @@ public final class Rig: @unchecked Sendable
             announce()
             // Followers that missed it hear of it again with every plan, so it stays known for a while.
             let reminder = state.phones.isEmpty ? stop - now + Self.ownStopReminder : Self.stopReminder
-            queue.asyncAfter(deadline: .now() + .nanoseconds(Int(reminder))) { [self] in forgetTake(take.id) }
+            queue.asyncAfter(deadline: .now() + .nanoseconds(Int(reminder))) { [self, id = take.id] in forgetTake(id) }
         }
     }
 
@@ -182,9 +191,11 @@ public final class Rig: @unchecked Sendable
             let changed = own.sharesShoot != status.sharesShoot || own.isSending != status.isSending
                 || own.aim != status.aim || own.isAiming != status.isAiming
                 || own.transfer != status.transfer && status.isSending != true
+                || own.cleanupOffer != status.cleanupOffer || own.cleanupResult != status.cleanupResult
+                || own.isCleaning != status.isCleaning
             own = status
             own.clockError = clockError
-            if changed, role == .follower { send(.status(own), reliable: true) }
+            if changed, role == .follower { publishStatus() }
         }
     }
 
@@ -231,7 +242,7 @@ public final class Rig: @unchecked Sendable
         if role == .follower, let main
         {
             // Quickly at first, then only against drift
-            if clock.count < 20 || ticks % 10 == 0
+            if clock.count < 20 || ticks % 10 == probeTick
             {
                 send(.ask(sent: now()), to: main, reliable: false)
             }
@@ -252,32 +263,46 @@ public final class Rig: @unchecked Sendable
             send(.plan(take, settings, aim), reliable: true)
         }
         own.clockError = clockError
-        send(.status(own), reliable: true)
+        publishStatus()
         passOn()
+    }
+
+    private func publishStatus()
+    {
+        guard !state.phones.isEmpty, own != lastStatus else { return }
+        lastStatus = own
+        send(.status(own), reliable: true)
     }
 
     private var clockError: Int64? { role == .main ? 0 : clock.offset(at: now())?.error }
 
     private func passOn()
     {
-        if role == .main, state.phones.count > 1
+        if role == .main, rosterChanged, !state.phones.isEmpty
         {
+            rosterChanged = false
             send(.phones(state.phones), reliable: true)
         }
     }
 
     private func heard(_ status: RigStatus, of phone: String)
     {
-        guard let old = state.phones[phone] else
+        guard let old = state.phones[phone], old != status else
         {
             return
         }
         state.phones[phone] = status
         stateChanged?(state)
-        // What people wait for goes out at once, the rest once a second.
-        if old.activity != status.activity || old.aim != status.aim || old.isAiming != status.isAiming
+        guard role == .main else { return }
+        rosterChanged = true
+        // Coalesce simultaneous changes from a whole rig into one roster.
+        if !rosterScheduled, old.activity != status.activity || old.aim != status.aim || old.isAiming != status.isAiming
         {
-            passOn()
+            rosterScheduled = true
+            queue.asyncAfter(deadline: .now() + .milliseconds(30)) { [weak self] in
+                self?.rosterScheduled = false
+                self?.passOn()
+            }
         }
     }
 
@@ -298,10 +323,15 @@ public final class Rig: @unchecked Sendable
             self.main = nil
         }
         stateChanged?(state)
+        lastStatus = nil
         if role == .main
         {
             send(.plan(take, settings, aim), reliable: true)
+            rosterChanged = true
+            passOn()
         }
+        own.clockError = clockError
+        publishStatus()
     }
 
     private func receive(_ data: Data, _ from: String, _ at: Int64)
@@ -351,6 +381,10 @@ public final class Rig: @unchecked Sendable
             tellTake()
         case .transfer(let command):
             guard role == .follower, from == main else { return }
+            if case .clearVerified(let phone, let offer) = command
+            {
+                guard phone == link.localID, own.cleanupOffer == offer else { return }
+            }
             shootCommand?(command)
         case .status(let status):
             heard(status, of: from)
@@ -359,9 +393,13 @@ public final class Rig: @unchecked Sendable
             {
                 return
             }
-            for (phone, status) in all where phone != from
+            var phones = all
+            phones[link.localID] = nil
+            phones[from] = state.phones[from]
+            if phones != state.phones
             {
-                heard(status, of: phone) // Not of this one, which isn't in its own list
+                state.phones = phones
+                stateChanged?(state)
             }
         }
     }

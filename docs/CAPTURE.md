@@ -9,7 +9,7 @@ one makes a splat on the phone, and those of a session become a still or a movin
 |---|---|---|
 | Which cameras | The LiDAR depth camera, which includes the wide one, plus ultra wide or telephoto | The wide camera can't run next to it: it is the same camera. What a phone allows is asked of it (`supportedMultiCamDeviceSets`), with fallbacks |
 | Depth in the file | Its own movie track of raw 16-bit floats, in meters | Lossless, about 5 MB/s. In a test, Apple's depth HEVC was off by 5 to 90 cm |
-| Clock | Cristian's algorithm against the main phone, over Multipeer Connectivity | Bluetooth and Wi-Fi, with or without a network. The answer with the shortest way back is the best one, and its error is known |
+| Clock | Cristian's algorithm against the main phone, over Network.framework | Followers stagger their probes over Wi-Fi. The answer with the shortest way back is the best one, and its error is known |
 | Start | "Record at this time", 1.5 s ahead | However long the message takes, all start at the same moment. Second 0 of every movie is that moment |
 | Sound | Uncompressed, one channel | For lining up movies by sound, codecs would add their own delay |
 | LiDAR in training | Starting points, and a depth loss | See below |
@@ -24,8 +24,8 @@ copying takes from phone to phone, the second camera in splats that move (Gossam
 | `CaptureFile` | `GossamerCore/Capture` | The file format, and reading it. Everything else in Gossamer sees only this |
 | `PoseTracker` | `GossamerTracking` in the package | Where the phone is, frame by frame. A module of its own, so that debug builds can optimize it: without that, an iPhone follows only every fourth frame |
 | `PoseFollower` | `GossamerCore/Capture` | Runs the tracker while filming |
-| `SharedClock`, `Rig` | `GossamerCapture` in the package | Time and takes between phones. Knows nothing of cameras or of Multipeer Connectivity, so tests run on a Mac |
-| `MultipeerLink` | same | Finds phones and carries messages |
+| `SharedClock`, `Rig` | `GossamerCapture` in the package | Time and takes between phones. Knows nothing of cameras or of the transport, so tests run on a Mac |
+| `NetworkRigLink`, `RigChannel` | same | Bonjour discovery and encrypted TCP from up to 31 followers to one lead |
 | `CaptureWriter` | same | Writes a take. Runs on a Mac too |
 | `CameraRig`, `MotionSource` | same, iOS only | Cameras, microphone, motion |
 | Gossamer Capture.app | `GossamerCapture/` | The window |
@@ -301,7 +301,7 @@ Followers only listen to the main phone, so it passes on to all how each of them
 Phones on their own look for sessions too, so that they can ask to join. The main phone makes known its name, the session's, and a number for each. A phone
 asks once per session, and never while it records. After a break it joins again by itself, also if the main phone or the session has another name now.
 
-Each take of a session has a number, which every phone remembers, so another one can lead later and count on. `TakeFileName` names the movies, such as
+Take numbers belong to the session ID. New sessions start at 1 even when the name was used before. `TakeFileName` names the movies, such as
 `Test-Scene-vPhone-Take-1.mov`. Phones with the same name get part of their number added, and no take ever replaces another. The movie's `CaptureInfo` has
 the session and the take too.
 
@@ -325,16 +325,80 @@ frames of the timecode tells the time to about 2 ms, for the screen itself takes
 
 ## Send Shoot to Mac
 
-1. Open **File → Receive Shoot** in Gossamer on the Mac. Choose the destination folder and leave the receiver window open. Each start creates a fresh pairing code. The QR code appears immediately. **Reveal in Finder** selects the destination folder even before a transfer. Only show it to trusted people. Anyone who can read it can send files while this receiver is running.
-2. Capture shows an in-app notice when a receiver appears. Point the lead iPhone’s normal Gossamer camera at the QR code while idle and tap **Pair**. If several Macs are available, choose one in **Camera Roll** and tap **Scan with Camera**. You can also enter or paste the code in Camera Roll. “Paired” means the receiver proved it has the same key. The phone reconnects for the actual transfer. Start a session before recording, even for one phone. The pairing outlasts sleep and lost networks: Capture looks for the Mac again. It ends with **Unpair**, or when Capture quits. If the Mac stopped receiving meanwhile, it has a new code, so unpair and pair again.
-3. On each follower, choose **Join and Allow Sending** in the invitation, or enable **Session → Let the lead send my takes** after joining. Pairing with a Mac does not grant this permission. Enable it only for a trusted lead. Permission lasts for this session. The lead chooses the destination for all participating phones.
+1. Open **File → Receive Shoot** in Gossamer on the Mac. Choose the destination folder and leave the receiver window open. By default each start creates a fresh pairing code and shows the QR code immediately. **Reveal in Finder** selects the destination folder even before a transfer. Only show it to trusted people. Anyone who can read it can send files while this receiver is running.
+2. Capture shows an in-app notice when a receiver appears. Point the lead iPhone’s normal Gossamer camera at the QR code while idle and tap **Pair**. If several Macs are available, choose one in **Camera Roll** and tap **Scan with Camera**. You can also enter or paste the code in Camera Roll. “Paired” means the receiver proved it has the same key. The phone reconnects for the actual transfer. Start a session before recording, even for one phone. The pairing outlasts sleep and lost networks: Capture looks for the Mac again. A one-time pairing ends with **Unpair**, when Capture quits, or when the receiver restarts.
+3. On each follower, enable **Allow sending takes to the lead’s Mac** in the invitation, or enable **Session → Let the lead send my takes** after joining. Pairing with a Mac does not grant this permission. Enable it only for a trusted lead. This switch applies to the current session. The lead chooses the destination for all participating phones.
 4. After the last take finishes saving, open **Camera Roll** on the lead. Check the Mac and the sharing status next to each connected follower. Tap **Send Shoot to Mac** once.
 5. Keep Capture open on every phone. Check each phone's result on the lead and the verified counts on the Mac before ending the session. Four phones with five takes each should show five recordings from each of four cameras. A phone that missed a take or disconnected can have fewer. A disconnected phone does not receive commands.
 
-The active session includes movies saved locally since that phone started or joined the session. Ending the session, leaving, or restarting Capture clears this selection. Camera Roll sharing remains available for older recordings. Originals remain on each phone.
+### Changing sessions and managing local storage
 
-The rig sends the receiver name and pairing key over its encrypted connection to opted-in followers. Each phone independently resolves the Mac's Bonjour service and sends its own files over a TLS connection with the pairing key. Allow local network access on all devices. The transport allows peer-to-peer Wi-Fi. A shared Wi-Fi network is the simplest setup. This workflow does not use AirDrop.
+- **Session → New Session** on the lead keeps camera settings and starts a fresh shoot. Trusted followers join when ready.
+  Other phones can accept the invitation for this shoot only. No fixed camera list is required.
+- For a break, leave Capture open. After a relaunch, the original lead can use **Session → Resume Session** to restore
+  the shoot ID, camera settings, next take number and saved takes. Followers rejoin using their usual trust settings.
+  A follower that explicitly left can choose the session under **Sessions Nearby**.
+- **Camera Roll → Sessions** groups this phone’s movies by shoot. Expand a session for individual takes, total storage
+  and transfer status. To send an earlier shoot from one phone, leave follower mode, pair with a Mac, expand the
+  shoot and choose **Send This iPhone’s Takes to Mac**. To collect from everyone, resume the shoot on the lead.
+  **On This iPhone** contains standalone movies and older files without a saved session index. Splats stay separate.
+- **Delete Verified Takes from iPhone** appears after a Mac has acknowledged all remaining local takes in that shoot.
+  Confirm that the Mac copy still exists. Capture checks the local contents against the acknowledged digests before
+  deleting. This affects only the selected shoot on this phone. An active session keeps its next take number.
+  Cleaning up a closed session also removes its local resume entry.
+
+### Clear verified follower recordings
+
+Allow **Let the lead delete verified takes** in Session or opt in when joining. This is off by default, including for
+previously trusted leads. For your own phones, save the choice under **Trusted Leads**. Sending permission alone never
+allows deletion. A lead with deletion permission can clear verified takes without a second prompt on the follower.
+
+After checking the Mac copies, open **Camera Roll → Follower Storage** on the lead. Check each eligible phone and
+confirm **Clear Verified Takes on Followers**. This affects only this session on the connected, eligible followers.
+Leave Capture open on the phones. Each follower checks its permissions and hashes its files locally before deletion.
+Busy phones and phones with unverified takes are skipped. A disconnected phone gets no deferred deletion request.
+Check the per-phone results before packing up. The lead’s own recordings use the separate local cleanup button.
+
+### Transfer performance
+
+A compatible receiver advertises support for a SHA-256 trailer. Capture computes each digest as it uploads the movie,
+including any resumed prefix in the hash. The Mac reads the saved file back and checks it before acknowledging the take.
+Older receivers continue to use checksums in the initial manifest. Each phone reads one chunk ahead and waits for the
+previous send to complete before submitting another. When a slot opens the next queued phone wakes immediately.
+
+The MB/s figure is average movie payload throughput for the current take, excluding bytes skipped on resume. The Mac’s
+figure measures received bytes. The sender’s figure measures bytes accepted by the network stack. To compare full shoots,
+also time from Send to the final verification, including queue waits and disk checks.
+
+The rig sends the receiver name and temporary upload key over its encrypted connection to opted-in followers. Each phone independently resolves the Mac's Bonjour service and sends its own files over a TLS connection with the upload key. Allow local network access on all devices. The transport allows peer-to-peer Wi-Fi. A shared Wi-Fi network is the simplest setup. This workflow does not use AirDrop.
 
 The Mac names each new shoot folder after the lead’s session at first transfer (for example, **Timecode Test**). A different shoot with the same name gets a numeric suffix. Keep the hidden UUID marker so later transfers find the same folder. Existing **Shoot UUID** folders remain in use. Inside each folder the Mac writes a JSON manifest per phone and one folder per take number and UUID. Each movie is named by phone UUID so identical camera names do not collide. The manifests describe the expected files, including their sizes and SHA-256 digests. Only verified recordings receive a .mov extension. Files keep all original tracks and metadata.
 
-**Retrying.** If a transfer stops, choose the same folder and send again while the session is still active. Use the new code if the receiver restarted. The Mac resumes hidden partial files, verifies completed files and refuses to overwrite a conflicting recording. A checksum failure discards only the damaged partial. Send again to start that file from the beginning. Stop Receiving or close the receiver window to stop accepting connections.
+**Retrying.** If a transfer stops, choose the same folder and send again from the active or saved session. Use the new code if the receiver restarted. The Mac resumes hidden partial files, verifies completed files and refuses to overwrite a conflicting recording. A checksum failure discards only the damaged partial. Send again to start that file from the beginning. Stop Receiving or close the receiver window to stop accepting connections.
+
+## Rig connections
+
+Use the same version of Capture on every phone. The lead advertises a session and a Curve25519 public key over Bonjour.
+Followers trust the discovery record when selecting a session and keep that key across reconnects. Discovery does not verify
+ownership of a phone, so use a trusted network. Each connection uses a fresh follower key and lead challenge, with separate
+AES-GCM keys and ordered frames in each direction. Followers learn about one another through the lead's roster.
+
+Recording needs no Mac. When sending a shoot, the Mac admits two movie uploads at once from queue-aware phones.
+Queued phones receive a negative resume offset until a slot opens. Older senders retain immediate admission.
+
+### Remembering a rig
+
+- On each follower, enable **Remember these choices for this lead** when joining, or choose **Trust and Auto-Join** after connecting. Capture remembers the
+  lead’s device ID and public key. A changed name is fine. A replacement key requires manual approval. When idle, a phone
+  joins a trusted session with recording permission only by default. Under **Session → Trusted Leads**, turn on
+  **Allow sending in future sessions** for a lead to grant sending now and on subsequent joins. The lead chooses the
+  destination Mac. The current-session switch can override that choice for one shoot. Turning off the saved permission
+  also revokes it in the active session with that lead. **Leave Session** skips that session across launches until you explicitly rejoin.
+  **Forget** removes both saved permissions. It leaves the current connection intact.
+- On the Mac, enable **Allow remembered leads** before choosing the folder. Scan the reusable code with the lead and select
+  **Camera Roll → Remember This Mac**. For subsequent leads, use **Pair Another Lead**. Only one Mac is saved per lead.
+  The next time the Mac opens Receive Shoot and chooses a folder, Capture reconnects automatically, even after a rename.
+  Sending still requires **Send Shoot to Mac**. The reusable credential stays in the two devices’ Keychains.
+- **Forget Saved Mac** removes automatic pairing on that phone. **Unpair** also ends its current pairing. To revoke every
+  copy of the reusable code, stop receiving and select **Reset Pairing Code** on the Mac. Disabling remembered leads
+  temporarily uses a one-time code and leaves the saved key intact.

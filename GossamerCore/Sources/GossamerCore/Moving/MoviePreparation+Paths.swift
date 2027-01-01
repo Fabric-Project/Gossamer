@@ -13,42 +13,39 @@
         /// Depth of all moments at one scale, silhouettes of what moves, and points on everything
         func comparePaths() throws -> [MovingScene.Point]
         {
-            let scales = try fitMoments()
+            let points = matched.map(\.position)
+            let scales: [Float]
+            (frameMaps, scales) = try Self.fitted(frameMaps, to: points)
             let found = scales.sorted()
             log.append(String(format: "depth times %.3f to match the points, from %.3f to %.3f", found[found.count / 2], found[0], found[found.count - 1]))
             try groundMoments()
             let all = frameMaps
             let losses = try tools.moving.dropContradictions(&frameMaps)
-            let lost = shots.indices.map { i in losses.reduce(0) { $0 + $1[i] } / Float(max(losses.count, 1)) }
+            let lost = (0..<used).map { i in losses.reduce(0) { $0 + $1[i] } / Float(max(losses.count, 1)) }
             log.append("depth that other cameras contradict: " + lost.map { String(format: "%.0f%%", $0 * 100) }.joined(separator: " "))
-            let masks = try findMoves(all)
-            try makeSilhouettes(masks)
-            let points = scenePoints()
+            silhouettes = try outlines(all, of: 0..<used)
+            logSilhouettes()
+            try addHeldOut(points)
             for k in frameMaps.indices
             {
-                // Those that are held out only show what moves.
-                frameMaps[k] = Array(frameMaps[k].prefix(used))
                 for i in frameMaps[k].indices
                 {
                     let outline = silhouettes[k][i]
                     frameMaps[k][i].markPeople { outline[core: $0] == 1 }
                 }
             }
-            return points
+            return scenePoints()
         }
 
         /// The network tells the shape of each moment, and points that stand still its size.
-        private func fitMoments() throws -> [Float]
+        private static func fitted(_ raw: [[DepthMap]], to points: [SIMD3<Float>]) throws -> (maps: [[DepthMap]], scales: [Float])
         {
-            let points = matched.map(\.position)
-            let raw = frameMaps
             let fitted = try concurrentMap(raw.count) { k in
                 var maps = raw[k]
                 let scale = DepthMap.fit(&maps, to: points)
                 return (maps, scale)
             }
-            frameMaps = fitted.map(\.0)
-            return fitted.map(\.1)
+            return (fitted.map(\.0), fitted.map(\.1))
         }
 
         /// LiDAR is more exact than the network, where a phone has it.
@@ -93,10 +90,10 @@
         }
 
         /// Per moment and camera, 1 where something moves or somebody is
-        private func findMoves(_ maps: [[DepthMap]]) throws -> [[MTLBuffer]]
+        private func findMoves(_ maps: [[DepthMap]], of some: Range<Int>) throws -> [[MTLBuffer]]
         {
             let views = maps.indices.flatMap { k in
-                shots.indices.map { i in
+                some.map { i in
                     MovingGPU.MomentView(
                         camera: i, moment: k, picture: framePictures[k][i], map: maps[k][i], gain: paths[i].place(at: moment(k)).gain)
                 }
@@ -108,8 +105,8 @@
             {
                 somebody.map { Self.add($0, to: mask) }
             }
-            try addDifferences(to: moves)
-            return maps.indices.map { k in Array(moves[k * shots.count..<(k + 1) * shots.count]) }
+            try addDifferences(to: moves, of: some)
+            return maps.indices.map { k in Array(moves[k * some.count..<(k + 1) * some.count]) }
         }
 
         private static func add(_ more: MTLBuffer, to mask: MTLBuffer)
@@ -122,12 +119,12 @@
         }
 
         /// Cameras that stood still also know the empty room. `masks` has those of each moment one after the other.
-        private func addDifferences(to masks: [MTLBuffer]) throws
+        private func addDifferences(to masks: [MTLBuffer], of some: Range<Int>) throws
         {
             var used: [String] = []
-            for (i, shot) in shots.enumerated()
+            for i in some
             {
-                guard let room = standingRooms[shot.photo] else
+                guard let room = standingRooms[shots[i].photo] else
                 {
                     continue
                 }
@@ -136,7 +133,7 @@
                 let shares = found.map { one in Double(one.mask.count { $0 == 1 }) / Double(one.mask.count) }
                 for (k, one) in found.enumerated() where shares[k] <= Self.mostDifferent
                 {
-                    Self.add(one.mask.buffer, to: masks[k * shots.count + i])
+                    Self.add(one.mask.buffer, to: masks[k * some.count + i - some.lowerBound])
                 }
                 used.append(String(format: "%.0f%%", 100 * shares.sorted()[shares.count / 2]))
             }
@@ -146,21 +143,32 @@
             }
         }
 
-        private func makeSilhouettes(_ masks: [[MTLBuffer]]) throws
+        /// Per moment, what moves in some of the shots
+        private func outlines(_ maps: [[DepthMap]], of some: Range<Int>) throws -> [[VisualHull.Silhouette]]
         {
+            let masks = try findMoves(maps, of: some)
             let found = try tools.moving.silhouettes(
-                masks.indices.flatMap { k in shots.indices.map { (framePictures[k][$0], nil, masks[k][$0]) } }, findsPeople: true, cleans: true)
-            for k in masks.indices
+                masks.indices.flatMap { k in some.map { (framePictures[k][$0], nil, masks[k][$0 - some.lowerBound]) } }, findsPeople: true, cleans: true)
+            return masks.indices.map { k in Array(found[k * some.count..<(k + 1) * some.count]) }
+        }
+
+        /// What is held out is only looked at once all that training starts from is settled.
+        private func addHeldOut(_ points: [SIMD3<Float>]) throws
+        {
+            guard used < shots.count else
             {
-                silhouettes[k] = Array(found[k * shots.count..<k * shots.count + used])
-                for i in used..<shots.count
+                return
+            }
+            let found = try outlines(Self.fitted(scoringMaps, to: points).maps, of: used..<shots.count)
+            scoringMaps = []
+            for (k, own) in found.enumerated()
+            {
+                for (i, silhouette) in own.enumerated()
                 {
-                    let one = unusedFrames[(i - used) * silhouettes.count + k]
-                    held.append(
-                        HeldOutFrame(movie: shots[i].photo, image: one.image, camera: one.camera, silhouette: found[k * shots.count + i]))
+                    let one = unusedFrames[i * silhouettes.count + k]
+                    held.append(HeldOutFrame(movie: shots[used + i].photo, image: one.image, camera: one.camera, silhouette: silhouette))
                 }
             }
-            logSilhouettes()
         }
 
         /// What moves gets points at each moment, and the rest once.

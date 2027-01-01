@@ -40,6 +40,8 @@
         var framePictures: [[PixelImage]] = [], unusedFrames: [(image: PixelImage, camera: Camera)] = []
         /// Depth at the moments that also have silhouettes
         var frameMaps: [[DepthMap]] = []
+        /// The same of all shots, if the cameras moved and some are held out. Only tells what moves in those.
+        var scoringMaps: [[DepthMap]] = []
         /// When each camera took them, in seconds of its movie
         var frameTimes: [[Double]] = []
         private(set) var timings: [(part: String, seconds: Double)] = []

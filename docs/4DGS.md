@@ -553,7 +553,33 @@ one run each, movies 1 s long, not aligned. Full frame for movies.
 | Bed in hands, phone 4, second lens | 12.8 | 13.4 | 0.445 → 0.529 | | |
 | Studio Take 2 on stands, one phone | 12.7 | **13.9** | 0.609 → 0.700 | 19.6 → 23.0 s | 64 → 88 s |
 
-- **Moving splats train slower:** 14 to 17% in hands, 36% on stands, where there are two more lenses to train on. Not looked into yet.
+- **Moving splats train slower:** 14 to 17% in hands, 36% on stands, where there are two more lenses to train on. In hands, that is
+  [the price of dropout](#why-dropout-takes-longer), and worth it. Stands were not looked into.
+
+### Why dropout takes longer
+
+Looked into on 2027-01-01 with the bed in hands, 1 s, 3,000 steps, phones 2 and 3 held out in turn. Other work shared the GPU, so this goes by
+how much there was to draw, not by seconds. Compared with neither dropout nor camera correction, 1 run each:
+
+| | Splats in the end | Pairs of tile and splat |
+|---|---|---|
+| Camera correction | -1 to +1% | less than +1% |
+| Dropout | +17 to 18% | **+21 to 25%** |
+| Both | +14 to 15% | +21 to 24% |
+
+Camera correction's own gradients take another 4% of the GPU's time. Dropout brings nearly all of the quality, so both stay.
+
+**Tried, and not kept:**
+
+- **Fading that makes up for dropout.** A splat left out of a view doesn't fade with it, so more of them stay. Fading the others by more brings
+  the number down to +2 to 6%, but pairs only to +18 to 20%, and costs 0.8 to 1.1 dB (full frame, aligned, 1 run per phone).
+- **A cutoff for faint edges that grows with dropout.** Splats that stay are drawn up to 1 / 0.7 times as opaque, so their edges reach farther out
+  than in finished splats. 4 to 5% fewer pairs, but the full frame was no better in any of 4 comparisons, and 0.7 dB worse on average.
+  Runs with the same settings differ by up to 1.6 dB, so this is not certain.
+- **Finding the cameras' gradients in `adamStep`,** which needs the same gradients of splats. Slower: 8.9 s for the merged step, 8.0 s for the two
+  apart. Probably too much for the GPU's registers.
+- **Smaller savings, 1% of the time at best, not worth the change:** no camera gradients in the first tenth of training, where nothing uses them, and none
+  for splats without a gradient (not measured). Deciding on dropout before working out where a splat has moved saved nothing we could measure.
 
 ## What to try, in order
 

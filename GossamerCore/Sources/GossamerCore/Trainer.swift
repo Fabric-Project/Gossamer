@@ -258,7 +258,8 @@ public final class Trainer
         if let poses
         {
             try poseSlopes.encode(
-                state.model, passes: Array(passes.prefix(batch.count)), rasterizer: rasterizer, pivots: batch.map { poses.pivot($0.pose!) })
+                state.model, passes: Array(passes.prefix(batch.count)), rasterizer: rasterizer, pivots: batch.map { poses.pivot($0.pose!) },
+                every: 4, from: i % 4)
         }
         try optimizer.encodeStep(
             state, passes: passes, rasterizer: rasterizer, step: stepsDone + i, rates: schedule.rates(i, radius: radius),

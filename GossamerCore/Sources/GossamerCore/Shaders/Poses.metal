@@ -5,7 +5,8 @@ kernel void poseSlopes(constant Uniforms* views [[buffer(0)]], constant float4* 
                        device const Splat* splats [[buffer(2)]], device const Rest* rest [[buffer(3)]],
                        device const Projected* projected [[buffer(4)]], device const Sums* sums [[buffer(5)]],
                        device const Motion* motion [[buffer(6)]], device atomic_float* slopes [[buffer(7)]],
-                       constant uint& count [[buffer(8)]], uint i [[thread_position_in_grid]]) {
+                       constant uint& count [[buffer(8)]], constant uint2& chosen [[buffer(9)]], uint place [[thread_position_in_grid]]) {
+    const uint i = place * chosen.x + chosen.y;
     const uint n = views[0].splatCount;
     Splat splat = splats[i];
     for (uint k = 0; k < count; ++k) {

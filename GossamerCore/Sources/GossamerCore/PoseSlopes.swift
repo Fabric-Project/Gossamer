@@ -20,7 +20,9 @@ final class PoseSlopes
     }
 
     /// Of some views whose backward passes have been encoded, before the optimizer changes the splats. `pivots` are what the world turns around.
-    func encode(_ model: SplatModel, passes: [Rasterizer.Pass], rasterizer: Rasterizer, pivots: [SIMD3<Double>]) throws
+    /// Looks only at one in `interval` splats, from the `first`. Six numbers per camera need no more, if the next step looks at others.
+    func encode(_ model: SplatModel, passes: [Rasterizer.Pass], rasterizer: Rasterizer, pivots: [SIMD3<Double>], every interval: Int = 1, from first: Int = 0)
+        throws
     {
         precondition(passes.count == pivots.count && passes.count <= Self.mostViews)
         var views = passes.map(\.uniforms)
@@ -36,7 +38,8 @@ final class PoseSlopes
                 encoder.setBytes(&views, length: MemoryLayout<ViewUniforms>.stride * views.count, index: 0)
                 encoder.setBytes(&centers, length: 16 * centers.count, index: 1)
                 encoder.setValue(passes.count, index: 8)
-                encoder.dispatch(threads: model.count)
+                encoder.setValue(SIMD2(UInt32(interval), UInt32(first)), index: 9)
+                encoder.dispatch(threads: (model.count - first + interval - 1) / interval)
             }
         }
     }

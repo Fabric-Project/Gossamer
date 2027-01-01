@@ -13,7 +13,7 @@ public struct TrainingOptions: Sendable
     public var steps = 1000
     /// Learns what the cameras did to the light, so that the splats show none of it. See `PPISP`.
     public var learnsCameras = false
-    /// Learns how far the cameras are from where they were found. See `CameraPoses`. For movies: photos gain at most 0.1 dB, and take 30% longer.
+    /// Learns how far the cameras are from where they were found. See `CameraPoses`. For movies: photos gain at most 0.1 dB.
     public var adjustsCameras = false
     /// The share of splats that each view does without by the end of training, chosen at random each time. None can then count on others to hide
     /// what it gets wrong, as splats do that only look right from where photos were taken (DropGaussian, CVPR 2025). Nil for `usualDropout` with

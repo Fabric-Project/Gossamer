@@ -58,6 +58,12 @@ import simd
         let slopes = try PoseSlopes(gpu: gpu)
         try slopes.encode(model, passes: [pass], rasterizer: rasterizer, pivots: [pivot])
         let found = try slopes.read(1)[0]
+        let quarters = try (0..<4).map { first in
+            try slopes.encode(model, passes: [pass], rasterizer: rasterizer, pivots: [pivot], every: 4, from: first)
+            return try slopes.read(1)[0]
+        }
+        #expect(simd_distance(quarters.reduce(.zero) { $0 + $1.turn }, found.turn) < 1e-3 * simd_length(found.turn))
+        #expect(simd_distance(quarters.reduce(.zero) { $0 + $1.move }, found.move) < 1e-3 * simd_length(found.move))
         for k in 0..<6
         {
             func at(_ d: Double) throws -> Double

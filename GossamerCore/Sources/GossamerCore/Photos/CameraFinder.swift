@@ -313,6 +313,10 @@ public final class CameraFinder
         for (i, camera) in guesses
         {
             shots[i].start = camera.resized(width: sizes[i].width, height: sizes[i].height)
+            if infos[i].cut == nil, infos[i].capture?.uprightLens(infos[i].track) != nil
+            { // The phone knows its lenses better than the network does.
+                shots[i].start!.focal = shots[i].guess.focal
+            }
         }
         // Of a panorama or fisheye photo, the network places the front. The other sides follow from it.
         let fronts = Dictionary(uniqueKeysWithValues: guesses.compactMap { i, _ in rigs[i].map { ($0, shots[i].start!) } })
@@ -407,6 +411,10 @@ public final class CameraFinder
             if let cut = infos[i].cut
             {
                 return SIMD2(repeating: cut.focal)
+            }
+            if let told = infos[i].capture?.uprightLens(infos[i].track)
+            {
+                return told.focal * Float(infos[i].width) / Float(told.width)
             }
             let own = zip(guesses, relative).filter { numbers[$0.0.photo] == numbers[i] }.map(\.1)
             let stated = infos[i].lens.focalLength35

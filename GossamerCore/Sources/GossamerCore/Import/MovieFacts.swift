@@ -48,6 +48,12 @@ public struct MovieFacts: Sendable
         hasTurned = capture.flatMap(Self.hasTurned)
     }
 
+    /// Nil if the movie doesn't tell
+    static func hasTurned(_ url: URL) -> Bool?
+    {
+        CaptureFile.known(url).flatMap(hasTurned)
+    }
+
     private static func hasTurned(_ file: CaptureFile) -> Bool?
     {
         guard file.hasMotion, let motion = try? file.motion(), let first = motion.first else

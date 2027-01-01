@@ -9,6 +9,8 @@
         private static let mostFrames = 240, framesAround = 12
         /// Every how many frames one is placed, if the phone tells how it moved in between
         private static let usualStep = 2
+        /// So many frames tell where a phone is that stood still.
+        private static let stillFrames = 4
         /// Seconds, and share of the time between placed frames, for `CameraPath.following`. Tried on a take of 3 phones in hands, one of which was held out:
         /// 0.4 s blurs what lens shift and shaking do, and lost 1 dB. Placing each frame instead of every second one won nothing.
         private static let reach = 0.05, reachShare = 0.6
@@ -26,13 +28,30 @@
             let chosen = Array(Set(stride(from: 0, to: seconds.count, by: step)).union([seconds.count - 1])).sorted()
             let around = Self.momentsAround(movies, seconds)
             let moments = chosen.map { seconds[$0] } + around
-            let infos = chosen.flatMap { all[$0] } + around.flatMap { movies.stills(at: $0, like: stills) }
+            let grid = chosen.flatMap { all[$0] } + around.flatMap { movies.stills(at: $0, like: stills) }
+            let isStill = movies.movies.map { MovieFacts.hasTurned($0) == false }
+            let slots = Self.slots(isStill, moments: moments.count)
+            let infos = slots.map { grid[$0] }
             let photos = PhotoSet(infos, processor: try ImageProcessor(gpu: refiner.gpu))
-            videos = infos.indices.map { $0 % stills.count }
+            videos = slots.map { $0 % stills.count }
             defer { videos = nil }
-            let found = Self.resized(
+            var found = Self.resized(
                 try find(photos, guessing: { try progress(0.4 * $0) }, placing: { try progress(0.4 + 0.6 * $0) }))
-            return try paths(found, movies.movies.count, moments, used: chosen.count, stills, tracks)
+            for i in found.shots.indices
+            {
+                found.shots[i].photo = slots[found.shots[i].photo]
+            }
+            return try paths(found, moments, used: chosen.count, stills, tracks, isStill)
+        }
+
+        /// Which frames are placed, as moment times the number of cameras plus the camera. All of a phone that moved, and a few of one that stood still,
+        /// for more would only tell the same again.
+        static func slots(_ isStill: [Bool], moments: Int) -> [Int]
+        {
+            let some = Set((0..<stillFrames).map { ($0 * 2 + 1) * moments / (2 * stillFrames) })
+            return (0..<moments).flatMap { k in
+                isStill.indices.filter { !isStill[$0] || some.contains(k) }.map { k * isStill.count + $0 }
+            }
         }
 
         /// Moments spread over the rest of the movies. From more places, more of what stands still is known, and more exactly.
@@ -89,16 +108,18 @@
         }
 
         private func paths(
-            _ found: Reconstruction, _ count: Int, _ moments: [Double], used: Int, _ stills: [PhotoInfo], _ tracks: [[CameraPath.Place]?]
+            _ found: Reconstruction, _ moments: [Double], used: Int, _ stills: [PhotoInfo], _ tracks: [[CameraPath.Place]?], _ isStill: [Bool]
         ) throws -> Reconstruction
         {
             var result = found
             result.shots = []
             result.leftOut = []
             result.paths = []
+            let count = stills.count
             for movie in 0..<count
             {
-                let own = found.shots.filter { $0.photo % count == movie && $0.photo / count < used }
+                let own = found.shots.filter { $0.photo % count == movie && (isStill[movie] || $0.photo / count < used) }
+                let used = isStill[movie] ? min(Self.stillFrames, moments.count) : used
                 guard own.count * 2 >= used else
                 {
                     let name = stills[movie].movieName
@@ -116,7 +137,12 @@
                 shot.support = own.map(\.support).sorted()[own.count / 2]
                 shot.camera.center = own.reduce(.zero) { $0 + $1.camera.center } / Float(own.count)
                 var path = CameraPath(own.map { .init(seconds: moments[$0.photo / count], camera: $0.camera, usual: shot.camera, gain: $0.gain) })
-                if let track = tracks[movie]
+                if isStill[movie]
+                {
+                    path = path.standing()
+                    log.append("\(stills[movie].movieName): stood still, placed by \(own.count) frames")
+                }
+                else if let track = tracks[movie]
                 {
                     let scale = path.scale(of: track)
                     log.append(Self.describe(path, track, scale, stills[movie].movieName))

@@ -85,9 +85,9 @@ out.
 2. Drop in all the movies. Gossamer shows what it can make of them: choose **4D Gaussian**, and set **Synchronization** to **None** if
    there is no sound or timecode.
 3. Click a movie to nudge it by single frames if it is early or late. A phone that filmed with two
-   lenses has a row for each. Both are used if **Cameras Moved** is on, else only the first. Then choose the start and the length. 2 seconds are
-   a good first try, and take about 2 minutes.
-4. Turn on **Cameras Moved** if someone held the cameras. Movies of Gossamer Capture tell by themselves.
+   lenses has a row for each, and both are used. Then choose the start and the length. 2 seconds are a good first try, and take about
+   2 minutes.
+4. **Cameras Moved** turns on by itself if the movies show that someone held a camera. Those on stands still count as standing then.
 5. Click **Make Splat** in the toolbar, then play it with the space bar.
 
 It looks best from between the cameras. Views from beyond them, or from sides that no camera filmed, fall apart.

@@ -156,6 +156,7 @@
                 for i in maps.indices
                 {
                     maps[i].pose = i
+                    maps[i].clock = clock(i)
                 }
                 frameMaps.append(maps)
                 if !paths.isEmpty

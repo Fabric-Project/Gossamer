@@ -15,6 +15,8 @@ struct DepthMap: Sendable
     var people: [Bool] = []
     /// See `TrainingPhoto.pose`.
     var pose: Int?
+    /// See `TrainingPhoto.clock`.
+    var clock: Int?
 
     /// `isSolid` says where somebody surely is, from 0 to 1 across and down.
     mutating func markPeople(_ isSolid: (SIMD2<Float>) -> Bool)

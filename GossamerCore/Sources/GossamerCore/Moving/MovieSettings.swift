@@ -24,6 +24,7 @@
         {
             training.steps = 3000
             training.learnsCameras = true
+            training.adjustsCameras = true
             training.fade = 0.997
             training.depth = 0.5
         }

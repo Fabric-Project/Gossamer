@@ -17,6 +17,9 @@ struct TrainingPhoto: Sendable
     var gain = SIMD3<Float>.one
     /// Parts of one photo have the same number, counted from 0. Nil if all are whole.
     var source: Int?
+    /// Photos with the same number keep their places to each other if `TrainingOptions.adjustsCameras`, such as the frames of a movie. Nil if each photo, or all
+    /// parts of one, may move on their own.
+    var pose: Int?
     /// Which part it is, if that photo was taken with a fisheye lens
     var fisheye: (side: Panorama.Side, lens: Fisheye)?
     /// At 1/1, 1/2 and 1/4 size, if there are too many photos to keep in memory

@@ -405,6 +405,38 @@ the two held-out cameras, in dB:
 - Weights and variants were chosen on these held-out cameras, so expect somewhat less elsewhere. Differences of 0.5 dB in the full frame are noise.
 - Points for performers from depth instead of silhouettes gained nothing on the dance and lost 1.2 dB on camera 10.
 
+### Five cameras in front
+
+How the next sections measure. A person picked the cameras by looking at their pictures: those that see faces, as anyone would place them who
+has only five. 1 s of each recording, and two cameras that training never sees:
+
+| Recording | Trained on | Held out | Steps |
+|---|---|---|---|
+| apt-dance-01, from 16.985 s | 01, 13, 28, 38, 41 | 09, 10 | 1,900 |
+| spidermen-01, from 15 s | 01, 10, 12, 24, 35 | 42, 44 | 1,900 |
+| Joika, Take 5, from 3 s: our own, five phones | four phones, nine lenses | the fifth phone, both lenses | 2,050 |
+| apt-dance-01 with 16 cameras, 0.5 s | 01, 02, 05, 07, 13, 14, 16, 18, 21, 23, 28, 29, 33, 37, 38, 41 | 09, 10 | 3,000 |
+
+Held-out cameras were found together with the others, and are off by a few pixels too. That error would hide what training gains. So each is
+**aligned** first: moved by up to 300 steps to where the finished splat fits its pictures best, and its colors fitted by one line for each of
+red, green and blue. Each cell is performers / full frame in dB, and means of 3 runs unless it says otherwise.
+
+### Correct the cameras while training
+
+Each camera gets a small turn and shift, learned along with the splats (`CameraPoses`).
+
+| | As found | **Corrected (now used)** | SSIM |
+|---|---|---|---|
+| Dance, 5 cameras | 23.0 / 21.5 | 22.9 / 21.3 | 0.782 → 0.783 |
+| spidermen-01, 5 cameras | 25.5 / 21.2 | **26.0 / 21.5** | 0.748 → 0.770 |
+| Joika, Take 5 | 15.2 / 16.0 | **15.5 / 16.5** | 0.732 → 0.739 |
+| Dance, 16 cameras, 2 runs | 26.2 / 24.0 | **26.4 / 24.2** | 0.826 → 0.829 |
+
+- **A few tenths of a dB on three of four, and nothing on the dance with 5.** In the test, a camera 8.6 px off ends up 1.4 px off.
+- **Without aligning, the 16 cameras seem to lose 0.4 dB on performers.** Training moves the scene together with its cameras, away from those held out.
+- **Photos gain next to nothing:** 0 dB on Truck, 0.07 on Stump and 0.09 on Bonsai, 2 runs each, and training takes 30% longer. COLMAP's cameras are
+  good already. It stays off for photos.
+
 ## What to try, in order
 
 | | Idea | From | Why |

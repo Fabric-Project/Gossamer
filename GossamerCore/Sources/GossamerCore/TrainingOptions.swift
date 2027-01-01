@@ -13,6 +13,8 @@ public struct TrainingOptions: Sendable
     public var steps = 1000
     /// Learns what the cameras did to the light, so that the splats show none of it. See `PPISP`.
     public var learnsCameras = false
+    /// Learns how far the cameras are from where they were found. See `CameraPoses`. For movies: photos gain at most 0.1 dB, and take 30% longer.
+    public var adjustsCameras = false
     /// The highest degree of spherical harmonics, from 0 for colors that look the same from everywhere to 3.
     public var degree = 3
     /// How many splats to aim for, or nil for as many as the photos ask for.

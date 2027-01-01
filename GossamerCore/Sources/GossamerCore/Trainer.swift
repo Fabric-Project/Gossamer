@@ -9,9 +9,9 @@ public final class Trainer
     public let options: TrainingOptions
     let gpu: GPU
     let rasterizer: Rasterizer
-    private let processor: ImageProcessor
+    let processor: ImageProcessor
     private(set) var state: TrainingState
-    private let loss: Loss
+    let loss: Loss
     private let optimizer: Optimizer
     private let detail: Detail
     /// One per iteration so far, except the one the GPU works on
@@ -22,7 +22,7 @@ public final class Trainer
     private var stepsDone = 0
     /// See `Reconstruction.origin`.
     var origin: Placement?
-    private let radius: Float
+    let radius: Float
     /// Every photo at 1/1, 1/2 and 1/4 size.
     let targets: [[Target]]
     /// Nearness that some cameras should see, see `Loss.encodeDepthGradient`, and what it is multiplied by
@@ -37,6 +37,11 @@ public final class Trainer
     private var averages: MTLBuffer?
     /// If `learnsCameras`
     private(set) var cameras: PPISP?
+    /// If `adjustsCameras`
+    private(set) var poses: CameraPoses?
+    let poseSlopes: PoseSlopes
+    /// The groups of the photos that the GPU works on
+    private var lastPoses: [Int] = []
     private let fisheyeLenses: Set<Int>
     private var controllers: [Int: PPISPController] = [:]
     private var lensNumbers: [PhotoInfo.Lens: Int] = [:]
@@ -77,6 +82,7 @@ public final class Trainer
         loss = try Loss(gpu: gpu)
         optimizer = try Optimizer(gpu: gpu)
         detail = try Detail(gpu: gpu)
+        poseSlopes = try PoseSlopes(gpu: gpu)
         radius = photos.isEmpty ? 1 : ColmapScene.radius(of: photos.map(\.camera))
         random = SeededRandom(state: options.seed)
         targets = zip(photos.indices, try Self.pictures(photos, processor)).map { i, levels in
@@ -85,9 +91,11 @@ public final class Trainer
                 return Target(
                     photo: photos[i].source ?? i, lens: photos[i].lens, exposure: photos[i].exposure, camera: camera,
                     pixels: picture.pixels,
-                    part: photos[i].fisheye.map { PPISP.Part(camera, $0.side, of: $0.lens) } ?? PPISP.Part())
+                    part: photos[i].fisheye.map { PPISP.Part(camera, $0.side, of: $0.lens) } ?? PPISP.Part(),
+                    pose: photos[i].pose ?? photos[i].source ?? i)
             }
         }
+        poses = options.adjustsCameras ? CameraPoses(targets.map { ($0[0].pose!, $0[0].camera) }, distance: radius) : nil
         // Parts of one photo share its exposure and colors.
         var whole: [Int: TrainingPhoto] = [:]
         for (i, photo) in photos.enumerated() where whole[photo.source ?? i] == nil
@@ -110,7 +118,7 @@ public final class Trainer
                 {
                     throw GossamerError.gpu("no memory for depth")
                 }
-                return (Target(photo: 0, lens: 0, exposure: 0, camera: map.camera, pixels: .memory(buffer)), nearness)
+                return (Target(photo: 0, lens: 0, exposure: 0, camera: map.camera, pixels: .memory(buffer), pose: map.pose), nearness)
             } : []
         state = try TrainingState(device: gpu.device, geometry: splats.flatMap(\.floats), rest: nil, motion: motion, step: 0)
         // Phones are short of the memory it takes.
@@ -201,9 +209,9 @@ public final class Trainer
     private func step(_ i: Int) throws
     {
         let level = schedule.downscale(i).trailingZeroBitCount
-        let batch = try nextBatch(schedule.batch(i)).map { try targets[$0][level].loaded() }
+        let batch = try nextBatch(schedule.batch(i)).map { try posed(targets[$0][level]).loaded() }
         readAhead(i + 1)
-        let depth = depths.randomElement(using: &random)
+        let depth = depths.randomElement(using: &random).map { (target: posed($0.target), nearness: $0.nearness) }
         let slots = batch.count + (depth == nil ? 0 : 1)
         var passes = try batch.enumerated().map { slot, target in
             try rasterizer.encodeProjection(
@@ -215,6 +223,7 @@ public final class Trainer
         }
         try gpu.commit(wait: true)
         noteLoss()
+        try updatePoses(i, next: batch)
         lastBatch = batch.count
         cameras?.update(rate: schedule.cameraRate(i))
         for slot in batch.indices
@@ -240,6 +249,11 @@ public final class Trainer
         {
             penalties.fade = options.fade
         }
+        if let poses
+        {
+            try poseSlopes.encode(
+                state.model, passes: Array(passes.prefix(batch.count)), rasterizer: rasterizer, pivots: batch.map { poses.pivot($0.pose!) })
+        }
         try optimizer.encodeStep(
             state, passes: passes, rasterizer: rasterizer, step: stepsDone + i, rates: schedule.rates(i, radius: radius),
             penalties: penalties, collectsStatistics: schedule.collectsDensityStatistics(i))
@@ -259,6 +273,32 @@ public final class Trainer
             averages = try gpu.buffer("averages", length: state.model.count * 16)
             try optimizer.encodeAverages(state.model, into: averages!, decay: 0)
         }
+    }
+
+    // MARK: Poses
+
+    /// The same, but seen from where its camera is now believed to be
+    private func posed(_ target: Target) -> Target
+    {
+        guard let poses, let pose = target.pose else
+        {
+            return target
+        }
+        var target = target
+        target.camera = poses.shifts[pose].applied(to: target.camera)
+        return target
+    }
+
+    /// Learns from the batch before. The GPU must be idle.
+    private func updatePoses(_ i: Int, next: [Target]) throws
+    {
+        guard poses != nil else
+        {
+            return
+        }
+        let slopes = try poseSlopes.read(lastPoses.count)
+        poses!.update(Array(zip(lastPoses, slopes)).map { (group: $0, slope: $1) }, rate: schedule.poseRate(i))
+        lastPoses = next.map { $0.pose! }
     }
 
     /// Compares an image with its photo. Returns how each of its pixels should change.
@@ -426,7 +466,7 @@ public final class Trainer
         let count = min(limit, targets.count)
         return try (0..<count).reduce(0) { sum, i in
             try check()
-            let target = targets[i * targets.count / count][0]
+            let target = posed(targets[i * targets.count / count][0])
             return try sum
                 + autoreleasepool {
                     try psnr(target.pixels.buffer(), target.camera, cameras?.settings(photo: target.photo, lens: target.lens), target.part)
@@ -502,8 +542,9 @@ public final class Trainer
         for (lens, targets) in Dictionary(grouping: targets.map { $0[2] }, by: \.lens)
         where targets.count >= 10 && !fisheyeLenses.contains(lens)
         {
-            let examples = try targets.map { target in
+            let examples = try targets.map { own in
                 try autoreleasepool {
+                    let target = posed(own)
                     let pixels = try target.pixels.buffer()
                     let photo = pixels.contents().assumingMemoryBound(to: SIMD4<UInt8>.self)
                     let (w, h) = (target.camera.width, target.camera.height)

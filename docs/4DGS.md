@@ -371,6 +371,10 @@ to 125 dB. Median distance between where two cameras put the same spot of the em
 
 All cameras share a single scale, fitted to the matched points. A scale for each camera destroys the agreement.
 
+**This network is what makes reading frames slow:** 19 of 23 s for 1 s of Studio Take 4, or 1.8 s for each of ten moments with six lenses. Decoding
+and undistorting take less than 1 s. Of the network's time, nearly 60% goes to the four layers in which all patches of all cameras look at each
+other. Matrix products in Float16 instead of Float32 change depth by 0.03% (median), far less than the cameras disagree. We don't use that yet.
+
 What it does for training, 3 runs each, at the held-out cameras 18 / 33 of the dance and 12 / 10 of spidermen-01, in dB:
 
 | | Dance: performers | Full frame | spidermen-01: performers | Full frame |
@@ -419,7 +423,9 @@ has only five. 1 s of each recording, and two cameras that training never sees:
 
 Held-out cameras were found together with the others, and are off by a few pixels too. That error would hide what training gains. So each is
 **aligned** first: moved by up to 300 steps to where the finished splat fits its pictures best, and its colors fitted by one line for each of
-red, green and blue. Each cell is performers / full frame in dB, and means of 3 runs unless it says otherwise.
+red, green and blue. Each cell is performers / full frame in dB, and means of 3 runs unless it says otherwise. These lines were fitted to each
+picture by itself. Since January 2027, all pictures of a lens share one, and `gossamer moving` prints three scores: as found, camera aligned, and
+colors matched as well. Colors matched to the full frame can make performers look worse: on Studio Take 4, 18.0 instead of 19.6 dB.
 
 ### Correct the cameras while training
 

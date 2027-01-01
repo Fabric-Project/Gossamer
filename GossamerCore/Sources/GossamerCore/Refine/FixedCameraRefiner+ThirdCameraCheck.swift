@@ -89,7 +89,7 @@ extension FixedCameraRefiner
         }
 
         /// Cosine of the angle between two descriptors, which are 512 times unit vectors.
-        private static func similarity(_ one: Features, _ i: Int, _ other: Features, _ j: Int) -> Float
+        static func similarity(_ one: Features, _ i: Int, _ other: Features, _ j: Int) -> Float
         {
             one.descriptors.withUnsafeBytes { a in
                 other.descriptors.withUnsafeBytes { b in

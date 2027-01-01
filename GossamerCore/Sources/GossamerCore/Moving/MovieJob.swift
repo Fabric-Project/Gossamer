@@ -197,6 +197,7 @@
             let preparation = try MoviePreparation(
                 movies, all, infos, rooms, holdOut: holdOut, settings: settings, frameCount: frameCount, frameRate: frameRate, tools: tools)
             rooms = []
+            preparation.standingRooms = try findStandingRooms(all)
             defer {
                 timings += preparation.timings
                 log += preparation.log
@@ -204,6 +205,17 @@
             let ready = try preparation.makeTrainer { try self.report(.preparing, $0, to: report) }
             ready.trainer.origin = all.origin
             return ready
+        }
+
+        /// If only some cameras moved
+        private func findStandingRooms(_ all: Reconstruction) throws -> [Int: MovieSet.Room]
+        {
+            let standing = all.paths.indices.filter { all.paths[$0].isStanding }
+            guard !standing.isEmpty else
+            {
+                return [:]
+            }
+            return Dictionary(uniqueKeysWithValues: zip(standing, try movies.only(standing).emptyRooms(people: people, moving)))
         }
 
         /// Step 3. `report` runs between iterations, where it may also draw.

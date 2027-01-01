@@ -44,6 +44,9 @@ public struct CameraPath: Sendable
             })
     }
 
+    /// Whether the camera stood still all along
+    var isStanding: Bool { places.count == 1 }
+
     /// The same as if it had stood still, in the middle of all places
     func standing() -> CameraPath
     {

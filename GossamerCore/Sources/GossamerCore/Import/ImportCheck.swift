@@ -75,8 +75,8 @@ public struct ImportCheck: Sendable
     public var files: [URL] { photos + movies.map(\.url) }
     public var isEmpty: Bool { photos.isEmpty && movies.isEmpty }
     public var captures: [CaptureFile] { movies.compactMap(\.capture) }
-    /// Names of movies whose phone turned while it filmed
-    public var turned: [String] { movies.filter { $0.hasTurned == true }.map(\.url.lastPathComponent) }
+    /// Names of movies whose camera moved while it filmed
+    public var moved: [String] { movies.filter { $0.hasMoved == true }.map(\.url.lastPathComponent) }
 
     /// Why a kind of splat can't be made of these, in a few words. Nil if it can.
     public func obstacle(to kind: SplatKind) -> String?

@@ -22,14 +22,15 @@
             let stills = try movies.stills(at: seconds[seconds.count / 2])
             let all = seconds.map { movies.stills(at: $0, like: stills) }
             let tracks = Self.tracks(all, seconds, movies.frameRates)
+            let isStill = try Self.standing(movies)
+            let moving = isStill.indices.filter { !isStill[$0] }
             let step = max(
-                tracks.allSatisfy { $0 != nil } ? Self.usualStep : 1,
-                Int((Double(seconds.count * stills.count) / Double(Self.mostFrames)).rounded(.up)))
+                moving.allSatisfy { tracks[$0] != nil } ? Self.usualStep : 1,
+                Int((Double(seconds.count * moving.count) / Double(Self.mostFrames)).rounded(.up)))
             let chosen = Array(Set(stride(from: 0, to: seconds.count, by: step)).union([seconds.count - 1])).sorted()
             let around = Self.momentsAround(movies, seconds)
             let moments = chosen.map { seconds[$0] } + around
             let grid = chosen.flatMap { all[$0] } + around.flatMap { movies.stills(at: $0, like: stills) }
-            let isStill = movies.movies.map { MovieFacts.hasTurned($0) == false }
             let slots = Self.slots(isStill, moments: moments.count)
             let infos = slots.map { grid[$0] }
             let photos = PhotoSet(infos, processor: try ImageProcessor(gpu: refiner.gpu))
@@ -42,6 +43,16 @@
                 found.shots[i].photo = slots[found.shots[i].photo]
             }
             return try paths(found, moments, used: chosen.count, stills, tracks, isStill)
+        }
+
+        /// Per movie, whether its camera stood still. If nothing tells, it may have moved.
+        private static func standing(_ movies: MovieSet) throws -> [Bool]
+        {
+            let files = Array(Set(movies.movies))
+            let moved = try concurrentMap(files.count) { i in
+                MovieFacts.hasMoved(files[i], CaptureFile.known(files[i]), length: movies.lengths[movies.movies.firstIndex(of: files[i])!])
+            }
+            return movies.movies.map { moved[files.firstIndex(of: $0)!] == false }
         }
 
         /// Which frames are placed, as moment times the number of cameras plus the camera. All of a phone that moved, and a few of one that stood still,

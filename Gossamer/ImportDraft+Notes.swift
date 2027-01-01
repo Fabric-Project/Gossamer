@@ -21,16 +21,17 @@ extension ImportDraft
     private func movingNotes(_ check: ImportCheck) -> [ImportNote]
     {
         var notes = [lineUpNote]
-        if check.turned.isEmpty
+        if check.moved.isEmpty
         {
-            let isKnown = check.movies.allSatisfy { $0.hasTurned == false }
+            let isKnown = check.movies.allSatisfy { $0.hasMoved == false }
             notes.append(
                 isKnown ? ImportNote(.good, "Cameras appear to be stationary.") : ImportNote(.info, "If the cameras moved, turn on Cameras Moved in the next step."))
         }
         else
         {
-            notes.append(
-                ImportNote(.good, "Cameras appear to have moved. Camera pose calculated every frame."))
+            let count = check.moved.count
+            let who = count == check.movies.count ? "All cameras" : "\(count) of \(check.movies.count) cameras"
+            notes.append(ImportNote(.good, "\(who) appear to have moved. Camera pose calculated every frame for those."))
         }
         if check.movies.count < 4
         {

@@ -102,6 +102,13 @@ struct Schedule: Sendable
         return refines || t < 0.1 ? 0 : 0.1 * pow(0.01, t)
     }
 
+    /// For `CameraTiming`, in seconds. Before a fifth of all steps, things haven't found their way yet. When going on, clocks stay as they are.
+    func timingRate(_ i: Int) -> Double
+    {
+        let t = Double(i) / Double(iterations)
+        return refines || t < 0.2 ? 0 : 1e-4 * pow(0.1, t)
+    }
+
     /// Dropout grows as splats get better at fitting single photos.
     func dropoutShare(_ i: Int) -> Float
     {

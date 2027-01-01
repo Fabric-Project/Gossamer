@@ -14,6 +14,8 @@
         let infos: [PhotoInfo]
         /// None if the cameras moved
         let rooms: [MovieSet.Room]
+        /// If only some cameras moved, the empty rooms of the others, by movie
+        var standingRooms: [Int: MovieSet.Room] = [:]
         /// Those that are held out come last. The first `used` ones take part in training.
         let shots: [Reconstruction.Shot], used: Int
         /// The camera of each shot, as if its lens was perfect

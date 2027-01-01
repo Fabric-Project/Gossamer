@@ -12,6 +12,7 @@ final class Optimizer
         let moves: Bool
         let collectsStatistics: Bool
         let degree: Int
+        let learnsTiming: Bool
     }
 
     private var steps: [Kind: MTLComputePipelineState] = [:]
@@ -31,18 +32,21 @@ final class Optimizer
         }
         let constants = MTLFunctionConstantValues()
         var (moves, collectsStatistics, degree) = (kind.moves, kind.collectsStatistics, UInt32(kind.degree))
+        var learnsTiming = kind.learnsTiming
         constants.setConstantValue(&moves, type: .bool, index: 0)
         constants.setConstantValue(&collectsStatistics, type: .bool, index: 1)
         constants.setConstantValue(&degree, type: .uint, index: 2)
+        constants.setConstantValue(&learnsTiming, type: .bool, index: 3)
         let pipeline = try gpu.pipeline("adamStep", in: "Optimizer", constants: constants)
         steps[kind] = pipeline
         return pipeline
     }
 
-    /// One update from the summed gradients of a batch, whose backward passes have been encoded. `step` starts at 1.
+    /// One update from the summed gradients of a batch, whose backward passes have been encoded. `step` starts at 1. Adds to `timeSlopes`, one
+    /// float per view, how the loss changes with the time of each.
     func encodeStep(
         _ state: TrainingState, passes: [Rasterizer.Pass], rasterizer: Rasterizer, step: Int, rates: LearningRates,
-        penalties: Penalties, collectsStatistics: Bool
+        penalties: Penalties, collectsStatistics: Bool, timeSlopes: MTLBuffer? = nil
     ) throws
     {
         var uniforms = Uniforms(
@@ -56,7 +60,10 @@ final class Optimizer
             longestLogScale: log(state.longestScale),
             views: UInt32(passes.count))
         var views = passes.map(\.uniforms)
-        let adam = try adam(Kind(moves: state.model.moves, collectsStatistics: collectsStatistics, degree: Int(passes[0].uniforms.degree)))
+        let adam = try adam(
+            Kind(
+                moves: state.model.moves, collectsStatistics: collectsStatistics, degree: Int(passes[0].uniforms.degree),
+                learnsTiming: state.model.moves && timeSlopes != nil))
         let visible = try gpu.buffer("visibleCounts", length: 16 * 4)
         let projected = try rasterizer.projected(passes.last!)
         let sums = try rasterizer.sums(passes.last!)
@@ -73,6 +80,7 @@ final class Optimizer
                         6: state.restMoments, 7: state.restSquares, 8: state.statistics, 9: projected, 10: sums, 11: visible,
                         12: state.model.motion, 13: state.motionMoments, 14: state.motionSquares, 15: state.model.boxes!
                     ])
+                encoder.setBuffer(timeSlopes, offset: 0, index: 16)
                 encoder.setBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 0)
                 encoder.setBytes(&views, length: MemoryLayout<ViewUniforms>.stride * views.count, index: 1)
                 encoder.dispatch(threads: state.model.count)

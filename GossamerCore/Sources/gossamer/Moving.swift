@@ -6,6 +6,7 @@ private let movingUsage = """
     usage: gossamer moving <movies> --model model [--start 0] [--length 2] [--rate frames per second] [--size 1920|full] [--output splats.trigsbin]
                 [--steps 3000] [--density 0.5] [--degree 0-3] [--fade 0.997] [--depth 0.5] [--lidar off] [--seed 0] [--colors off] [--cameras folder] [--use-cameras folder] [--hold-out n,...] [--score clip folder] [--train off]
                 [--sync auto|sound|timecode|start] [--nudge 0,0,2,...] [--moving-cameras on] [--lenses all|first] [--adjust on|off] [--dropout 0-0.9]
+                [--timing on|off] [--align on|off]
     Makes a moving splat of at least 3 movies of the same moment, whose cameras stand still. With
     --moving-cameras on, they may have moved, as phones in hands do. --start and --length are in seconds, from when
     the last movie starts. It uses all frames of the slowest movie, and as many of the others, or about --rate per second if that is less. --cameras saves the cameras, and
@@ -14,13 +15,15 @@ private let movingUsage = """
     that Gossamer Capture recorded. --score compares renders with cameras that were held out.
     --sync start takes the first frames of all movies as the same moment. --nudge tells for each movie how many frames later than thought it
     started. --adjust off leaves the cameras where they were found, instead of correcting them while training. --dropout is
-    the share of splats that each view does without while training.
+    the share of splats that each view does without while training. --timing tells whether to learn while training how far the
+    cameras' clocks are off, by up to a frame. Without it, that is done unless all are phones of one take.
+    --align off scores held-out cameras only from where they were found, which is quicker.
     """
 
 private let movingOptions: Set<String> = [
     "--model", "--depth", "--lidar", "--start", "--length", "--rate", "--size", "--output", "--steps", "--density", "--degree", "--fade",
     "--seed", "--colors", "--cameras", "--hold-out", "--score", "--train", "--sync", "--nudge", "--use-cameras", "--moving-cameras", "--lenses", "--adjust",
-    "--dropout"
+    "--dropout", "--timing", "--align"
 ]
 
 func makeMovingSplat(_ arguments: [String]) throws
@@ -141,6 +144,10 @@ private func movieSettings(_ values: [String: String]) -> MovieSettings
     settings.training.dropout = values["--dropout"].flatMap(Float.init)
     settings.training.seed = values["--seed"].flatMap(UInt64.init) ?? settings.training.seed
     settings.camerasMove = values["--moving-cameras"] == "on"
+    if let timing = values["--timing"]
+    {
+        settings.training.learnsTiming = timing == "on"
+    }
     if let adjust = values["--adjust"]
     {
         settings.training.adjustsCameras = adjust == "on"
@@ -193,7 +200,7 @@ private func trainMovingSplat(
     print(String(format: "frames used for training: PSNR %.2f dB", try trainer.photoMatch()))
     for movie in out.sorted()
     {
-        try scoreHeldOut(trainer, held.filter { $0.movie == movie }, movie)
+        try scoreHeldOut(trainer, held.filter { $0.movie == movie }, movie, aligns: values["--align"] != "off")
     }
     if let folder = values["--score"]
     {
@@ -201,7 +208,7 @@ private func trainMovingSplat(
     }
 }
 
-private func scoreHeldOut(_ trainer: Trainer, _ frames: [HeldOutFrame], _ movie: Int) throws
+private func scoreHeldOut(_ trainer: Trainer, _ frames: [HeldOutFrame], _ movie: Int, aligns: Bool) throws
 {
     let renders = try frames.map { try trainer.render($0.camera) }
     let quality = zip(renders, frames).map { ImageQuality($0, $1.image.photo) }
@@ -210,6 +217,10 @@ private func scoreHeldOut(_ trainer: Trainer, _ frames: [HeldOutFrame], _ movie:
     let similarity = mean(quality.map(\.ssim))
     let numbers = String(format: "performers %.2f dB, full frame %.2f dB, SSIM %.3f", moving, full, similarity)
     print("held-out movie \(movie + 1): \(numbers)")
+    guard aligns else
+    {
+        return
+    }
     let places = try trainer.align(frames.map { ($0.image, $0.camera) })
     let aligned = try zip(places, frames).map { try trainer.render($0).matchingColors(of: $1.image.photo) }
     let fitted = zip(aligned, frames).map { ImageQuality($0, $1.image.photo) }

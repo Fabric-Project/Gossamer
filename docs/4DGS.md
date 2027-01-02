@@ -562,6 +562,20 @@ splats were dropped:
 
 - **The loss gains at most 0.2 dB, and only with few photos.** Dropping splats gains more, for free. The points cost Bonsai over 1 dB.
 
+## Starting motion
+
+Points on whoever moves start at rest. Depth of neighboring moments could tell how they move, but first we looked at what that could gain at most: each
+point started with the velocity that splats around it had at the end of a training with 4 times the steps. 1,000 steps, 2 runs each, mean in dB.
+
+| | Performers, at rest | With known motion | Full frame, at rest | With known motion |
+|---|---|---|---|---|
+| spidermen-01, 5 cameras | 26.30 | 26.49 | 22.58 | 22.59 |
+| apt-dance-01, 5 cameras | 21.83 | 21.69 | 20.93 | 20.90 |
+| Studio Take 4, 3 phones | 19.53 | 19.59 | 14.31 | 14.35 |
+
+- **Not worth it.** Training finds the motion by itself, and motion from depth would be less exact than this. Nothing of it was built.
+- Scored at the moments of frames. Frames in between, for slow motion, weren't looked at.
+
 ## What to try, in order
 
 | | Idea | From | Why |
@@ -574,7 +588,7 @@ splats were dropped:
 | Done | Background starting points from depth | all but 4C4D | [About 3 dB on the full frame with 4 cameras](#starting-points-from-depth) |
 | Done | Depth from all cameras together, and a loss from it | all but 4C4D | [Results](#depth-from-all-cameras-together) |
 | Dropped | New splats where checked depth finds a hole | D²-4DGS | [Few holes, no gain](#tried-without-gain) |
-| 3 | Make splats move: starting velocities from tracked points, and lifetimes that can't shrink | our numbers | For slow motion and frames in between. Not what breaks few cameras |
+| 3 | Lifetimes that can't shrink | our numbers | For slow motion and frames in between. [Starting velocities gain nothing](#starting-motion) |
 | 4 | Drop splats whose lifetime contains no frame | [Flash4DGS](#two-more-to-know-about) | Cheap. They can only show between frames |
 | 5 | Color that depends on the view, only for splats where several cameras agree that it helps | [Flash4DGS](#two-more-to-know-about) | Less to go wrong with 4 cameras than for all splats, and smaller files |
 | 6 | Invented views | the 6-camera paper | Last: a large network, and it hardly helps performers |

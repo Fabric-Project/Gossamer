@@ -373,7 +373,8 @@ All cameras share a single scale, fitted to the matched points. A scale for each
 
 **This network is what makes reading frames slow:** 19 of 23 s for 1 s of Studio Take 4, or 1.8 s for each of ten moments with six lenses. Decoding
 and undistorting take less than 1 s. Of the network's time, nearly 60% goes to the four layers in which all patches of all cameras look at each
-other. Matrix products in Float16 instead of Float32 change depth by 0.03% (median), far less than the cameras disagree. We don't use that yet.
+other. Matrix products in Float16 instead of Float32 change depth by 0.03% (median), far less than the cameras disagree. We use that since
+January 2027: held-out cameras of Studio Take 4 score the same (19.55 and 14.32 dB, 3 runs each), and training starts after 43.3 instead of 46.9 s.
 
 What it does for training, 3 runs each, at the held-out cameras 18 / 33 of the dance and 12 / 10 of spidermen-01, in dB:
 
@@ -543,6 +544,11 @@ Same test, cameras corrected, 2 runs unless it says otherwise. Performers / full
 - **Depth finds few holes:** 1,000 to 5,000, next to 230,000 to 300,000 splats. Starting points from depth have filled them already.
 - **Looking more at fast frames** gains 0.4 dB on the dance's performers and nothing elsewhere.
 - **Skipping splats that don't show at a moment** before working out where they are saves no time: 35 s before, 35 to 41 s with it.
+- **The full opacity gradient under dropout.** What stays gets more opaque to make up for what is left out, by 1.43 at 30%. The gradient leaves that
+  factor out, like InstantGS does with its filter. With it, performers of spidermen-01 get 26.3 instead of 26.2 dB and the full frame 22.3 as
+  before; Truck with 30 photos stays at 22.1 dB. 3 runs each. Adam evens out constant factors.
+- **Letting the GPU start the second half of a step by itself,** instead of waiting for the CPU to read how many splats show. The GPU is idle there for
+  0.6 to 0.75 ms per step: 1.9% of training on Studio Take 4, 4.5% on Truck with 30 photos.
 
 **Depth Anything 3 for photos,** for scenes without LiDAR: a loss from its depth, weight 0.1, and up to 100,000 more points to start from. PSNR, 2 runs, before
 splats were dropped:

@@ -196,6 +196,37 @@ import simd
         #expect(largest > 0 && zip(whole.gradients, cut.gradients).allSatisfy { abs($0 - $1) < 4e-3 * largest })
     }
 
+    /// Slices are drawn as if nothing were in front of them, but get gradients only where light still comes through. That may not take them
+    /// farther from the gradients without any cutoff than whole lists are.
+    @Test(arguments: [UInt64(7), 8, 9]) func slicesLoseNothingBehindOpaqueSplats(seed: UInt64) throws
+    {
+        let splats = Self.scene(count: 400, seed: seed).map { splat in
+            var splat = splat
+            splat.opacityLogit = 2
+            return splat
+        }
+        func gradients(sliceLength: Int, stop: Float) throws -> [Float]
+        {
+            var settings = RenderSettings()
+            settings.sliceLength = sliceLength
+            settings.stopTransmittance = stop
+            return try rasterizer.gradients(splats, camera: Self.camera, settings: settings) {
+                $0.indices.map { SIMD4(sin(Float($0)), cos(Float($0) * 0.7), sin(Float($0) * 1.3), 0) }
+            }
+        }
+        let usual = RenderSettings().stopTransmittance
+        let exact = try gradients(sliceLength: 100_000, stop: 0)
+        func error(sliceLength: Int, stop: Float) throws -> Float
+        {
+            let found = try gradients(sliceLength: sliceLength, stop: stop)
+            return zip(exact, found).reduce(0) { $0 + abs($1.0 - $1.1) } / exact.reduce(0) { $0 + abs($1) }
+        }
+        let whole = try error(sliceLength: 100_000, stop: usual)
+        let cut = try error(sliceLength: 8, stop: usual)
+        let rounding = try error(sliceLength: 8, stop: 0)
+        #expect(cut < whole + rounding)
+    }
+
     /// Views skip 32 splats at once where a box says that they see none of them. Many thin ones here just reach into the frame.
     @Test(arguments: [Float(1), 0.25]) func boxesHideNothingThatShows(coverage: Float) throws
     {

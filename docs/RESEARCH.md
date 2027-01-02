@@ -90,6 +90,21 @@ To try, in this order:
 
 The other license to settle before selling anything is still [VGGT-μ's](#finding-cameras), not ZIPP's.
 
+### Half of the details first
+
+Tried in January 2027: compare half of each photo's details, which takes a quarter of the time, and all of them only for photos that fewer than
+5 others share 200 matches with. Every photo was placed, with cameras as close to COLMAP's as before. 3 runs each, held out every 8th photo:
+
+| | All details | | Half first | |
+|---|---|---|---|---|
+| Bonsai, 292 photos | 32.93 dB | 47.0 s | 32.90 dB | 41.0 s |
+| Truck, 251 photos | 27.15 dB | 24.0 s | **26.98 dB** | 23.1 s |
+| Stump, 125 photos | 28.07 dB | 32.3 s | 28.07 dB | 33.0 s |
+| Truck, 30 photos | 20.69 dB | 14.0 s | 20.68 dB | 14.1 s |
+
+Truck lost about the same in each run, maybe because training starts from 78,000 instead of 91,000 points. Not worth 1 s, so it is parked on the local
+branch `two-step-matching`. Half for all photos placed only 20 of Truck's 30, and lost 1.8 dB.
+
 ### The center of each photo
 
 Our own finding, on 2026-12-25. Gossamer assumed that every photo is centered on the lens, as COLMAP does by default. iPhones shift

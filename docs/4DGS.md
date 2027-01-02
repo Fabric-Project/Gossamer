@@ -562,6 +562,79 @@ splats were dropped:
 
 - **The loss gains at most 0.2 dB, and only with few photos.** Dropping splats gains more, for free. The points cost Bonsai over 1 dB.
 
+### Go by what phones say about their lenses
+
+For cameras on stands. Gossamer Capture records the focal length of each lens, and where the second one sits next to the first.
+
+- **The focal length replaces the network's guess.** Our solve had that of one phone 13% too long in Studio Take 4, and 14% too short in Take 2. Finding
+  the cameras of each frame, which goes by far more points, agrees with the phones to about 1.5% for main lenses, and 3% for one ultra wide.
+  In Take 2, main lenses end up 0.6 to 2.2% of the span from where that puts them, instead of 1.2 to 5.0%. In Take 4 the two ways of finding cameras
+  disagree by far more, with or without this, so it can't tell which is right.
+- **Second lenses are placed, and trained on.** They were left out before. They start where the phone says, and are corrected by details that the first
+  lenses agree on. In Take 2 they end up about 1% of the span off.
+
+Full frame of a phone held out, 1 s, 1,500 steps, one run each, not aligned:
+
+| | Without, dB | **With both, dB** | SSIM |
+|---|---|---|---|
+| Take 2, iPhone X 93B9 | 13.7 | 13.7 | 0.672 → 0.704 |
+| Take 2, iPhone X 15CA | 14.0 | **15.4** | 0.610 → 0.658 |
+| Take 4, iPhone X 93B9 | 12.5 | **13.0** | 0.625 → 0.648 |
+| Take 4, iPhone X 15CA | 11.2 | 11.4 | 0.556 → 0.590 |
+
+- **The performers' score can't be used in these takes.** It went down on one phone held out (17.2 → 14.7, and 15.8 → 0.0) and up on the other (10.7 → 12.7,
+  8.8 → 11.3). It goes by silhouettes, which cover 0% of some views, and most runs found no starting points on whoever moves. Cause not looked into.
+- The focal length alone, without second lenses, changed the full frame by -0.1 and -0.3 dB on the first phone.
+
+**Next, not started: decide per phone, not per scene.** One phone that moved makes all of them count as moving, so those on stands lose the empty room and
+their one fixed place. Take 5 is such a case: two of five moved. Phones on stands should get one camera, others a path, all solved together. The solve for
+each frame is the place for it. The import already knows which phones turned.
+
+**Also missing: a test on real takes.** No automated test uses them. Focal lengths against those recorded, and how the two lenses of a phone sit, need no
+training and would have shown the wrong focal lengths above.
+
+### All of it together
+
+Everything of pull requests 43 and 44 against `main` before them, on 2027-01-01: camera correction, dropout, the faster solve, faster matching, the zoom fix, and lens hints. M1 Max,
+one run each, movies 1 s long, not aligned. Full frame for movies.
+
+| | Before, dB | **Together, dB** | SSIM | Finding cameras | Training |
+|---|---|---|---|---|---|
+| Bonsai, photos | 32.96 | 32.95 | 0.954 → 0.954 | 26.4 → **20.7 s** | 27.7 → 27.0 s |
+| Truck, photos | 27.12 | 27.13 | 0.906 → 0.906 | 12.1 → **10.6 s** | 14.2 → 14.1 s |
+| Bed in hands, phone 2 held out | 16.8 | **19.2** | 0.656 → 0.785 | 17.9 → 15.8 s | 67 → 79 s |
+| Bed in hands, phone 4, first lens | 16.1 | 16.5 | 0.571 → 0.628 | 19.0 → 16.5 s | 68 → 78 s |
+| Bed in hands, phone 4, second lens | 12.8 | 13.4 | 0.445 → 0.529 | | |
+| Studio Take 2 on stands, one phone | 12.7 | **13.9** | 0.609 → 0.700 | 19.6 → 23.0 s | 64 → 88 s |
+
+- **Moving splats train slower:** 14 to 17% in hands, 36% on stands, where there are two more lenses to train on. In hands, that is
+  [the price of dropout](#why-dropout-takes-longer), and worth it. Stands were not looked into.
+
+### Why dropout takes longer
+
+Looked into on 2027-01-01 with the bed in hands, 1 s, 3,000 steps, phones 2 and 3 held out in turn. Other work shared the GPU, so this goes by
+how much there was to draw, not by seconds. Compared with neither dropout nor camera correction, 1 run each:
+
+| | Splats in the end | Pairs of tile and splat |
+|---|---|---|
+| Camera correction | -1 to +1% | less than +1% |
+| Dropout | +17 to 18% | **+21 to 25%** |
+| Both | +14 to 15% | +21 to 24% |
+
+Camera correction's own gradients take another 4% of the GPU's time. Dropout brings nearly all of the quality, so both stay.
+
+**Tried, and not kept:**
+
+- **Fading that makes up for dropout.** A splat left out of a view doesn't fade with it, so more of them stay. Fading the others by more brings
+  the number down to +2 to 6%, but pairs only to +18 to 20%, and costs 0.8 to 1.1 dB (full frame, aligned, 1 run per phone).
+- **A cutoff for faint edges that grows with dropout.** Splats that stay are drawn up to 1 / 0.7 times as opaque, so their edges reach farther out
+  than in finished splats. 4 to 5% fewer pairs, but the full frame was no better in any of 4 comparisons, and 0.7 dB worse on average.
+  Runs with the same settings differ by up to 1.6 dB, so this is not certain.
+- **Finding the cameras' gradients in `adamStep`,** which needs the same gradients of splats. Slower: 8.9 s for the merged step, 8.0 s for the two
+  apart. Probably too much for the GPU's registers.
+- **Smaller savings, 1% of the time at best, not worth the change:** no camera gradients in the first tenth of training, where nothing uses them, and none
+  for splats without a gradient (not measured). Deciding on dropout before working out where a splat has moved saved nothing we could measure.
+
 ## Starting motion
 
 Points on whoever moves start at rest. Depth of neighboring moments could tell how they move, but first we looked at what that could gain at most: each
@@ -589,20 +662,50 @@ point started with the velocity that splats around it had at the end of a traini
 | Done | Depth from all cameras together, and a loss from it | all but 4C4D | [Results](#depth-from-all-cameras-together) |
 | Dropped | New splats where checked depth finds a hole | D²-4DGS | [Few holes, no gain](#tried-without-gain) |
 | 3 | Lifetimes that can't shrink | our numbers | For slow motion and frames in between. [Starting velocities gain nothing](#starting-motion) |
-| 4 | Drop splats whose lifetime contains no frame | [Flash4DGS](#two-more-to-know-about) | Cheap. They can only show between frames |
-| 5 | Color that depends on the view, only for splats where several cameras agree that it helps | [Flash4DGS](#two-more-to-know-about) | Less to go wrong with 4 cameras than for all splats, and smaller files |
+| 4 | Drop splats whose lifetime contains no frame | [Flash4DGS](#flash4dgs) | Cheap. They can only show between frames |
+| 5 | Color that depends on the view, only for splats where several cameras agree that it helps | [Flash4DGS](#flash4dgs) | Less to go wrong with 4 cameras than for all splats, and smaller files |
 | 6 | Invented views | the 6-camera paper | Last: a large network, and it hardly helps performers |
 
-Apart from quality: **review what runs on the CPU.** Finding cameras, silhouettes and starting points are the places to profile first.
+Apart from quality:
+
+- **Review what runs on the CPU.** Finding cameras, silhouettes and starting points are the places to profile first.
+- **Compare our rasterizer with [Flash4DGS's](#flash4dgs)**, for speed and for precision in 16 bits. Both come from InstantGS.
 
 ### Two more to know about
 
-Skimmed on 2026-12-26: the READMEs, and part of each paper. Nothing run. Numbers are the authors', on an RTX 4090.
+Papers we passed on are under [Not for now](RESEARCH.md#not-for-now).
+
+Skimmed on 2026-12-26, and Flash4DGS again on 2026-12-31: the READMEs, and part of each paper. Nothing run. Numbers are the authors', on an RTX 4090.
 
 | | What it is | Use for Gossamer |
 |---|---|---|
-| [Flash4DGS](https://github.com/BinCVER/Flash4DGS) ([paper](https://arxiv.org/abs/2612.30011), ICLR 2027, code released) | Trained per scene, from many known cameras. Splats start with one color each. Every 80 steps it tests on 8 views which of them would gain from color that varies with view and time, and keeps that only if other views improve as well. Neural3DV: 32.34 dB in 6.4 minutes and 71 MB, against 31.48 dB, 5.9 minutes and 342 MB when all splats get it | The test is the part to borrow. It uses no depth, and we found no results with few cameras, so whether it holds with 4 is open. Its rasterizer needs CUDA |
+| [Flash4DGS](https://github.com/BinCVER/Flash4DGS) ([paper](https://arxiv.org/abs/2612.30011), ICLR 2027, code released) | Trained per scene, from many known cameras. Splats start with one color each. Every 80 steps it tests on 8 views which of them would gain from color that varies with view and time, and keeps that only if other views improve as well. Neural3DV, since its update: 32.37 dB in 83 s and 67 MB | The test, and ideas from its rasterizer, see [below](#flash4dgs). It uses no depth, and leaves few cameras to future work |
 | [GTR](https://github.com/Intellindust-AI-Lab/GTR) ([paper](https://arxiv.org/abs/2609.26590), ICLR 2027, code under MIT, no license found for the weights) | A fast backbone for one picture at a time: boxes, masks, poses, depth. 1.2 to 2.1 ms for finding objects | Low. It knows nothing of several cameras or of video, so it can't replace Depth Anything 3. It could one day replace RTMDet and EfficientTAM with one network, but its main layer would need a Metal version |
+
+### Flash4DGS
+
+New rasterizer and training code came out on 2026-12-26, and a revised paper on 2026-12-28. The code is now under Apache-2.0.
+
+| Neural 3D Video, 6 scenes | First release | Now |
+|---|---|---|
+| Training | 6.4 minutes | 83 s, without loading data |
+| Held-out camera | 32.34 dB | 32.37 dB |
+| Size | 71 MB | 67 MB |
+
+**Its test for color.** In the first release, giving all splats color that varies made it 31.48 dB and 342 MB. The last check, on views that had
+no part in the choice, matters: without it 31.93 instead of 32.28 dB, and training takes 47% longer.
+
+**Its rasterizer** is written in CUDA around InstantGS's sorting and 16-bit blending, as ours is in Metal. To compare with ours:
+
+- It draws up to 4 cameras at different moments in one pass, and skips splats that hardly show at any of those moments.
+- It works out where a moving splat is once, and shares that between the cameras.
+- For long thin splats, it stores the flattened shape as a Cholesky factor, which keeps gradients exact in 16 bits.
+- It stops blending before too little light is left for 16 bits, and sums colors behind a splat from the back.
+- Its [notes](https://github.com/BinCVER/Flash4DGS/blob/main/rasterizer/README.md) give the error of each part against 64-bit math. A test of the
+  same kind would tell whether ours has these problems at all.
+
+**With few cameras** nothing is shown. The authors leave that to future work, and their test takes shapes and motion as given, which is what is
+weakest with 4 phones. So look at it for speed first. That needs no new footage.
 
 ### Better depth
 

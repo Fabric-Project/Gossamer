@@ -50,16 +50,24 @@ struct CameraTiming
         let moment = moments[clock] / (1 - pow(Self.beta1, Double(steps[clock])))
         let square = squares[clock] / (1 - pow(Self.beta2, Double(steps[clock])))
         delays[clock] -= rate * moment / (square.squareRoot() + 1e-12)
-        delays[clock] = min(max(delays[clock], -limit), limit)
     }
 
     private mutating func center()
     {
         let used = steps.indices.filter { steps[$0] > 0 }
-        let mean = used.reduce(0) { $0 + delays[$1] } / Double(max(used.count, 1))
+        func shifted(_ clock: Int, by shift: Double) -> Double
+        {
+            min(max(delays[clock] - shift, -limit), limit)
+        }
+        var (low, high) = ((used.map { delays[$0] }.min() ?? 0) - limit, (used.map { delays[$0] }.max() ?? 0) + limit)
+        for _ in 0..<50
+        {
+            let middle = (low + high) / 2
+            (low, high) = used.reduce(0) { $0 + shifted($1, by: middle) } > 0 ? (middle, high) : (low, middle)
+        }
         for clock in used
         {
-            delays[clock] -= mean
+            delays[clock] = shifted(clock, by: (low + high) / 2)
         }
     }
 }

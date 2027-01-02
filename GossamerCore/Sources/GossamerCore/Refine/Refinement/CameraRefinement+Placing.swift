@@ -22,6 +22,11 @@ extension CameraRefinement
                 break
             }
         }
+        // Posed photos and takes of several movies keep all sets anyway.
+        if let lastSolved, !isPosed, !keepsGroups
+        {
+            try placeGroupsByStart(lastSolved)
+        }
     }
 
     /// Places the photos without a camera, then solves for all, and takes back those that are not tied to the rest. Returns
@@ -44,6 +49,7 @@ extension CameraRefinement
         try solve(Array(Self.exactRounds.dropLast()), until: 1e-3, shifts: true, share: 0.88...0.95)
         try solve(Array(Self.exactRounds.suffix(1)), until: 1e-5, shifts: true, usesAllPoints: true, share: 0.95...1)
         logTurns()
+        lastSolved = snapshot()
         // The phone knows where parts are that see too little of each other.
         let dropped = try release(limit: 2, keepsGroups: isPosed || keepsGroups)
         if dropped > 0

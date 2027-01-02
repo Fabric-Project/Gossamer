@@ -74,7 +74,7 @@
             let unused = try addPhotos(batch)
             guard paths.isEmpty else
             {
-                try addDepth(batch, of: shots.count)
+                try addDepth(batch)
                 keep(unused, batch)
                 return
             }
@@ -83,7 +83,7 @@
             }
             if settings.training.depth > 0
             {
-                try addDepth(batch, of: used)
+                try addDepth(batch)
             }
             try addSilhouettes(batch, small, smallRooms, unused)
         }
@@ -99,6 +99,12 @@
             }
         }
 
+        /// All lenses of a phone share one.
+        private func clock(_ i: Int) -> Int?
+        {
+            movies.movies.firstIndex(of: movies.movies[shots[i].photo])
+        }
+
         /// When a frame was taken, counted from the start of the splat
         private func time(_ batch: Batch, _ i: Int, _ k: Int) -> Float
         {
@@ -112,8 +118,6 @@
             for i in shots.indices
             {
                 let size = size(i, settings.longestSide)
-                // All lenses of a phone share a clock.
-                let clock = movies.movies.firstIndex(of: movies.movies[shots[i].photo])
                 for (k, image) in try corrected(i, batch.read[i].map(\.photo), size, frames: Array(batch.range)).enumerated()
                 {
                     let frame = batch.range.lowerBound + k
@@ -123,7 +127,7 @@
                     {
                         photos.append(
                             TrainingPhoto(
-                                image: image, camera: camera, lens: i, clock: clock, gain: place(i, frame)?.gain ?? shots[i].gain, pose: i))
+                                image: image, camera: camera, lens: i, clock: clock(i), gain: place(i, frame)?.gain ?? shots[i].gain, pose: i))
                     }
                     else
                     {
@@ -134,8 +138,10 @@
             return unused
         }
 
-        private func addDepth(_ batch: Batch, of count: Int) throws
+        /// The network looks at all pictures of a moment together. So those that are held out may only be among them for what scores them.
+        private func addDepth(_ batch: Batch) throws
         {
+            let count = paths.isEmpty ? used : shots.count
             let pictures = try (0..<count).map { try corrected($0, batch.chosenPhotos($0), inputs[$0], frames: batch.chosen) }
             for (k, frame) in batch.chosen.enumerated()
             {
@@ -146,15 +152,17 @@
                     return (picture: pictures[i][k], camera: camera)
                 }
                 frameTimes.append((0..<used).map { batch.read[$0][place].start })
-                var maps = try depth(views)
+                var maps = try depth(Array(views.prefix(used)))
                 for i in maps.indices
                 {
                     maps[i].pose = i
+                    maps[i].clock = clock(i)
                 }
                 frameMaps.append(maps)
                 if !paths.isEmpty
                 {
                     framePictures.append(views.map(\.picture))
+                    scoringMaps.append(used < count ? try depth(views) : [])
                 }
             }
         }

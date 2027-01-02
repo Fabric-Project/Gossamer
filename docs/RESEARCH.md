@@ -134,6 +134,53 @@ photos that share any. That is 3,000 instead of 162,000 points on Bonsai. Two or
 
 **Not now:** starting points from matched patches. They gain 0.1 to 0.2 dB there, and more points from Depth Anything 3 cost us over 1 dB on Bonsai.
 
+### Sides that share too little
+
+With 15 to 32 photos around a thing, its sides see too little of each other for SIFT. Each side is solved well, but all except the largest were thrown
+away. Since January 2027, a side stays where VGGT-μ saw it, if VGGT-μ was within 2° (median) inside both sets and some matches link them.
+Every 4th photo held out, 1,000 steps, 3 runs each:
+
+| | Photos placed | Held-out photos that were placed before | Held-out photos that were missing |
+|---|---|---|---|
+| Truck, 20 photos | 10 → 16 | 16.7 → 17.1 dB | 11.6 dB |
+| Truck, 25 photos | 12 → 21 | 18.4 → 18.5 dB | 14 to 17 dB |
+| Stump, 32 photos | 14 → 21 | 22.0 → 22.0 dB | 15 to 18 dB |
+
+Photos placed are counted without holding any out. Cameras were up to 1.5% of the scene's radius off on Truck and 4.5% on Stump, against 0.3 and 0.5% of the fewer ones before.
+Stump with 20 photos still keeps only 7, and with 12 finds no cameras at all.
+
+Tried first, without gain: matching weak pairs again along the lines on which their cameras put details (one more photo of Truck's 20, none elsewhere), and
+details that allow for slanted surfaces (6 more of Truck's 22, but 10 fewer of its 30). So no matching of SIFT details bridges these gaps.
+
+### Better points for the rough solve
+
+With many photos, the first solves go by about 1,000 points, those seen in the most photos. Focal lengths are then 0.1 to 0.8% off until the last solve, which
+uses all points. Points near the borders or seen from wide angles might hold them better. To see what that could give at most, all solves used all points:
+
+| | Rotation, median and largest | Position, median and largest | Focal length against COLMAP's | Cameras found after |
+|---|---|---|---|---|
+| Stump, 125 photos | 0.12°, 0.36° → 0.11°, 0.36° | 0.08%, 1.04% → 0.08%, 1.05% | same | 13.4 → 13.2 s |
+| Truck, 251 photos | 0.18°, 0.60° → 0.18°, 0.57° | 0.05%, 0.15% → same | same | 15.6 → 15.6 s |
+| Bonsai, 292 photos | 0.42°, 0.58° → same | 0.10%, 0.30% → same | same | 24.6 → 29.3 s |
+
+- **Nothing to gain.** The last solve ends at the same cameras no matter where the rough one left off. One run each, while the GPU was busy with something else, so
+  the times are only rough.
+
+### Half of the details first
+
+Tried in January 2027: compare half of each photo's details, which takes a quarter of the time, and all of them only for photos that fewer than
+5 others share 200 matches with. Every photo was placed, with cameras as close to COLMAP's as before. 3 runs each, held out every 8th photo:
+
+| | All details | | Half first | |
+|---|---|---|---|---|
+| Bonsai, 292 photos | 32.93 dB | 47.0 s | 32.90 dB | 41.0 s |
+| Truck, 251 photos | 27.15 dB | 24.0 s | **26.98 dB** | 23.1 s |
+| Stump, 125 photos | 28.07 dB | 32.3 s | 28.07 dB | 33.0 s |
+| Truck, 30 photos | 20.69 dB | 14.0 s | 20.68 dB | 14.1 s |
+
+Truck lost about the same in each run, maybe because training starts from 78,000 instead of 91,000 points. Not worth 1 s, so it is parked on the local
+branch `two-step-matching`. Half for all photos placed only 20 of Truck's 30, and lost 1.8 dB.
+
 ### The center of each photo
 
 Our own finding, on 2026-12-25. Gossamer assumed that every photo is centered on the lens, as COLMAP does by default. iPhones shift

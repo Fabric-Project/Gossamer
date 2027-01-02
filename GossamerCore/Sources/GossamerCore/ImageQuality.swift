@@ -28,6 +28,13 @@ public struct ImageQuality: Sendable
         ssim = similarity / valueCount
     }
 
+    /// Of each image compared with its reference, several at a time
+    public static func all(_ images: [Photo], _ references: [Photo]) -> [ImageQuality]
+    {
+        precondition(images.count == references.count)
+        return concurrentValues(images.count) { ImageQuality(images[$0], references[$0]) }
+    }
+
     private static func values(of channel: Int, in photo: Photo) -> [Float]
     {
         (0..<photo.width * photo.height).map { Float(photo.rgba[$0 * 4 + channel]) / 255 }

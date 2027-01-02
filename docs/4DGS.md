@@ -371,6 +371,11 @@ to 125 dB. Median distance between where two cameras put the same spot of the em
 
 All cameras share a single scale, fitted to the matched points. A scale for each camera destroys the agreement.
 
+**This network is what makes reading frames slow:** 19 of 23 s for 1 s of Studio Take 4, or 1.8 s for each of ten moments with six lenses. Decoding
+and undistorting take less than 1 s. Of the network's time, nearly 60% goes to the four layers in which all patches of all cameras look at each
+other. Matrix products in Float16 instead of Float32 change depth by 0.03% (median), far less than the cameras disagree. We use that since
+January 2027: held-out cameras of Studio Take 4 score the same (19.55 and 14.32 dB, 3 runs each), and training starts after 43.3 instead of 46.9 s.
+
 What it does for training, 3 runs each, at the held-out cameras 18 / 33 of the dance and 12 / 10 of spidermen-01, in dB:
 
 | | Dance: performers | Full frame | spidermen-01: performers | Full frame |
@@ -419,7 +424,9 @@ has only five. 1 s of each recording, and two cameras that training never sees:
 
 Held-out cameras were found together with the others, and are off by a few pixels too. That error would hide what training gains. So each is
 **aligned** first: moved by up to 300 steps to where the finished splat fits its pictures best, and its colors fitted by one line for each of
-red, green and blue. Each cell is performers / full frame in dB, and means of 3 runs unless it says otherwise.
+red, green and blue. Each cell is performers / full frame in dB, and means of 3 runs unless it says otherwise. These lines were fitted to each
+picture by itself. Since January 2027, all pictures of a lens share one, and `gossamer moving` prints three scores: as found, camera aligned, and
+colors matched as well. Colors matched to the full frame can make performers look worse: on Studio Take 4, 18.0 instead of 19.6 dB.
 
 ### Correct the cameras while training
 
@@ -498,8 +505,23 @@ So it is quicker, and about as good. Differences this small are within what two 
 - **Recorded focal lengths** now also start cameras that moved. That changed little: +0.1 and +0.4 dB.
 - **A phone's two lenses** aren't tied to each other when it moves. They were found within 0.4° of what the phone says anyway.
 - **Clocks:** training learns how far they are off, unless all movies are from one take of Gossamer Capture. Spidermen won 0.2 to 0.3 dB and
-  apt-dance-01 nothing. It is no cure for movies that are badly lined up: of one frame's shift that we made on purpose, it found a few ms.
+  apt-dance-01 nothing. Movies that are badly lined up it only partly corrects: of a shift of one frame (33 ms) that we made on purpose, it found
+  12 ms in 3,000 steps. Depth now moves along with the clocks, which changed neither that nor the scores.
 - **Not tested:** phones of Gossamer Capture together with other cameras. We have no such take.
+
+**Held-out views of takes with moving cameras used to score too well.** The cameras held out still took part in measuring depth, and in dropping
+depth that others contradict. They don't anymore, so scores from before, the table above included, can't be compared with newer ones. Camera
+positions are still found with all movies. Same settings as above, mean of 3 seeds, performers / full frame:
+
+| Held out | With the leak | Without |
+|---|---|---|
+| Studio Take 4, movie 4 | 19.71 / 14.35 dB | 19.54 / 14.36 dB |
+| Take 5, movie 1 | 15.83 / 16.70 dB | 11.91 / 13.90 dB |
+| Take 5, movie 2 | 16.08 / 12.39 dB | 14.85 / 12.20 dB |
+
+"Without" also has the change to clocks and depth. With clocks off, one run each, Take 5's movie 1 still lost 2.2 / 2.0 dB. Without the held-out
+camera, fewer wrong depths are dropped there: training starts from 496,000 points of depth instead of 346,000. Trainings that hold out none are
+not affected.
 
 ### Tried without gain
 
@@ -522,6 +544,11 @@ Same test, cameras corrected, 2 runs unless it says otherwise. Performers / full
 - **Depth finds few holes:** 1,000 to 5,000, next to 230,000 to 300,000 splats. Starting points from depth have filled them already.
 - **Looking more at fast frames** gains 0.4 dB on the dance's performers and nothing elsewhere.
 - **Skipping splats that don't show at a moment** before working out where they are saves no time: 35 s before, 35 to 41 s with it.
+- **The full opacity gradient under dropout.** What stays gets more opaque to make up for what is left out, by 1.43 at 30%. The gradient leaves that
+  factor out, like InstantGS does with its filter. With it, performers of spidermen-01 get 26.3 instead of 26.2 dB and the full frame 22.3 as
+  before; Truck with 30 photos stays at 22.1 dB. 3 runs each. Adam evens out constant factors.
+- **Letting the GPU start the second half of a step by itself,** instead of waiting for the CPU to read how many splats show. The GPU is idle there for
+  0.6 to 0.75 ms per step: 1.9% of training on Studio Take 4, 4.5% on Truck with 30 photos.
 
 **Depth Anything 3 for photos,** for scenes without LiDAR: a loss from its depth, weight 0.1, and up to 100,000 more points to start from. PSNR, 2 runs, before
 splats were dropped:
@@ -608,6 +635,20 @@ Camera correction's own gradients take another 4% of the GPU's time. Dropout bri
 - **Smaller savings, 1% of the time at best, not worth the change:** no camera gradients in the first tenth of training, where nothing uses them, and none
   for splats without a gradient (not measured). Deciding on dropout before working out where a splat has moved saved nothing we could measure.
 
+## Starting motion
+
+Points on whoever moves start at rest. Depth of neighboring moments could tell how they move, but first we looked at what that could gain at most: each
+point started with the velocity that splats around it had at the end of a training with 4 times the steps. 1,000 steps, 2 runs each, mean in dB.
+
+| | Performers, at rest | With known motion | Full frame, at rest | With known motion |
+|---|---|---|---|---|
+| spidermen-01, 5 cameras | 26.30 | 26.49 | 22.58 | 22.59 |
+| apt-dance-01, 5 cameras | 21.83 | 21.69 | 20.93 | 20.90 |
+| Studio Take 4, 3 phones | 19.53 | 19.59 | 14.31 | 14.35 |
+
+- **Not worth it.** Training finds the motion by itself, and motion from depth would be less exact than this. Nothing of it was built.
+- Scored at the moments of frames. Frames in between, for slow motion, weren't looked at.
+
 ## What to try, in order
 
 | | Idea | From | Why |
@@ -620,7 +661,7 @@ Camera correction's own gradients take another 4% of the GPU's time. Dropout bri
 | Done | Background starting points from depth | all but 4C4D | [About 3 dB on the full frame with 4 cameras](#starting-points-from-depth) |
 | Done | Depth from all cameras together, and a loss from it | all but 4C4D | [Results](#depth-from-all-cameras-together) |
 | Dropped | New splats where checked depth finds a hole | D²-4DGS | [Few holes, no gain](#tried-without-gain) |
-| 3 | Make splats move: starting velocities from tracked points, and lifetimes that can't shrink | our numbers | For slow motion and frames in between. Not what breaks few cameras |
+| 3 | Lifetimes that can't shrink | our numbers | For slow motion and frames in between. [Starting velocities gain nothing](#starting-motion) |
 | 4 | Drop splats whose lifetime contains no frame | [Flash4DGS](#flash4dgs) | Cheap. They can only show between frames |
 | 5 | Color that depends on the view, only for splats where several cameras agree that it helps | [Flash4DGS](#flash4dgs) | Less to go wrong with 4 cameras than for all splats, and smaller files |
 | 6 | Invented views | the 6-camera paper | Last: a large network, and it hardly helps performers |

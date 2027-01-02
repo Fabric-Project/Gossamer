@@ -18,7 +18,7 @@ import simd
         }
         #expect(abs(timing.delays.reduce(0, +)) < 1e-9)
         #expect(timing.delays[0] < -0.005 && timing.delays[1] > 0)
-        #expect(timing.delays.allSatisfy { abs($0) <= 0.02 })
+        #expect(timing.delays.allSatisfy { abs($0) <= 0.01 + 1e-12 })
     }
 
     /// Such as those of cameras that are held out

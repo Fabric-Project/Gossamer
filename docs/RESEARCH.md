@@ -132,7 +132,7 @@ photos that share any. That is 3,000 instead of 162,000 points on Bonsai. Two or
   share about 1,100 points. On two phones held out, scores are mixed. Keeping 2,000 points per lens brought the lenses back, but no better picture on the
   one phone that was scored, so it is not in.
 
-**Not now:** starting points from matched patches. They gain 0.1 to 0.2 dB there, and more points from Depth Anything 3 cost us over 1 dB on Bonsai.
+**Done since, in another way:** starting points from matched patches, which gain 0.1 to 0.2 dB there. See [RapidGS](#rapidgs).
 
 ### Sides that share too little
 
@@ -324,6 +324,44 @@ memory would not have helped, since the pixels being blended already stay in reg
 | Truck | 29.6 s (2 runs) | 19.2 s (3 runs) | 25.38 | 25.39 |
 | Stump | 34.7 s | 31.7 s | 27.16 | 27.15 |
 | Bonsai | 33.8 s | 29.1 s | 31.11 | 31.11 |
+
+### RapidGS
+
+[Code](https://github.com/midooqaq/rapidgs), read on 2027-01-01. No license was found, so ours is written from the idea alone. RapidGS starts all its splats from depth at which
+nearby photos show the same. We use that only to fill places where matching found nothing. Every 6th pixel tries 192 depths against the 4 photos that see
+most of the same from elsewhere, on the GPU. What stays must look alike in two of them, be clearer than any other depth, and be found by two
+neighbors within 2%.
+
+Every 8th photo held out, 1,000 steps, 3 runs each:
+
+| | Without, dB | **With, dB** | SSIM | Points | Took |
+|---|---|---|---|---|---|
+| Truck, 30 photos | 20.60 | **20.81** | 0.744 → 0.752 | 10,000 + 15,000 | 0.3 s |
+| Truck, 251 photos | 27.14 | **27.30** | 0.906 → 0.908 | 91,000 + 36,000 | 2.5 s |
+| Stump, 125 photos | 28.07 | **28.16** | 0.824 → 0.827 | 56,000 + 14,000 | 1.9 s |
+| Bonsai, 292 photos | 32.80 | **32.91** | 0.953 → 0.954 | 256,000 + 21,000 | 3.1 s |
+
+- **Better in every run.** It ends with 3 to 5% more splats, but as many splats without these points don't help: Truck stays at 27.14 dB.
+- **Points taken from a finished splat gain 0.35 dB on Truck** and 0.2 dB on Bonsai. What is missing are mostly places without texture, where photos can't be compared.
+- Looser limits or more points made no difference, so these settings aren't fitted to our scenes.
+- Off with LiDAR, and when photos don't fit into memory. Not tried for moving splats.
+- **Not tried: starting to train before the last camera solve ends,** and moving the splats along when it does. Saves time only.
+
+### GLINT
+
+[Paper](https://arxiv.org/abs/2603.26181), [code](https://github.com/youngju-na/GLINT) (MIT), for scenes with glass. Read on 2027-01-01. Its separate splats for what shines through are a
+different architecture, so not now. Its losses on depth and normals could be used alone. We tried one on depth, where nearby photos agree on it as
+above, which needs no network. One run each:
+
+| | Truck, 251 photos | Depth off by | Truck, 30 photos | Depth off by |
+|---|---|---|---|---|
+| Without | 27.29 dB | 1.65% | 20.86 dB | 2.55% |
+| Weight 0.1 | 27.25 dB | 1.57% | 20.82 dB | 2.51% |
+| Weight 0.5, first half of training | 27.30 dB | 1.49% | 20.85 dB | 2.38% |
+
+- **Depth gets up to 10% more exact, pictures don't get better,** so it is not in. Worth another look for [surfaces](#surfaces). Depth was compared in held-out photos,
+  where they agree with others.
+- The paper shows gains only for glass, and only within its whole model. Normals, and less weight where colors change with the view, were not tried.
 
 ### What the backward pass wastes
 

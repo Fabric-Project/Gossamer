@@ -13,8 +13,9 @@ public final class SplatJob
     public private(set) var reconstruction: Reconstruction?
     /// Seconds per part so far, and what was found along the way.
     public private(set) var timings: [(part: String, seconds: Double)] = []
-    public var log: [String] { finder.log + lidarLog + pictureLog }
+    public var log: [String] { finder.log + lidarLog + searchLog + pictureLog }
     private var lidarLog: [String] = []
+    private var searchLog: [String] = []
     private var pictureLog: [String] = []
     /// Bytes of photos to train on that may stay in memory. More go to the disk, but never on phones, which train on few and small ones.
     var mostPictureMemory = SplatJob.usualPictureMemory
@@ -192,6 +193,19 @@ public final class SplatJob
         }.map { try file.store($0) }
     }
 
+    /// Points where matching found none. Nil pictures are on the disk, where looking at them so often would take too long.
+    private func searchDepth(_ ready: [TrainingPhoto], _ matched: [ColmapScene.Point]) throws -> [ColmapScene.Point]
+    {
+        guard settings.searchesDepth, ready.allSatisfy({ $0.image != nil }) else
+        {
+            return []
+        }
+        let search = try DepthSearch(gpu: gpu, processor: photos.processor)
+        let points = try search.points(ready, matched: matched)
+        searchLog = search.log.isEmpty ? [] : [search.log]
+        return points
+    }
+
     /// Adds what LiDAR measured, if anything.
     private func makeTrainer(_ ready: [TrainingPhoto], _ matched: [ColmapScene.Point], _ lidar: Lidar?, _ pictures: [Int: PixelImage])
         throws
@@ -200,7 +214,8 @@ public final class SplatJob
         var options = settings.training
         guard let lidar, !pictures.isEmpty else
         {
-            return try Trainer(gpu: gpu, photos: ready, splats: initialSplats(matched), motion: nil, depths: [], options: options)
+            let points = try matched + searchDepth(ready, matched)
+            return try Trainer(gpu: gpu, photos: ready, splats: initialSplats(points), motion: nil, depths: [], options: options)
         }
         // Most splats should still go where photos ask for them.
         let measured = lidar.points(pictures, limit: min(options.splats ?? 450_000, options.mostSplats ?? .max) / 3)

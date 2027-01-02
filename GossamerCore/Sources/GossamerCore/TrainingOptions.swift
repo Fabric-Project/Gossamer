@@ -20,6 +20,9 @@ public struct TrainingOptions: Sendable
     /// fewer than `manyCameras`, and none with more, which don't need it. All frames of a movie count as one camera.
     public var dropout: Float?
     public static let usualDropout: Float = 0.3, manyCameras = 50
+    /// Learns how far the clocks of the cameras are off, where they filmed something that moves. See `CameraTiming`. Nil to do so
+    /// for movies whose cameras don't share a clock.
+    public var learnsTiming: Bool?
     /// The highest degree of spherical harmonics, from 0 for colors that look the same from everywhere to 3.
     public var degree = 3
     /// How many splats to aim for, or nil for as many as the photos ask for.

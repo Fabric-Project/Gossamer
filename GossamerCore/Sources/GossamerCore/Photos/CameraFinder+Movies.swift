@@ -112,20 +112,14 @@
         /// How much one of a phone's lenses shows, and where it is, seen from the first one, as far as the phone says. The camera's place means nothing.
         private func toldLens(_ movies: MovieSet, _ movie: Int) -> (camera: Camera, offset: LensOffset?)?
         {
-            guard let file = CaptureFile.known(movies.movies[movie]),
-                let number = movies.tracks[movie].map({ file.videos.firstIndex(of: $0) }) ?? 0, number < file.info.lenses.count,
-                let focal = file.info.lenses[number].focal
-            else
+            guard let file = CaptureFile.known(movies.movies[movie]), let lens = file.uprightLens(movies.tracks[movie]) else
             {
                 return nil
             }
-            let lens = file.info.lenses[number]
-            let isTurned = file.quarterTurns % 2 == 1
-            let (width, height) = isTurned ? (lens.height, lens.width) : (lens.width, lens.height)
             let camera = Camera(
-                rotation: ([1, 0, 0], [0, 1, 0], [0, 0, 1]), translation: .zero, focal: isTurned ? [focal.y, focal.x] : focal,
-                center: [Float(width) / 2, Float(height) / 2], width: width, height: height)
-            return (camera, LensOffset(fromFirst: lens.fromFirst, quarterTurns: file.quarterTurns))
+                rotation: ([1, 0, 0], [0, 1, 0], [0, 0, 1]), translation: .zero, focal: lens.focal,
+                center: [Float(lens.width) / 2, Float(lens.height) / 2], width: lens.width, height: lens.height)
+            return (camera, LensOffset(fromFirst: file.info.lenses[lens.number].fromFirst, quarterTurns: file.quarterTurns))
         }
 
         private func timed<Value>(_ part: String, _ body: () throws -> Value) rethrows -> Value

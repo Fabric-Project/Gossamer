@@ -70,6 +70,13 @@
         /// How many files there are, for some may have been filmed with several lenses
         public var fileCount: Int { Set(movies).count }
 
+        /// Whether all are from phones of one take, which agree on the time to a few ms
+        var sharesClock: Bool
+        {
+            let takes = Set(movies.map { CaptureFile.known($0)?.info.take })
+            return clock == .timecode && takes.count == 1 && takes.first! != nil
+        }
+
         /// That of the moment at which the last movie starts. If the cameras' clocks differ, by that of the first.
         public var timecode: MovieTimecode?
         {

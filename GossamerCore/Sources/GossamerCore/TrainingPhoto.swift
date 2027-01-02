@@ -11,6 +11,8 @@ struct TrainingPhoto: Sendable
     var camera: Camera
     /// Photos of the same lens have the same number.
     var lens = 0
+    /// Photos of the same clock have the same number, counted from 0. Nil if their times are exact, or don't matter.
+    var clock: Int?
     /// In stops, compared with the other photos. 0 if unknown.
     var exposure: Float = 0
     /// What to multiply its light by to match the other photos, as far as known.

@@ -4,6 +4,7 @@
 constant bool kMoving [[function_constant(0)]];
 constant bool kCollectsStatistics [[function_constant(1)]]; // Only of the views that show colors, which come first
 constant uint kDegree [[function_constant(2)]];
+constant bool kLearnsTiming [[function_constant(3)]]; // Adds up how the loss changes with the time of each view
 
 struct StepUniforms {
     float beta1, beta2, epsilon;
@@ -47,7 +48,7 @@ static bool updateSplat(constant StepUniforms& s, constant Uniforms* views, devi
                         device Moment* moments, device Square* squares, device Rest* restMoments, device RestSquare* restSquares,
                         device DensityStatistics* statistics, device const Projected* projected, device const Sums* sums,
                         device const uint* visibleCounts, device Motion* motion, device Motion* motionMoments,
-                        device Motion* motionSquares, uint i) {
+                        device Motion* motionSquares, device atomic_float* timeSlopes, uint i) {
     const uint n = views[0].splatCount, coefficients = restCount(kDegree);
     Splat splat = splats[i];
     Motion path = { packed_float3(0), 0, 2 * kStill };
@@ -84,6 +85,10 @@ static bool updateSplat(constant StepUniforms& s, constant Uniforms* views, devi
             totalMotion.velocity += d.velocity;
             totalMotion.time += d.time;
             totalMotion.logDuration += d.logDuration;
+            if (kLearnsTiming && isColor) { // A later view is the same as an earlier splat.
+                float slope = simd_sum(-d.time);
+                if (simd_is_first()) atomic_fetch_add_explicit(&timeSlopes[k], slope, memory_order_relaxed);
+            }
         }
         total.position += g.position;
         total.logScale += g.logScale;
@@ -170,9 +175,10 @@ kernel void adamStep(constant StepUniforms& s [[buffer(0)]], constant Uniforms* 
                      device const Sums* sums [[buffer(10)]], device const uint* visibleCounts [[buffer(11)]],
                      device Motion* motion [[buffer(12)]], device Motion* motionMoments [[buffer(13), function_constant(kMoving)]],
                      device Motion* motionSquares [[buffer(14), function_constant(kMoving)]],
-                     device SplatBox* boxes [[buffer(15)]], uint i [[thread_position_in_grid]]) {
+                     device SplatBox* boxes [[buffer(15)]],
+                     device atomic_float* timeSlopes [[buffer(16), function_constant(kLearnsTiming)]], uint i [[thread_position_in_grid]]) {
     bool changed = updateSplat(s, views, splats, rest, moments, squares, restMoments, restSquares, statistics, projected, sums,
-                               visibleCounts, motion, motionMoments, motionSquares, i);
+                               visibleCounts, motion, motionMoments, motionSquares, timeSlopes, i);
     if (simd_any(changed)) keepBox(boxes, i, splats[i], kMoving ? motion[i].logDuration : INFINITY);
 }
 

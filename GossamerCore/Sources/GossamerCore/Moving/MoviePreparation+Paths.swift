@@ -7,6 +7,8 @@
     {
         /// At so many moments, what stands still becomes points too.
         private static let stillMoments = 8
+        /// If more of a picture differs from the empty room, the light did.
+        private static let mostDifferent = 0.6
 
         /// Depth of all moments at one scale, silhouettes of what moves, and points on everything
         func comparePaths() throws -> [MovingScene.Point]
@@ -104,18 +106,44 @@
             let people = try tools.people.masks(views.map { ($0.picture.pixels, $0.picture.width, $0.picture.height) })
             for (mask, somebody) in zip(moves, people)
             {
-                guard let somebody else
+                somebody.map { Self.add($0, to: mask) }
+            }
+            try addDifferences(to: moves)
+            return maps.indices.map { k in Array(moves[k * shots.count..<(k + 1) * shots.count]) }
+        }
+
+        private static func add(_ more: MTLBuffer, to mask: MTLBuffer)
+        {
+            let (to, from) = (mask.contents().assumingMemoryBound(to: UInt8.self), more.contents().assumingMemoryBound(to: UInt8.self))
+            for p in 0..<min(mask.length, more.length) where from[p] != 0
+            {
+                to[p] = 1
+            }
+        }
+
+        /// Cameras that stood still also know the empty room. `masks` has those of each moment one after the other.
+        private func addDifferences(to masks: [MTLBuffer]) throws
+        {
+            var used: [String] = []
+            for (i, shot) in shots.enumerated()
+            {
+                guard let room = standingRooms[shot.photo] else
                 {
                     continue
                 }
-                let count = min(mask.length, somebody.length)
-                let (to, from) = (mask.contents().assumingMemoryBound(to: UInt8.self), somebody.contents().assumingMemoryBound(to: UInt8.self))
-                for p in 0..<count where from[p] != 0
+                let empty = try corrected(i, [room.photo], inputs[i])[0]
+                let found = try tools.moving.silhouettes(framePictures.map { ($0[i], empty, nil) }, findsPeople: false)
+                let shares = found.map { one in Double(one.mask.count { $0 == 1 }) / Double(one.mask.count) }
+                for (k, one) in found.enumerated() where shares[k] <= Self.mostDifferent
                 {
-                    to[p] = 1
+                    Self.add(one.mask.buffer, to: masks[k * shots.count + i])
                 }
+                used.append(String(format: "%.0f%%", 100 * shares.sorted()[shares.count / 2]))
             }
-            return maps.indices.map { k in Array(moves[k * shots.count..<(k + 1) * shots.count]) }
+            if !used.isEmpty
+            {
+                log.append("differs from the empty room, for cameras that stood still: " + used.joined(separator: " "))
+            }
         }
 
         private func makeSilhouettes(_ masks: [[MTLBuffer]]) throws

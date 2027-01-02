@@ -13,7 +13,7 @@ private let movingUsage = """
     --use-cameras takes them from a folder of COLMAP or Gossamer instead of looking for them. --hold-out leaves the nth movies out of training and compares them with renders;
     all lenses of a phone. They still help to find the cameras. --lidar off leaves out the depth
     that Gossamer Capture recorded. --score compares renders with cameras that were held out.
-    --sync start takes the first frames of all movies as the same moment. --nudge tells for each movie how many frames later than thought it
+    --sync timecode uses sound only for movies without one. --sync start takes the first frames of all movies as the same moment. --nudge tells for each movie how many frames later than thought it
     started. --adjust off leaves the cameras where they were found, instead of correcting them while training. --dropout is
     the share of splats that each view does without while training. --timing tells whether to learn while training how far the
     cameras' clocks are off, by up to a frame. Without it, that is done unless all are phones of one take.
@@ -37,7 +37,8 @@ func makeMovingSplat(_ arguments: [String]) throws
     let start = Date()
     let movies = try lineUp(inputs, values)
     let starts = movies.starts.map { String(format: "%.4f", $0) }.joined(separator: " ")
-    let lined = "\(movies.fileCount) movies with \(movies.movies.count) lenses share %.1f s, lined up by \(movies.clock.rawValue) in %.1f s: "
+    let clocks = Dictionary(grouping: movies.clocks, by: \.rawValue).map { "\($0) (\($1.count))" }.sorted().joined(separator: " and ")
+    let lined = "\(movies.fileCount) movies with \(movies.movies.count) lenses share %.1f s, lined up by \(clocks) in %.1f s: "
     print(String(format: lined, movies.length, Date().timeIntervalSince(start)) + starts)
     let settings = movieSettings(values)
     let known = try values["--use-cameras"].map { try readCameras(URL(fileURLWithPath: $0), movies) }

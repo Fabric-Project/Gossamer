@@ -112,8 +112,8 @@
             for i in shots.indices
             {
                 let size = size(i, settings.longestSide)
-                // All lenses of a phone share a clock.
-                let clock = movies.movies.firstIndex(of: movies.movies[shots[i].photo])
+                // All lenses of a phone share a clock, and so do phones of one take.
+                let clock = movies.shared[shots[i].photo]
                 for (k, image) in try corrected(i, batch.read[i].map(\.photo), size, frames: Array(batch.range)).enumerated()
                 {
                     let frame = batch.range.lowerBound + k

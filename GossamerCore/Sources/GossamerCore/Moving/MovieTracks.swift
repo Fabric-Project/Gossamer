@@ -7,29 +7,27 @@
         let length, frameRate: Double
         /// That of its start
         let code: MovieTimecode?
-        let sound: [Float]
+        let name: String
         /// Which take of Gossamer Capture it belongs to
         let take: UUID?
 
         /// The time of day at which it starts, in seconds
         var timecode: Double? { code?.start }
 
-        init(length: Double, frameRate: Double, code: MovieTimecode?, sound: [Float], take: UUID?)
+        init(length: Double, frameRate: Double, code: MovieTimecode?, take: UUID?, name: String = "")
         {
             self.length = length
             self.frameRate = frameRate
             self.code = code
-            self.sound = sound
+            self.name = name
             self.take = take
         }
 
-        /// Reading the sound takes longest, so it can be left out.
-        init(_ url: URL, hears: Bool = true) throws
+        init(_ url: URL) throws
         {
             let failure = GossamerError.scene("\(url.lastPathComponent) can't be read")
             let asset = AVURLAsset(url: url)
             nonisolated(unsafe) var video: (length: CMTime, rate: Float)?
-            nonisolated(unsafe) var sounds: AVAssetTrack?
             nonisolated(unsafe) var codes: [AVAssetTrack] = []
             try? Movie.wait {
                 let all = try await asset.load(.tracks)
@@ -37,7 +35,6 @@
                 {
                     video = (try await track.load(.timeRange).duration, try await track.load(.nominalFrameRate))
                 }
-                sounds = all.first { $0.mediaType == .audio }
                 codes = all.filter { $0.mediaType == .timecode }
             }
             guard let video, video.rate > 0 else
@@ -47,7 +44,7 @@
             length = video.length.seconds
             frameRate = Double(video.rate)
             code = codes.lazy.compactMap { Self.timecode(asset, $0, Double(video.rate)) }.first
-            sound = try (hears ? sounds : nil).map { try Self.sound(asset, $0) } ?? []
+            name = url.lastPathComponent
             take = CaptureFile.known(url)?.info.take
         }
 
@@ -84,6 +81,15 @@
                     start: Double(frames) * frameDuration.seconds, frameDuration: frameDuration, isDrop: isDrop, videoRate: videoRate)
             }
             return nil
+        }
+
+        /// What a movie recorded, at `SoundAligner.usualRate`. Empty if it has no sound
+        static func sound(_ url: URL) throws -> [Float]
+        {
+            let asset = AVURLAsset(url: url)
+            nonisolated(unsafe) var track: AVAssetTrack?
+            try? Movie.wait { track = try await asset.loadTracks(withMediaType: .audio).first }
+            return try track.map { try sound(asset, $0) } ?? []
         }
 
         private static func sound(_ asset: AVAsset, _ track: AVAssetTrack) throws -> [Float]

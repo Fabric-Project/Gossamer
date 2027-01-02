@@ -58,8 +58,12 @@ extension ImportDraft
         case .failed(let reason): return ImportNote(.problem, reason + " If all cameras started together, set Synchronization to None.")
         case .done(let movies, _):
             let shared = "\(String(format: "%.1f", movies.length)) seconds in common."
+            let heard = movies.movies(by: .sound)
             switch movies.clock
             {
+            case .timecode where !heard.isEmpty, .sound where heard.count < movies.fileCount:
+                let names = heard.count > 3 ? "\(heard.count) movies" : heard.map(\.lastPathComponent).joined(separator: ", ")
+                return ImportNote(.good, "Synchronized by timecode, and \(names) by sound. \(shared)")
             case .sound: return ImportNote(.good, "Synchronized by sound. \(shared)")
             case .timecode: return ImportNote(.good, "Synchronized by timecode. \(shared)")
             case .firstFrames:

@@ -83,7 +83,7 @@ out.
 1. Film the same moment with 3 or more cameras, in an arc, about 45° from one to the next. They may stand still or be held, but if they
    move, they must see much of the same things. Leave their sound on, or start them all together.
 2. Drop in all the movies. Gossamer shows what it can make of them: choose **4D Gaussian**, and set **Synchronization** to **None** if
-   there is no sound or timecode.
+   there is no sound or timecode. Movies with and without timecode can be mixed: only those without go by sound.
 3. Click a movie to nudge it by single frames if it is early or late. A phone that filmed with two
    lenses has a row for each, and both are used. Then choose the start and the length. 2 seconds are a good first try, and take about
    2 minutes.

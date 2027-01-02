@@ -33,7 +33,8 @@
             let set = try MovieSet(
                 Array(repeating: URL(fileURLWithPath: "/none"), count: count), tracks: Array(repeating: nil, count: count),
                 starts: [0, 0, 0, 0], lengths: Array(repeating: 3, count: count), frameRates: Array(repeating: 60, count: count), frames: frames,
-                clock: .timecode, codes: Array(repeating: nil, count: count), nudges: [0, 0, 0, 0])
+                clocks: Array(repeating: .timecode, count: count), shared: Array(0..<count),
+                codes: Array(repeating: nil, count: count), nudges: [0, 0, 0, 0])
             var last = [Double](repeating: -1, count: count)
             for k in 1..<170
             {
@@ -58,7 +59,7 @@
         {
             let paths = try #require(ProcessInfo.processInfo.environment["GOSSAMER_TAKE"]).split(separator: ":")
             let set = try MovieSet(paths.map { URL(fileURLWithPath: String($0)) })
-            #expect(set.clock == .timecode)
+            #expect(set.clocks.allSatisfy { $0 == .timecode })
             var spreads: [Double] = []
             for k in stride(from: 1.0, to: set.length - 1, by: 4)
             {

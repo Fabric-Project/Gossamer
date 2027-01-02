@@ -41,7 +41,7 @@ import Testing
         defer { urls.forEach { try? FileManager.default.removeItem(at: $0) } }
         #expect(throws: GossamerError.self) { try MovieSet(urls) }
         let set = try MovieSet(urls, by: .firstFrames)
-        #expect(set.starts == [0, 0, 0] && set.clock == .firstFrames)
+        #expect(set.starts == [0, 0, 0] && set.clocks == [.firstFrames, .firstFrames, .firstFrames])
         #expect(abs(set.length - 2) < 0.01)
 
         // The second one started 3 frames late, so the others are 3 frames in when it starts.

@@ -50,7 +50,10 @@
             let lost = groups.indices.filter { found[$0] == nil }.flatMap { groups[$0] }.sorted()
             guard lost.isEmpty else
             {
-                throw Self.failure(lost.map { tracks[$0].name }, of: tracks.count)
+                let names = lost.map { i in
+                    tracks.count { $0.name == tracks[i].name } > 1 ? "\(tracks[i].folder)/\(tracks[i].name)" : tracks[i].name
+                }
+                throw Self.failure(names, of: tracks.count)
             }
             var starts = [Double](repeating: 0, count: tracks.count)
             var clocks = [Clock](repeating: .sound, count: tracks.count)
@@ -128,7 +131,7 @@
         private static func failure(_ names: [String], of count: Int) -> GossamerError
         {
             let which = names.count + 1 >= count ? "these movies" : names.joined(separator: ", ")
-            return .scene("Gossamer couldn't synchronize \(which). They need sound from the same moment, or matching timecode")
+            return .scene("Gossamer couldn't synchronize \(which). \(names.count == 1 ? "It needs" : "They need") sound from the same moment, or matching timecode")
         }
     }
 #endif

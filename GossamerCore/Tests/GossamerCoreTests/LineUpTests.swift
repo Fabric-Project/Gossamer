@@ -27,7 +27,7 @@
             }
         }
 
-        private static func lineUp(_ phones: [Phone], by clock: MovieSet.Clock? = nil) throws -> (found: MovieLineUp, heard: Set<Int>)
+        private static func lineUp(_ phones: [Phone], by clock: MovieSet.Clock? = nil, isNamedAlike: Bool = false) throws -> (found: MovieLineUp, heard: Set<Int>)
         {
             var random = SeededGenerator(state: 1)
             let noise = (0..<32000).map { _ in Float.random(in: -1...1, using: &random) }
@@ -36,7 +36,7 @@
                     length: 3, frameRate: 30,
                     code: phone.code.flatMap {
                         MovieTimecode(start: 3600 + $0, frameDuration: CMTime(value: 1, timescale: 240), isDrop: false, videoRate: 30)
-                    }, take: phone.take, name: "\(i).mov")
+                    }, take: phone.take, name: isNamedAlike ? "clip.mov" : "\(i).mov", folder: "Camera \(i)")
             }
             let listener = Listener()
             let found = try MovieLineUp(tracks, by: clock) { i in
@@ -117,6 +117,10 @@
                 try Self.lineUp([Phone(), Phone(heard: 0.1, code: 0.1), Phone(heard: 0.2, code: nil), Phone(code: nil, isSilent: true)])
             }
             #expect(error?.localizedDescription.contains("3.mov") == true && error?.localizedDescription.contains("0.mov") == false)
+            let alike = #expect(throws: GossamerError.self) {
+                try Self.lineUp([Phone(), Phone(heard: 0.1, code: 0.1), Phone(heard: 0.2, code: nil), Phone(code: nil, isSilent: true)], isNamedAlike: true)
+            }
+            #expect(alike?.localizedDescription.contains("Camera 3/clip.mov") == true)
         }
     }
 #endif

@@ -8,18 +8,21 @@
         /// That of its start
         let code: MovieTimecode?
         let name: String
+        /// Of the folder it is in, for cameras number their files alike
+        let folder: String
         /// Which take of Gossamer Capture it belongs to
         let take: UUID?
 
         /// The time of day at which it starts, in seconds
         var timecode: Double? { code?.start }
 
-        init(length: Double, frameRate: Double, code: MovieTimecode?, take: UUID?, name: String = "")
+        init(length: Double, frameRate: Double, code: MovieTimecode?, take: UUID?, name: String = "", folder: String = "")
         {
             self.length = length
             self.frameRate = frameRate
             self.code = code
             self.name = name
+            self.folder = folder
             self.take = take
         }
 
@@ -45,6 +48,7 @@
             frameRate = Double(video.rate)
             code = codes.lazy.compactMap { Self.timecode(asset, $0, Double(video.rate)) }.first
             name = url.lastPathComponent
+            folder = url.deletingLastPathComponent().lastPathComponent
             take = CaptureFile.known(url)?.info.take
         }
 

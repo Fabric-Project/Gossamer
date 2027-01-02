@@ -90,6 +90,24 @@ To try, in this order:
 
 The other license to settle before selling anything is still [VGGT-μ's](#finding-cameras), not ZIPP's.
 
+### Sides that share too little
+
+With 15 to 32 photos around a thing, its sides see too little of each other for SIFT. Each side is solved well, but all except the largest were thrown
+away. Since January 2027, a side stays where VGGT-μ saw it, if VGGT-μ was within 2° (median) inside both sets and some matches link them.
+Every 4th photo held out, 1,000 steps, 3 runs each:
+
+| | Photos placed | Held-out photos that were placed before | Held-out photos that were missing |
+|---|---|---|---|
+| Truck, 20 photos | 10 → 16 | 16.7 → 17.1 dB | 11.6 dB |
+| Truck, 25 photos | 12 → 21 | 18.4 → 18.5 dB | 14 to 17 dB |
+| Stump, 32 photos | 14 → 21 | 22.0 → 22.0 dB | 15 to 18 dB |
+
+Photos placed are counted without holding any out. Cameras were up to 1.5% of the scene's radius off on Truck and 4.5% on Stump, against 0.3 and 0.5% of the fewer ones before.
+Stump with 20 photos still keeps only 7, and with 12 finds no cameras at all.
+
+Tried first, without gain: matching weak pairs again along the lines on which their cameras put details (one more photo of Truck's 20, none elsewhere), and
+details that allow for slanted surfaces (6 more of Truck's 22, but 10 fewer of its 30). So no matching of SIFT details bridges these gaps.
+
 ### Half of the details first
 
 Tried in January 2027: compare half of each photo's details, which takes a quarter of the time, and all of them only for photos that fewer than

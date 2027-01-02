@@ -13,7 +13,7 @@ let usage = """
     usage: gossamer <photos, movies or folders> --model model [--size 1600|full] [--output splats.ply] [--limit photos]
                 [--hold-out 8] [--dssim 1] [--coverage 0.7] [--colmap scene folder] [--images images] [--cameras folder] [--colors off]
                 [--matches fast|balanced|high] [--retries 0|1|2] [--steps count] [--train off] [--lens automatic|normal|fisheye|360]
-                [--frames count] [--degree 0|1|2|3] [--splats count] [--density 0.5] [--lidar off] [--motion off] [--poses off] [--phone on]
+                [--frames count] [--degree 0|1|2|3] [--splats count] [--density 0.5] [--lidar off] [--search off] [--motion off] [--poses off] [--phone on]
                 [--use-cameras folder] [--refine steps]
     --hold-out leaves every nth photo out of training and compares it with a render. --colmap compares the cameras with COLMAP's.
     --cameras saves the cameras in COLMAP's format, and --use-cameras takes them from such a folder instead of looking for them. --refine goes
@@ -21,6 +21,7 @@ let usage = """
     --retries how often photos that could not be tied to the rest are placed again. --steps is how long to train, 4 per photo if not given.
     --frames is how many to take of a movie, --degree how much colors may depend on the direction, --splats how many to aim for,
     and --density 0 to 1 a quarter to four times as many as the photos ask for.
+    --search off starts only from points that matching found, without those on which nearby photos agree.
     --lidar off leaves out the depth that Gossamer Capture recorded. --motion off does the same for how the phone moved,
     and --poses off for where it was, which asks the network instead. --phone on uses the settings of the iPhone app.
     --lens tells what took the photos, if Gossamer doesn't see it itself. --colors off doesn't correct exposure, white balance, vignetting and tone curve.
@@ -70,7 +71,7 @@ while let argument = arguments.first
             [
                 "--model", "--size", "--output", "--limit", "--hold-out", "--dssim", "--coverage", "--colmap", "--images", "--cameras",
                 "--colors", "--matches", "--retries", "--steps", "--density", "--train", "--lens", "--frames", "--degree", "--splats",
-                "--lidar", "--motion", "--poses", "--phone", "--use-cameras", "--refine"
+                "--lidar", "--search", "--motion", "--poses", "--phone", "--use-cameras", "--refine"
             ].contains(argument),
             let value = arguments.first
         else
@@ -150,6 +151,14 @@ do
             fail(usage)
         }
         settings.training.learnsCameras = false
+    }
+    if let name = values["--search"]
+    {
+        guard name == "off" else
+        {
+            fail(usage)
+        }
+        settings.searchesDepth = false
     }
     if let name = values["--lidar"]
     {

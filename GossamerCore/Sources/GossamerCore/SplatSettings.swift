@@ -25,6 +25,8 @@ public struct SplatSettings: Sendable
     public var usesLidar = true
     /// How much it counts if splats are nearer or farther than LiDAR says, see `TrainingOptions.depth`
     public var lidarWeight: Float = 0.5
+    /// Without LiDAR, looks for points where matching found none, by the depth at which nearby photos show the same. See `DepthSearch`.
+    public var searchesDepth = true
     /// The same movies tell how the phone was turned, which helps to find the cameras.
     public var usesMotion = true
     /// Whether to start from where the phone found itself to be, which skips the network

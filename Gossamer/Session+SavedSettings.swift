@@ -22,7 +22,7 @@ extension Session
         }
         size = value("size", 0...Double(TrainingSize.allCases.count - 1)).map { TrainingSize.allCases[Int($0)] } ?? size
         matches = value("matches", 0...Double(MatchCount.allCases.count - 1)).map { MatchCount.allCases[Int($0)] } ?? matches
-        stepsPerPhoto = value("stepsPerPhoto", 0.01...TrainingOptions.mostStepsPerPhoto) ?? stepsPerPhoto
+        stepsPerPhoto = value("stepsPerPhoto", 0.01...TrainingOptions.mostStepsPerPhotoOfPlenty) ?? stepsPerPhoto
         stepsPerFrame = value("stepsPerFrame", 0.01...MovieSettings.mostStepsPerFrame) ?? stepsPerFrame
         degree = value("degree", 0...3).map { Int($0) } ?? degree
         density = value("density", 0...1) ?? density

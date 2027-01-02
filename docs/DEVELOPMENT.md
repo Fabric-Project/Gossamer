@@ -161,7 +161,8 @@ works is in the [design](4DGS-DESIGN.md), and what it reaches in the [research](
 - **Pose Match Count:** compare up to 8,192 (Fast), 12,288 (Balanced) or 16,384 (High) details per photo to find the cameras. Fast
   placed as many photos as Balanced, or more, on all scenes tried.
 - **Pose Retry:** how often to try again with photos that could not be tied to the rest. It takes no time if there are none.
-- **Training Steps:** usually 4 per photo, and always 1,000 to 10,000 in all. Moving splats use 12.5 per frame, and up to
+- **Training Steps:** usually 4 per photo, and at least 1,000 in all. Up to 14 per photo and 10,000 in all, or with 100 photos or more,
+  up to 50 per photo and 50,000 in all, which [pays off](RESEARCH.md#longer-training). Moving splats use 12.5 per frame, and up to
   20,000 in all at 60 frames per second, in proportion to the frame rate above 30. With few cameras, more steps can make views in between
   [worse](4DGS.md#tried-without-gain).
 - **Color Detail:** how much colors may change with the direction one looks from (spherical harmonics of degree 0 to 3). Files get

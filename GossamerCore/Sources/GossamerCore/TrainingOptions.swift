@@ -38,9 +38,17 @@ public struct TrainingOptions: Sendable
     public var depth: Float = 0
     public init() {}
 
-    /// Steps per photo that show each photo 14 times. Quality still improves up to 50 times, but gets worse at 180.
+    /// Steps per photo that show each photo 14 times. With few photos, quality improves up to 50 times, but gets worse at 180.
     public static let usualStepsPerPhoto = 4.0, mostStepsPerPhoto = 14.0
     public static let mostSteps = 10_000
+    /// With so many photos, views in between still gain at 50 steps per photo, where Truck and Bonsai hardly get better anymore.
+    public static let plentyOfPhotos = 100, mostStepsPerPhotoOfPlenty = 50.0, mostStepsWithPlenty = 50_000
+    /// The most that is worth offering
+    public static func mostSteps(photos: Int) -> Int
+    {
+        let (perPhoto, most) = photos < plentyOfPhotos ? (mostStepsPerPhoto, mostSteps) : (mostStepsPerPhotoOfPlenty, mostStepsWithPlenty)
+        return min(max(Int(Double(photos) * perPhoto), 1000), most)
+    }
     public static func steps(photos: Int, perPhoto: Double = usualStepsPerPhoto, most: Int = mostSteps) -> Int
     {
         min(max(Int((Double(photos) * perPhoto / 100).rounded()) * 100, 1000), most)

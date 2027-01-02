@@ -18,8 +18,12 @@ import simd
 
     @Test func whatIsHeldOutDoesntChangeTheStart() throws
     {
-        let usual = try start(noisy: false)
-        let changed = try start(noisy: true)
+        // Filmed once, for the same pictures don't always make the same movie.
+        let urls = try (0..<4).map { try Self.movie(camera: $0, noisy: false) }
+        let noise = try Self.movie(camera: Self.heldOut, noisy: true)
+        defer { (urls + [noise]).forEach { try? FileManager.default.removeItem(at: $0) } }
+        let usual = try start(urls)
+        let changed = try start(urls.enumerated().map { $0 == Self.heldOut ? noise : $1 })
         #expect(usual.held > 0 && usual.held == changed.held)
         #expect(usual.photos == 3 * Self.frames && changed.photos == usual.photos)
         #expect(usual.depths.allSatisfy { $0.count == 3 } && usual.points.count > 100)
@@ -28,11 +32,8 @@ import simd
         #expect(usual.points.map(\.time) == changed.points.map(\.time))
     }
 
-    /// `noisy` replaces what the camera shows that is held out.
-    private func start(noisy: Bool) throws -> Start
+    private func start(_ urls: [URL]) throws -> Start
     {
-        let urls = try (0..<4).map { try Self.movie(camera: $0, noisy: noisy && $0 == Self.heldOut) }
-        defer { urls.forEach { try? FileManager.default.removeItem(at: $0) } }
         let gpu = try GPU(device: MTLCreateSystemDefaultDevice()!)
         let tools = MoviePreparation.Tools(
             gpu: gpu, processor: try ImageProcessor(gpu: gpu), people: try People(gpu: gpu), moving: try MovingGPU(gpu: gpu))
@@ -63,7 +64,7 @@ import simd
             width: width, height: height)
     }
 
-    /// A wall with a pattern 5 away, and a square in front of it that moves
+    /// A wall with a pattern 5 away, and a square in front of it that moves. Or only noise
     private static func movie(camera number: Int, noisy: Bool) throws -> URL
     {
         let url = FileManager.default.temporaryDirectory.appending(path: "gossamer-\(UUID().uuidString).mov")

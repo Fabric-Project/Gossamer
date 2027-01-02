@@ -38,7 +38,7 @@ struct Sidebar: View, SettingControls
                     imageSize
                     matching
                     steps(
-                        "Auto takes 4 steps per picture, and at least 1,000, so that a large set gets as much attention as a small one. More brings out detail, but the time grows with it. With few pictures, more makes other views worse, so the slider stops before that.",
+                        "Auto takes 4 steps per picture, and at least 1,000, so that a large set gets as much attention as a small one. More brings out detail, but the time grows with it. From 100 pictures on, other views get better up to about 50 steps per picture. With few pictures, more makes them worse, so the slider stops before that.",
                         $session.stepsPerPhoto, usual: TrainingOptions.usualStepsPerPhoto)
                     splatSettings
                     holdOut($session.holdsOut)

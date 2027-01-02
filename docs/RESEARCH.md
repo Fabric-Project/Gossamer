@@ -253,6 +253,20 @@ InstantGS is already newer and faster than nearly everything here, so only parts
 | [EDGS](https://arxiv.org/abs/2504.13204) (CVPR 2026) | Starts from dense matched points, so no splats have to be added later. | Sharper fine detail. | Its matching alone took about 76 s on an A100. A [later study](https://arxiv.org/abs/2603.20714) finds that dense starts bring no consistent gain in looks when splats are added well, as InstantGS does, though shapes get more accurate. | Parts read |
 | [3DGS²-TR](https://arxiv.org/abs/2602.00395), [sampled second-order](https://arxiv.org/abs/2611.33698) | Better steps than Adam's, so fewer are needed. | Half the iterations in the first paper. | Neither adds splats while training. The first reports nothing below 7,000 steps, the second sees 64 views per step. | Tried 2026-12-30, dropped |
 
+### Longer training
+
+Every 8th photo held out, one run each, January 2027, with [points from depth](#rapidgs). Runs of these sets differ by less than 0.1 dB.
+
+| Steps | Truck, 251 photos | SSIM | Training | Bonsai, 292 photos | SSIM | Training |
+|---|---|---|---|---|---|---|
+| 1,000 | 27.31 dB | 0.908 | 14 s | 32.89 dB | 0.954 | 23 s |
+| 3,000 | 27.91 dB | 0.916 | 46 s | 33.68 dB | 0.958 | 62 s |
+| 6,000 | 28.13 dB | 0.919 | 74 s | 34.14 dB | 0.959 | 120 s |
+| 12,000 | 28.22 dB | 0.919 | 154 s | 34.33 dB | 0.960 | 237 s |
+
+- **Worth it with many photos, and it levels off near 50 steps per photo.** The app offers that much from 100 photos on.
+- **Not for every set:** Stump, 125 photos, gained nothing at 3,000 steps (28.04 instead of 28.09 dB, without points from depth).
+
 ### RapidGS
 
 [RapidGS](https://github.com/midooqaq/rapidgs) builds on InstantGS. README, benchmark and [camera handoff](https://github.com/midooqaq/rapidgs/blob/main/pipeline/rapid/handoff.py)
@@ -271,16 +285,25 @@ The gap to FlashSfM measures the whole pipeline. It tells us little about either
    align the two sets of camera centers by rotation, translation and scale, and apply that transform to splat centers, orientations and sizes.
    Switch to the final cameras and check reprojection error by photo. A single transform cannot correct individual camera shifts.
    Restart from final points if the photo set changes or alignment is poor. Compare with waiting for final cameras before trying concurrent runs.
-2. **Test ray search separately with fixed final cameras.** Keep `initialSplats(matched)` as the control. In Metal, sample only gaps in
-   projected track coverage, bound depths by nearby tracks and check patches in overlapping training photos. Reject ambiguous matches and
-   keep the same starting count by replacing redundant points in crowded areas. Leave camera solving and LiDAR alone. Extra depth points
-   [hurt Bonsai before](#flashsfm), so check thin edges and floaters as well as coverage. This could help sparse starts even if overlap saves little.
+2. **Test ray search separately.** Done, and kept, see below.
 
-Use Truck, Stump, full Bonsai and 30-photo Bonsai with the same held-out photos and seeds. Record time from loading to first preview,
-time to the baseline held-out PSNR, final PSNR at equal steps, peak memory and restarts. For concurrent runs also time the camera solve
-itself to catch contention. Keep either change only if it improves time or picture quality consistently. Combine them last.
-The upstream build needs CUDA and assumes equal image sizes and fixed focal length. Start with that subset and verify reuse terms before
-copying any source. I couldn't confirm a top-level license.
+**Ray search, done on 2027-01-01.** No license was found, so ours is written from the idea alone, and only fills places where matching found nothing. Every 6th pixel tries 192 depths against the 4 photos that see
+most of the same from elsewhere, on the GPU. What stays must look alike in two of them, be clearer than any other depth, and be found by two
+neighbors within 2%.
+
+Every 8th photo held out, 1,000 steps, 3 runs each:
+
+| | Without, dB | **With, dB** | SSIM | Points | Took |
+|---|---|---|---|---|---|
+| Truck, 30 photos | 20.60 | **20.81** | 0.744 → 0.752 | 10,000 + 15,000 | 0.3 s |
+| Truck, 251 photos | 27.14 | **27.30** | 0.906 → 0.908 | 91,000 + 36,000 | 2.5 s |
+| Stump, 125 photos | 28.07 | **28.16** | 0.824 → 0.827 | 56,000 + 14,000 | 1.9 s |
+| Bonsai, 292 photos | 32.80 | **32.91** | 0.953 → 0.954 | 256,000 + 21,000 | 3.1 s |
+
+- **Better in every run.** It ends with 3 to 5% more splats, but as many splats without these points don't help: Truck stays at 27.14 dB.
+- **Points taken from a finished splat gain 0.35 dB on Truck** and 0.2 dB on Bonsai. What is missing are mostly places without texture, where photos can't be compared.
+- Looser limits or more points made no difference, so these settings aren't fitted to our scenes.
+- Off with LiDAR, and when photos don't fit into memory. Not tried for moving splats.
 
 ### Second-order steps
 
@@ -324,28 +347,6 @@ memory would not have helped, since the pixels being blended already stay in reg
 | Truck | 29.6 s (2 runs) | 19.2 s (3 runs) | 25.38 | 25.39 |
 | Stump | 34.7 s | 31.7 s | 27.16 | 27.15 |
 | Bonsai | 33.8 s | 29.1 s | 31.11 | 31.11 |
-
-### RapidGS
-
-[Code](https://github.com/midooqaq/rapidgs), read on 2027-01-01. No license was found, so ours is written from the idea alone. RapidGS starts all its splats from depth at which
-nearby photos show the same. We use that only to fill places where matching found nothing. Every 6th pixel tries 192 depths against the 4 photos that see
-most of the same from elsewhere, on the GPU. What stays must look alike in two of them, be clearer than any other depth, and be found by two
-neighbors within 2%.
-
-Every 8th photo held out, 1,000 steps, 3 runs each:
-
-| | Without, dB | **With, dB** | SSIM | Points | Took |
-|---|---|---|---|---|---|
-| Truck, 30 photos | 20.60 | **20.81** | 0.744 → 0.752 | 10,000 + 15,000 | 0.3 s |
-| Truck, 251 photos | 27.14 | **27.30** | 0.906 → 0.908 | 91,000 + 36,000 | 2.5 s |
-| Stump, 125 photos | 28.07 | **28.16** | 0.824 → 0.827 | 56,000 + 14,000 | 1.9 s |
-| Bonsai, 292 photos | 32.80 | **32.91** | 0.953 → 0.954 | 256,000 + 21,000 | 3.1 s |
-
-- **Better in every run.** It ends with 3 to 5% more splats, but as many splats without these points don't help: Truck stays at 27.14 dB.
-- **Points taken from a finished splat gain 0.35 dB on Truck** and 0.2 dB on Bonsai. What is missing are mostly places without texture, where photos can't be compared.
-- Looser limits or more points made no difference, so these settings aren't fitted to our scenes.
-- Off with LiDAR, and when photos don't fit into memory. Not tried for moving splats.
-- **Not tried: starting to train before the last camera solve ends,** and moving the splats along when it does. Saves time only.
 
 ### GLINT
 

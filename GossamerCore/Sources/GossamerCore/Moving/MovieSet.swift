@@ -19,7 +19,10 @@
         public let frameRates: [Double]
         /// When the frames of each movie begin
         let frames: [MovieFrames]
-        public let clock: Clock
+        /// What told when each one starts
+        public let clocks: [Clock]
+        /// Movies with the same number are from phones of one take, which agree on the time to a few ms.
+        let shared: [Int]
         /// Where each movie starts, for those with timecode
         let codes: [MovieTimecode?]
 
@@ -30,8 +33,8 @@
         /// `usesAllLenses` is off.
         public init(_ movies: [URL], by clock: Clock? = nil, usesAllLenses: Bool = true) throws
         {
-            let read = try concurrentMap(movies.count) { try MovieTracks(movies[$0], hears: clock == nil || clock == .sound) }
-            let (starts, found) = try Self.lineUp(read, by: clock)
+            let read = try concurrentMap(movies.count) { try MovieTracks(movies[$0]) }
+            let found = try MovieLineUp(read, by: clock) { try MovieTracks.sound(movies[$0]) }
             let videos = movies.map { url -> [CMPersistentTrackID?] in
                 [nil] + (usesAllLenses ? CaptureFile.known(url)?.videos.dropFirst().map { $0 } ?? [] : [])
             }
@@ -41,13 +44,14 @@
                 MovieFrames(movies[own[i]], track: tracks[i], length: read[own[i]].length, frameRate: read[own[i]].frameRate)
             }
             try self.init(
-                own.map { movies[$0] }, tracks: tracks, starts: own.map { starts[$0] }, lengths: own.map { read[$0].length },
-                frameRates: own.map { read[$0].frameRate }, frames: frames, clock: found, codes: own.map { read[$0].code }, nudges: own.map { _ in 0 })
+                own.map { movies[$0] }, tracks: tracks, starts: own.map { found.starts[$0] }, lengths: own.map { read[$0].length },
+                frameRates: own.map { read[$0].frameRate }, frames: frames, clocks: own.map { found.clocks[$0] }, shared: own.map { found.shared[$0] },
+                codes: own.map { read[$0].code }, nudges: own.map { _ in 0 })
         }
 
         init(
             _ movies: [URL], tracks: [CMPersistentTrackID?], starts: [Double], lengths: [Double], frameRates: [Double], frames: [MovieFrames],
-            clock: Clock, codes: [MovieTimecode?], nudges: [Int]
+            clocks: [Clock], shared: [Int], codes: [MovieTimecode?], nudges: [Int]
         ) throws
         {
             let length = zip(lengths, starts).map { $0 - $1 }.min()!
@@ -62,7 +66,8 @@
             self.length = length
             self.frameRates = frameRates
             self.frames = frames
-            self.clock = clock
+            self.clocks = clocks
+            self.shared = shared
             self.codes = codes
             self.nudges = nudges
         }
@@ -70,11 +75,23 @@
         /// How many files there are, for some may have been filmed with several lenses
         public var fileCount: Int { Set(movies).count }
 
-        /// Whether all are from phones of one take, which agree on the time to a few ms
-        var sharesClock: Bool
+        /// Whether all are from phones of one take
+        var sharesClock: Bool { fileCount > 1 && Set(shared).count == 1 }
+
+        /// What told when most of them start
+        public var clock: Clock
         {
-            let takes = Set(movies.map { CaptureFile.known($0)?.info.take })
-            return clock == .timecode && takes.count == 1 && takes.first! != nil
+            guard clocks[0] != .firstFrames else
+            {
+                return .firstFrames
+            }
+            return movies(by: .timecode).count >= movies(by: .sound).count ? .timecode : .sound
+        }
+
+        /// The movies whose start that clock told
+        public func movies(by clock: Clock) -> [URL]
+        {
+            movies.indices.filter { clocks[$0] == clock && movies.firstIndex(of: movies[$0]) == $0 }.map { movies[$0] }
         }
 
         /// That of the moment at which the last movie starts. If the cameras' clocks differ, by that of the first.

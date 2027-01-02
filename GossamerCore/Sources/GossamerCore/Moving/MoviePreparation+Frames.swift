@@ -99,10 +99,10 @@
             }
         }
 
-        /// All lenses of a phone share one.
+        /// All lenses of a phone share one, and so do phones of one take.
         private func clock(_ i: Int) -> Int?
         {
-            movies.movies.firstIndex(of: movies.movies[shots[i].photo])
+            movies.shared[shots[i].photo]
         }
 
         /// When a frame was taken, counted from the start of the splat

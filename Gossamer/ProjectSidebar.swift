@@ -48,7 +48,7 @@ struct ProjectSidebar: View
         if isChoosing { CameraSummary(session: session) }
         if let movies = session.movies
         {
-            LabeledContent("Synchronization", value: movies.clock.title)
+            LabeledContent("Synchronization", value: Set(movies.clocks.map(\.title)).sorted().reversed().joined(separator: " and "))
             LabeledContent("Shared Length", value: String(format: "%.1f s", movies.length))
         }
         else

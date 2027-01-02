@@ -8,7 +8,8 @@ photos in memory, so a take of more than about 10 s needs to be trained in parts
 
 ## How it works
 
-1. **Line up the movies.** By timecode if they have it, otherwise by sound.
+1. **Line up the movies.** Each movie by its timecode if it has one, otherwise by sound. Phones of one take trust their shared clock, other
+   cameras' timecode only as far as sound agrees with it, each for itself.
 2. **Find the empty room.** Each camera's median over the whole take, without the people that RTMDet and EfficientTAM find.
 3. **Find the cameras.** VGGT-μ guesses them from the empty rooms and from 8 moments. Matching details makes each guess exact: of the room, of its
    flat floor, and of whoever moves at 16 moments. The guess that lets the most details agree wins.

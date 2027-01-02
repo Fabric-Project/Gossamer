@@ -108,6 +108,20 @@ Stump with 20 photos still keeps only 7, and with 12 finds no cameras at all.
 Tried first, without gain: matching weak pairs again along the lines on which their cameras put details (one more photo of Truck's 20, none elsewhere), and
 details that allow for slanted surfaces (6 more of Truck's 22, but 10 fewer of its 30). So no matching of SIFT details bridges these gaps.
 
+### Better points for the rough solve
+
+With many photos, the first solves go by about 1,000 points, those seen in the most photos. Focal lengths are then 0.1 to 0.8% off until the last solve, which
+uses all points. Points near the borders or seen from wide angles might hold them better. To see what that could give at most, all solves used all points:
+
+| | Rotation, median and largest | Position, median and largest | Focal length against COLMAP's | Cameras found after |
+|---|---|---|---|---|
+| Stump, 125 photos | 0.12°, 0.36° → 0.11°, 0.36° | 0.08%, 1.04% → 0.08%, 1.05% | same | 13.4 → 13.2 s |
+| Truck, 251 photos | 0.18°, 0.60° → 0.18°, 0.57° | 0.05%, 0.15% → same | same | 15.6 → 15.6 s |
+| Bonsai, 292 photos | 0.42°, 0.58° → same | 0.10%, 0.30% → same | same | 24.6 → 29.3 s |
+
+- **Nothing to gain.** The last solve ends at the same cameras no matter where the rough one left off. One run each, while the GPU was busy with something else, so
+  the times are only rough.
+
 ### Half of the details first
 
 Tried in January 2027: compare half of each photo's details, which takes a quarter of the time, and all of them only for photos that fewer than

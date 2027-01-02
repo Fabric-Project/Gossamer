@@ -265,6 +265,7 @@ Every 8th photo held out, one run each, January 2027, with [points from depth](#
 | 12,000 | 28.22 dB | 0.919 | 154 s | 34.33 dB | 0.960 | 237 s |
 
 - **Worth it with many photos, and it levels off near 50 steps per photo.** The app offers that much from 100 photos on.
+- **Photos only.** Moving splats [lose](4DGS.md#tried-without-gain) between their cameras, even with 19 of them, so their limit stays.
 - **Not for every set:** Stump, 125 photos, gained nothing at 3,000 steps (28.04 instead of 28.09 dB, without points from depth).
 
 ### RapidGS
@@ -362,6 +363,9 @@ above, which needs no network. One run each:
 
 - **Depth gets up to 10% more exact, pictures don't get better,** so it is not in. Worth another look for [surfaces](#surfaces). Depth was compared in held-out photos,
   where they agree with others.
+- **Shared depth doesn't rescue few photos or long training either.** Truck and Bonsai with 30 photos, every 5th held out, 1,000 steps, mean of 3 runs: 20.29 without and
+  20.32 dB with weight 0.3 on Truck, 20.59 and 20.52 dB on Bonsai. At 4,000 steps, one run each, weight 0.3 changed Truck by -0.02 dB,
+  Bonsai by +0.11 dB and Stump with 50 photos by -0.04 dB. All of that is within what runs differ by.
 - The paper shows gains only for glass, and only within its whole model. Normals, and less weight where colors change with the view, were not tried.
 
 ### What the backward pass wastes

@@ -541,6 +541,8 @@ Same test, cameras corrected, 2 runs unless it says otherwise. Performers / full
 
 - **More steps are no cure for views in between.** They match the training pictures better, by 0.3 to 1.1 dB, yet our own take loses 1.7 dB between its
   phones. Only the dance gains. So the limit of 10,000 steps stays. Dropping splats makes up for most of the loss, not for all.
+- **Nor with 19 cameras,** in one run per length on 1 s of spidermen-01, cameras 12 and 10 held out. From 1,000 to 4,000 steps, training frames go from
+  33.1 to 35.9 dB, but performers from 26.6 / 24.2 to 26.1 / 23.7 dB. That looks like overfitting. 12,000 steps were not finished.
 - **Depth finds few holes:** 1,000 to 5,000, next to 230,000 to 300,000 splats. Starting points from depth have filled them already.
 - **Looking more at fast frames** gains 0.4 dB on the dance's performers and nothing elsewhere.
 - **Skipping splats that don't show at a moment** before working out where they are saves no time: 35 s before, 35 to 41 s with it.

@@ -3,7 +3,7 @@
 Papers and code to look at later, and what came of those we tried. Numbers are the authors' own, on NVIDIA GPUs, unless it says that
 we measured them. How Gossamer works today is in [Development](DEVELOPMENT.md). Splats that move have
 [their own page](4DGS.md). Last checked on 2026-12-25, after 0.1, ZIPP on 2026-12-29,
-and hz604 and GAIN-GS on 2026-12-31.
+hz604, GAIN-GS, PCAsplat, G4Splat and FAGS on 2026-12-31, and FlashSfM and InstantSfM on 2027-01-01. What we looked at and passed on is under [Not for now](#not-for-now).
 
 ## Goal
 
@@ -30,6 +30,8 @@ and hz604 and GAIN-GS on 2026-12-31.
 | [Depth Anything 3](https://github.com/ByteDance-Seed/Depth-Anything-3), [MDA](https://github.com/biansy000/MDA) | Cameras and depth from any number of pictures. MDA adds clean edges. | Depth for [splats that move](4DGS.md#better-depth), where they come first. Also the depth that [ZIPP](#zipp) needs. | See there. | Depth Anything 3 is in use for splats that move, through MPS-DepthAnything3. MDA: README read |
 | [VGGT-Ω](https://github.com/facebookresearch/vggt-omega) (noncommercial research license) | Successor of VGGT-1B, with depth. | What ZIPP and DMap start from. | VGGT-μ's authors report better cameras than its, for far less work. Its license rules out commercial use, and its weights need an access request. | License read |
 | [hz604](https://github.com/giogio444/heuristic-learning/tree/main/camera), from Heuristic Learning ([paper](https://arxiv.org/abs/2612.48653), code MIT) | Finds how one camera moved through a room where people move too. SIFT, bundle adjustment and optical flow in 758 lines, no network. | Better cameras for handheld movies: three parts of its solver are missing from ours. | Gains on 7 of 17 clips, level with WildPose on the other 10. No test of what each part adds. | **Waiting for more footage**, see [below](#cameras-among-moving-people). Code and parts of the paper read, not run |
+| [FlashSfM](https://github.com/harryzhangzhx/FlashSfM) ([paper](https://arxiv.org/abs/2612.45186), code Apache-2.0) | Finds all cameras at once from SIFT alone, without a network, then trains with InstantGS. 0.42 s on average for Mip-NeRF 360 on an RTX 4090, with a pose AUC at 1° of 88.8, or 90.9 in 0.63 s. GLOMAP: 94.4 in 331 s. | Two parts: its [first solves use few points](#flashsfm), and it compares more photos where a scene barely holds together. | Weak with few photos that overlap little. No fisheye, rolling shutter or moving people. Dense starting points from matched patches gain it only 0.1 to 0.2 dB. | **First part tried**, see [below](#flashsfm). Paper and code read, not run |
+| [InstantSfM](https://github.com/cre185/InstantSfM) ([paper](https://arxiv.org/abs/2510.13310), code CC BY-NC 4.0) | Finds all cameras at once from COLMAP's or learned details, in PyTorch with CUDA. Can take depth and masks as well. | One idea for [handheld movies](#cameras-among-moving-people): a masked thing is only left out if its matches disagree with the still room, so whoever sits still keeps helping. | Nothing in its solver that ours needs. FlashSfM's authors measured 292 s for Mip-NeRF 360, with a lower pose AUC than GLOMAP's. Made for CUDA's sparse solvers. | For when handheld footage is there. README and its filter for moving things read, not run |
 
 ### VGGT-μ
 
@@ -90,6 +92,95 @@ To try, in this order:
 
 The other license to settle before selling anything is still [VGGT-μ's](#finding-cameras), not ZIPP's.
 
+### FlashSfM
+
+Looked at on 2027-01-01. No step is new by itself; the speed comes from leaving out work and from a GPU that takes big batches. All its times
+are from an RTX 4090 after a warm-up run, so they can't be compared with ours.
+
+**Two parts to take from it:**
+
+1. **First solves with few points.** Its early rounds use only the points that are among the 100 longest tracks of any photo, and the last ones all. Ours
+   use nearly all points in every round. Solving and placing takes about 7 of Truck's 14 s, and 13 of Bonsai's 31 s.
+2. **Comparing again where a scene barely holds together.** We choose once which photos to compare. It looks for pairs whose photos have few
+   partners in common, and compares the photos around them, round after round. On Tanks and Temples that raises the mean pose AUC at 1° from
+   83.4 to 85.1, all of it from two large buildings (Courthouse 56 to 75, Palace 32 to 49). Try it on the CRT's close-ups, of which we place 34 of 54.
+
+**The first part, tried on 2027-01-01** (now in `main`): all solves but the very last go by 200 points per photo, and at least 10 per two
+photos that share any. That is 3,000 instead of 162,000 points on Bonsai. Two or three runs each on an M1 Max, without training running beside it:
+
+| | Cameras, before | After | Held-out PSNR, before (2 runs) | After |
+|---|---|---|---|---|
+| Truck | 11.6–12.0 s | 11.3–11.8 s | 27.12, 27.09 | 27.12, 27.15 |
+| Stump | 8.8–9.0 s | 8.8–8.9 s | 28.09, 28.10 | 28.09, 28.06 |
+| Bonsai | 25.2–26.2 s | 23.6–23.8 s | 32.90, 32.98 | 32.93, 32.94 |
+
+- **Same cameras, but only many photos get faster.** Our solver was not slow: it took 2.7 s of Truck's 12 s and 5 s of Bonsai's 25 s. The last
+  solve needs all points, and takes 1.5 s of those on Bonsai.
+- **Fewer than 50 photos keep all points.** With 24 of Bonsai's, one camera ended up 2.7% of the scene's radius off instead of 0.6%.
+- **Together with fading by cameras, camera correction and dropout,** against `main` before them, 2 runs each. Bonsai, all 292 photos: 54.1 to 51.0 s from photos to splat,
+  at 32.95 dB both times. With 30 photos, 26 of them trained on: 20.8 to 21.4 dB, from dropout.
+- **Matching was the bigger target, and is now nearly twice as fast** (now in `main`, on top of the faster solve). The first comparison of two
+  details goes by 32 numbers instead of 48 to 56, and the four best are still compared exactly. Bonsai 8.7 to 4.9 s, Truck 2.6 to 1.4 s, Stump 2.7 to
+  1.8 s, with the same cameras. 24 numbers lose 3.5% of Bonsai's good matches, and 16 lose 16%.
+- **All layers together, Bonsai:** 54.1 s before, 51.0 s with the faster solve, 47.0 s with faster matching too, at 32.95 dB.
+- **Not tried: skipping pairs of photos that share nothing.** Many pairs end with no usable match. Comparing only the largest details first could find
+  them early, but may lose good matches. Count both before building it.
+- **Found on the way, and fixed:** 474 of Bonsai's 2,871 pairs with over 300 matches kept none of them. The check of a pair also corrects its zoom, but
+  measured errors with the focal length from before, so zooming in made every error look smaller. The more matches, the harder they pulled. Now 473 of
+  the 474 keep theirs. Cameras of Bonsai, Truck and Stump hardly change, for other pairs made up for it. Movies of cameras that moved use the same code.
+- **The faster solve and movies.** In a take of 4 phones in hands, it finds cameras in 31 instead of 34 s, but the lenses come out differently: 6 lenses
+  share about 1,100 points. On two phones held out, scores are mixed. Keeping 2,000 points per lens brought the lenses back, but no better picture on the
+  one phone that was scored, so it is not in.
+
+**Not now:** starting points from matched patches. They gain 0.1 to 0.2 dB there, and more points from Depth Anything 3 cost us over 1 dB on Bonsai.
+
+### Sides that share too little
+
+With 15 to 32 photos around a thing, its sides see too little of each other for SIFT. Each side is solved well, but all except the largest were thrown
+away. Since January 2027, a side stays where VGGT-μ saw it, if VGGT-μ was within 2° (median) inside both sets and some matches link them.
+Every 4th photo held out, 1,000 steps, 3 runs each:
+
+| | Photos placed | Held-out photos that were placed before | Held-out photos that were missing |
+|---|---|---|---|
+| Truck, 20 photos | 10 → 16 | 16.7 → 17.1 dB | 11.6 dB |
+| Truck, 25 photos | 12 → 21 | 18.4 → 18.5 dB | 14 to 17 dB |
+| Stump, 32 photos | 14 → 21 | 22.0 → 22.0 dB | 15 to 18 dB |
+
+Photos placed are counted without holding any out. Cameras were up to 1.5% of the scene's radius off on Truck and 4.5% on Stump, against 0.3 and 0.5% of the fewer ones before.
+Stump with 20 photos still keeps only 7, and with 12 finds no cameras at all.
+
+Tried first, without gain: matching weak pairs again along the lines on which their cameras put details (one more photo of Truck's 20, none elsewhere), and
+details that allow for slanted surfaces (6 more of Truck's 22, but 10 fewer of its 30). So no matching of SIFT details bridges these gaps.
+
+### Better points for the rough solve
+
+With many photos, the first solves go by about 1,000 points, those seen in the most photos. Focal lengths are then 0.1 to 0.8% off until the last solve, which
+uses all points. Points near the borders or seen from wide angles might hold them better. To see what that could give at most, all solves used all points:
+
+| | Rotation, median and largest | Position, median and largest | Focal length against COLMAP's | Cameras found after |
+|---|---|---|---|---|
+| Stump, 125 photos | 0.12°, 0.36° → 0.11°, 0.36° | 0.08%, 1.04% → 0.08%, 1.05% | same | 13.4 → 13.2 s |
+| Truck, 251 photos | 0.18°, 0.60° → 0.18°, 0.57° | 0.05%, 0.15% → same | same | 15.6 → 15.6 s |
+| Bonsai, 292 photos | 0.42°, 0.58° → same | 0.10%, 0.30% → same | same | 24.6 → 29.3 s |
+
+- **Nothing to gain.** The last solve ends at the same cameras no matter where the rough one left off. One run each, while the GPU was busy with something else, so
+  the times are only rough.
+
+### Half of the details first
+
+Tried in January 2027: compare half of each photo's details, which takes a quarter of the time, and all of them only for photos that fewer than
+5 others share 200 matches with. Every photo was placed, with cameras as close to COLMAP's as before. 3 runs each, held out every 8th photo:
+
+| | All details | | Half first | |
+|---|---|---|---|---|
+| Bonsai, 292 photos | 32.93 dB | 47.0 s | 32.90 dB | 41.0 s |
+| Truck, 251 photos | 27.15 dB | 24.0 s | **26.98 dB** | 23.1 s |
+| Stump, 125 photos | 28.07 dB | 32.3 s | 28.07 dB | 33.0 s |
+| Truck, 30 photos | 20.69 dB | 14.0 s | 20.68 dB | 14.1 s |
+
+Truck lost about the same in each run, maybe because training starts from 78,000 instead of 91,000 points. Not worth 1 s, so it is parked on the local
+branch `two-step-matching`. Half for all photos placed only 20 of Truck's 30, and lost 1.8 dB.
+
 ### The center of each photo
 
 Our own finding, on 2026-12-25. Gossamer assumed that every photo is centered on the lens, as COLMAP does by default. iPhones shift
@@ -142,7 +233,8 @@ afterwards, in `MoviePreparation.comparePaths`. So matches on people can pull th
 
 **Then, one change at a time:**
 
-1. Leave out details on people, with the masks we already make. Our own idea, and the smallest change.
+1. Leave out details on people, with the masks we already make. Our own idea, and the smallest change. InstantSfM does much the same, but
+   keeps people whose matches agree with the room. Compare both.
 2. Trust per point.
 3. Rolling shutter. Phones differ, so one delay per lens rather than one for all.
 4. Checking stretches against each other, only if cameras are seen to drift.
@@ -160,6 +252,35 @@ InstantGS is already newer and faster than nearly everything here, so only parts
 | [SHrank](https://arxiv.org/abs/2611.38391) | An optimizer that keeps far less state for view-dependent color. | 1.7 times less peak memory at equal quality, for full-size photos on small Macs. | We just cut training memory by more than half, so it is not urgent. | Abstract read |
 | [EDGS](https://arxiv.org/abs/2504.13204) (CVPR 2026) | Starts from dense matched points, so no splats have to be added later. | Sharper fine detail. | Its matching alone took about 76 s on an A100. A [later study](https://arxiv.org/abs/2603.20714) finds that dense starts bring no consistent gain in looks when splats are added well, as InstantGS does, though shapes get more accurate. | Parts read |
 | [3DGS²-TR](https://arxiv.org/abs/2602.00395), [sampled second-order](https://arxiv.org/abs/2611.33698) | Better steps than Adam's, so fewer are needed. | Half the iterations in the first paper. | Neither adds splats while training. The first reports nothing below 7,000 steps, the second sees 64 views per step. | Tried 2026-12-30, dropped |
+
+### RapidGS
+
+[RapidGS](https://github.com/midooqaq/rapidgs) builds on InstantGS. README, benchmark and [camera handoff](https://github.com/midooqaq/rapidgs/blob/main/pipeline/rapid/handoff.py)
+reviewed on 2027-01-01, not run. **Try starting training during the last camera solve.** First measure how much time is left once we know
+which photos stay. On [Bonsai](#flashsfm) the last solve took 1.5 s. Starting there could save at most that much, even if the two jobs
+never slow each other down. An earlier preview might still be worth it.
+
+RapidGS searches along rays for depths that nearby photos agree on. It starts training splats there with provisional cameras, then moves
+the splats when it installs the final cameras. The handoff expects the same photos in the same order. The authors report 3.99 ms for
+initialization and 568.63 ms to finish training across 13 scenes on a warm RTX 5090, excluding PLY export. Their [released run](https://github.com/midooqaq/rapidgs/blob/main/benchmark/README.md)
+averaged 578.02 ms and 27.119 dB. Evaluation photos helped find cameras but were excluded from training and color correction.
+The gap to FlashSfM measures the whole pipeline. It tells us little about either change alone on a Mac.
+
+1. **Measure overlap with our own points.** For still photos without LiDAR, save cameras and matched points just before the last solve.
+   Replay both solutions offline first. Start from the early points in `SplatJob.makeTrainer`, pause before the first split or prune,
+   align the two sets of camera centers by rotation, translation and scale, and apply that transform to splat centers, orientations and sizes.
+   Switch to the final cameras and check reprojection error by photo. A single transform cannot correct individual camera shifts.
+   Restart from final points if the photo set changes or alignment is poor. Compare with waiting for final cameras before trying concurrent runs.
+2. **Test ray search separately with fixed final cameras.** Keep `initialSplats(matched)` as the control. In Metal, sample only gaps in
+   projected track coverage, bound depths by nearby tracks and check patches in overlapping training photos. Reject ambiguous matches and
+   keep the same starting count by replacing redundant points in crowded areas. Leave camera solving and LiDAR alone. Extra depth points
+   [hurt Bonsai before](#flashsfm), so check thin edges and floaters as well as coverage. This could help sparse starts even if overlap saves little.
+
+Use Truck, Stump, full Bonsai and 30-photo Bonsai with the same held-out photos and seeds. Record time from loading to first preview,
+time to the baseline held-out PSNR, final PSNR at equal steps, peak memory and restarts. For concurrent runs also time the camera solve
+itself to catch contention. Keep either change only if it improves time or picture quality consistently. Combine them last.
+The upstream build needs CUDA and assumes equal image sizes and fixed focal length. Start with that subset and verify reuse terms before
+copying any source. I couldn't confirm a top-level license.
 
 ### Second-order steps
 
@@ -241,12 +362,46 @@ training either, so choosing one by image size is not worth it.
 | [CoherentGS](https://arxiv.org/abs/2512.10369) | Repairs few and blurry photos with generative networks. | Shaky movies. | Invents detail, and needs two large networks. | Abstract read |
 | [S2D](https://arxiv.org/abs/2603.10893) | One-step diffusion that cleans up renders from few photos. | Sets of 20 to 30 photos. | Invents detail. | Abstract read |
 
-## Surfaces
+## Meshes and surfaces
 
 | | What it does | What it could do for Gossamer | Catch | Status |
 |---|---|---|---|---|
 | [SuGaR](https://github.com/Anttwo/SuGaR) ([paper](https://arxiv.org/abs/2311.12775), CVPR 2024, noncommercial license) | Pulls splats onto the surfaces of the scene while training, makes a mesh from them (Poisson reconstruction), then can tie splats to the mesh and train both together. | Export a mesh, or splats that can be posed, animated and edited through one. | Starts from 7,000 steps of ordinary training, where we take 1,000. Its README says a mesh takes 30 minutes on average on one GPU, before tying splats to it. | README read |
 | [NeuMatEx](https://nvlabs.github.io/neumatex/) ([paper](https://arxiv.org/abs/2606.26715), ICLR 2027, no code linked) | Finds what a thing is made of from photos of it, given its mesh. A network predicts base color and a 6-number code per surface point, which covers clearcoat, dust, haze and fuzz, then path tracing refines them against the photos. | Relight a scanned object. Relit PSNR on 40 rendered objects: 33.1 dB, against 27.5 for ordinary (PBR) materials refined alike. | Works on a mesh, not splats, so a mesh export comes first. Needs the light around the object as a known HDR panorama. Single objects only, 15 minutes each on an A100 after a 1.3B-parameter network. On real photos its lead is small, and shiny parts can turn red. | Project page and parts of the paper read |
+| [PCAsplat](https://arxiv.org/abs/2610.11011) (no official code yet) | Pulls each splat and its nearest neighbors onto a common plane while training, also those that no photo shows. | Fewer floaters inside and behind things, and splat centers that can be used as a point cloud or for a Poisson mesh. | New views get 0.3 to 0.5 dB worse. Meshes made the usual way, from rendered depth, hardly gain. | **For later, with mesh export**, see [below](#pcasplat). Paper read, not run |
+
+### PCAsplat
+
+Looked at on 2026-12-31. It adds to the loss how thick each splat's neighborhood is, from the covariance of the centers in it (PCA), and a
+little for neighborhoods that are longer than wide. A second part turns splats to lie flat in that plane, which added almost nothing.
+
+| | RaDe-GS, which it builds on | PCAsplat |
+|---|---|---|
+| Splat centers, distance to the scanned surface, DTU | 0.662 mm | 0.519 mm |
+| Splat centers, F1 on Truck (higher is better) | 0.191 | 0.518 |
+| Mesh from rendered depth, distance on DTU | 0.485 mm | 0.471 mm |
+| New views, Mip-NeRF 360, indoor and outdoor | 30.74 and 25.17 dB | 30.46 and 24.70 dB |
+
+The paper doesn't say how many neighbors it uses, nor the weights of the second part.
+
+**Code to learn from:** [spirula-studio](https://github.com/harry7557558/spirula-studio/blob/main/docs/notes/pca-reg.md) has its own version for
+CUDA and Vulkan, with thorough notes. It is under GPL-3.0, so read it, but write ours from the paper. Its notes on speed, on an RTX 5070:
+
+- Neighbors from a window along a Morton curve made a training of 90 s 4 to 10% longer. An exact search at every step made it 79% longer.
+- Even the better window finds only 66% of the true nearest neighbors. What that does to quality is not said.
+
+What it would take here:
+
+- Finding neighbors on the GPU. `KDTree` runs on the CPU and only for the first splats. `mortonOrder` does too, but shows the way.
+- `adamStep` skips splats without a gradient from a photo, and those are the ones this is for.
+- Weights of our own: they start it after 7,000 of 20,000 to 30,000 steps, and we take about 1,000. Its loss also depends on the scene's scale.
+- For moving splats, neighbors at the same moment. The paper has none.
+
+Our fading already removes many splats that no photo asks for, so expect less than in the paper. It doesn't change opacity, so it won't make
+see-through people solid. spirula-studio has an experimental penalty for surfaces that let light through, which might, but shows no results.
+
+**To try:** as an option for clean surfaces, on Truck, Stump and Bonsai. Keep it if floaters clearly drop, and held-out photos lose less than
+about 0.1 dB.
 
 ## Objects
 
@@ -303,3 +458,14 @@ frames, and a third at most on the phone.
 | | What it does | What it could do for Gossamer | Catch | Status |
 |---|---|---|---|---|
 | [KISS-GS](https://arxiv.org/abs/2608.26948) | Packs a finished splat into ordinary image files (SOG-XT). | A small export, separate from training: 6.6 times smaller before any pruning. | Fabric would need to read it. SPZ is the simpler first step: it is being added to glTF. | Abstract read |
+
+## Not for now
+
+Looked at, and not planned, for still and moving splats alike. Each says what would make us look again, so nobody has to read it twice for
+nothing. Papers with a use in sight stay in the sections above.
+
+| | What it does | Why not now | Look again if | Looked at |
+|---|---|---|---|---|
+| [G4Splat](https://github.com/DaLi-Jack/G4Splat) ([paper](https://arxiv.org/abs/2510.12099), ICLR 2026, code Apache-2.0) | Rebuilds rooms from about 5 photos. Finds walls, floors and tables, takes depth from those planes, and lets a video diffusion model invent what no photo shows. | Only still scenes. With 5 photos of Replica, planes alone take the surface error from 10.60 to 8.73 cm, but new views from 17.85 to 17.63 dB. The gain to 23.90 dB needs the diffusion model too, and 73 minutes on an A100. | Dark or blank walls keep getting bad depth, or we export meshes. Then try only the depth from planes, on top of Depth Anything 3. | 2026-12-31, most of the paper and the README |
+| [FAGS](https://iclr.cc/virtual/2026/poster/10009212) ([paper](https://proceedings.iclr.cc/paper_files/paper/2026/file/bd57866e2a07b38651611d185cbf50a1-Paper-Conference.pdf), ICLR 2026, [repository](https://github.com/MiaoQiaowei/FAGS) still empty) | Sharper fast motion. Splats get harder or softer edges, and a network moves them. | Our splats carry their own velocity and lifetime instead of a network. Other edges are no longer Gaussians, so our files and players would show them wrong. 32.18 dB on 5 scenes of Neural 3D Video, where [Flash4DGS](4DGS.md#flash4dgs) lists about 33.0, though setups may differ. | Code comes out, or fast motion stays soft with enough cameras. Its loss on image frequencies is the one part that would fit: 0.26 dB, on rendered scenes with one camera. | 2026-12-31, the paper without its appendix |
+| [GAIN-GS](https://github.com/SaintExup3ry/GAIN-GS) | Gives every splat the number of its object. | Parked. Needs masks of any object. | SAM 3 is ported, or selecting people and things in a splat becomes a goal. | 2026-12-31, see [its notes](#gain-gs) |

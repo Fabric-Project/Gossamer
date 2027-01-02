@@ -12,16 +12,21 @@ extension Trainer
     /// Moves and turns a camera until its pictures fit the splat best, which stays as it is. All pictures are moved alike. Returns where they were taken.
     public func align(_ sights: [Sight], steps: Int = 300) throws -> [Camera]
     {
+        let wasDeferred = gpu.isDeferred
+        gpu.isDeferred = true
+        defer { gpu.isDeferred = wasDeferred }
         let small = try processor.shrink(sights.map(\.image), by: 2)
+        try gpu.commit(wait: true)
         let cameras = zip(sights, small).map { $0.camera.resized(width: $1.width, height: $1.height) }
         var poses = CameraPoses(cameras.map { (0, $0) }, distance: radius, staysCentered: false)
+        let matcher = try ColorMatcher(gpu: gpu)
         var random = SeededRandom(state: 0)
         for step in 0..<steps
         {
             try autoreleasepool {
                 let i = Int.random(in: sights.indices, using: &random)
                 let camera = poses.shifts[0].applied(to: cameras[i])
-                let slope = try slope(small[i], camera, pivot: poses.pivot(0))
+                let slope = try slope(small[i], camera, pivot: poses.pivot(0), matcher)
                 poses.update([(0, slope)], rate: 0.5 * pow(0.02, Double(step) / Double(steps)))
             }
         }
@@ -34,30 +39,15 @@ extension Trainer
         try align([(image: processor.upload(photo), camera: camera)], steps: steps)[0]
     }
 
-    private func slope(_ photo: PixelImage, _ camera: Camera, pivot: SIMD3<Double>) throws -> CameraPoses.Slope
+    private func slope(_ photo: PixelImage, _ camera: Camera, pivot: SIMD3<Double>, _ matcher: ColorMatcher) throws -> CameraPoses.Slope
     {
         let degree = Int(options.degree)
         var passes = [
             try rasterizer.encodeProjection(state.model, camera: camera, degree: degree, settings: options.renderSettings, slot: 0, slots: 1)
         ]
-        try gpu.commit(wait: true)
+        try gpu.commit(wait: true) // For how much room the picture takes
         let image = try rasterizer.encodeRender(&passes)[0]
-        try gpu.commit(wait: true)
-        let count = camera.width * camera.height
-        let seen = image.contents().assumingMemoryBound(to: SIMD4<Float>.self)
-        let truth = photo.pixels.contents().assumingMemoryBound(to: SIMD4<UInt8>.self)
-        let fit = ColorFit(count) { (SIMD4<Float>(truth[$0]) / 255, seen[$0]) }
-        let target = try gpu.buffer("aligned.target", length: count * 4)
-        nonisolated(unsafe) let bytes = target.contents().assumingMemoryBound(to: SIMD4<UInt8>.self)
-        nonisolated(unsafe) let source = truth
-        concurrentChunks(count) {
-            for p in $0
-            {
-                let color = simd_clamp(fit.apply(SIMD4<Float>(source[p]) / 255), .zero, .one) * 255
-                bytes[p] = SIMD4<UInt8>(color.rounded(.toNearestOrEven))
-                bytes[p].w = source[p].w
-            }
-        }
+        let target = try matcher.encode(photo: photo.pixels, picture: image, pixels: camera.width * camera.height)
         let gradient = try loss.encodeGradient(image: image, target: target, width: camera.width, height: camera.height, weights: options.loss)
         _ = try rasterizer.encodeBackward(passes, imageGradients: [gradient])
         try poseSlopes.encode(state.model, passes: passes, rasterizer: rasterizer, pivots: [pivot])
@@ -102,20 +92,33 @@ extension Photo
     /// With the colors that come closest to another picture of the same
     public func matchingColors(of other: Photo) -> Photo
     {
+        Self.matchingColors([self], of: [other])[0]
+    }
+
+    /// The same for several pictures by one lens, which all get the same change of colors
+    public static func matchingColors(_ photos: [Photo], of others: [Photo]) -> [Photo]
+    {
         func color(_ photo: Photo, _ i: Int) -> SIMD4<Float>
         {
             SIMD4(Float(photo.rgba[i * 4]), Float(photo.rgba[i * 4 + 1]), Float(photo.rgba[i * 4 + 2]), 255) / 255
         }
-        let fit = ColorFit(width * height) { (color(self, $0), color(other, $0)) }
-        var bytes = rgba
-        for i in 0..<width * height
+        guard let first = photos.first else
         {
-            let new = simd_clamp(fit.apply(color(self, i)), .zero, .one) * 255
-            for c in 0..<3
-            {
-                bytes[i * 4 + c] = UInt8(new[c].rounded(.toNearestOrEven))
-            }
+            return []
         }
-        return Photo(width: width, height: height, rgba: bytes)
+        let count = first.width * first.height
+        let fit = ColorFit(count * photos.count) { (color(photos[$0 / count], $0 % count), color(others[$0 / count], $0 % count)) }
+        return photos.map { photo in
+            var bytes = photo.rgba
+            for i in 0..<count
+            {
+                let new = simd_clamp(fit.apply(color(photo, i)), .zero, .one) * 255
+                for c in 0..<3
+                {
+                    bytes[i * 4 + c] = UInt8(new[c].rounded(.toNearestOrEven))
+                }
+            }
+            return Photo(width: photo.width, height: photo.height, rgba: bytes)
+        }
     }
 }

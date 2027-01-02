@@ -209,26 +209,26 @@ private func trainMovingSplat(
     }
 }
 
+/// Says what was fitted to the held-out frames before they were compared.
 private func scoreHeldOut(_ trainer: Trainer, _ frames: [HeldOutFrame], _ movie: Int, aligns: Bool) throws
 {
-    let renders = try frames.map { try trainer.render($0.camera) }
-    let quality = zip(renders, frames).map { ImageQuality($0, $1.image.photo) }
-    let moving = mean(zip(frames, renders).compactMap { $0.movingPSNR($1) })
-    let full = mean(quality.map(\.psnr))
-    let similarity = mean(quality.map(\.ssim))
-    let numbers = String(format: "performers %.2f dB, full frame %.2f dB, SSIM %.3f", moving, full, similarity)
-    print("held-out movie \(movie + 1): \(numbers)")
+    printScore(movie, "", try frames.map { try trainer.render($0.camera) }, frames)
     guard aligns else
     {
         return
     }
-    let places = try trainer.align(frames.map { ($0.image, $0.camera) })
-    let aligned = try zip(places, frames).map { try trainer.render($0).matchingColors(of: $1.image.photo) }
-    let fitted = zip(aligned, frames).map { ImageQuality($0, $1.image.photo) }
-    let results = (mean(zip(frames, aligned).compactMap { $0.movingPSNR($1) }), mean(fitted.map(\.psnr)), mean(fitted.map(\.ssim)))
-    print(
-        "held-out movie \(movie + 1), aligned: "
-            + String(format: "performers %.2f dB, full frame %.2f dB, SSIM %.3f", results.0, results.1, results.2))
+    let renders = try trainer.align(frames.map { ($0.image, $0.camera) }).map { try trainer.render($0) }
+    printScore(movie, ", camera aligned", renders, frames)
+    printScore(movie, ", camera and colors aligned", Photo.matchingColors(renders, of: frames.map(\.image.photo)), frames)
+}
+
+private func printScore(_ movie: Int, _ fitted: String, _ renders: [Photo], _ frames: [HeldOutFrame])
+{
+    let quality = ImageQuality.all(renders, frames.map(\.image.photo))
+    let moving = mean(zip(frames, renders).compactMap { $0.movingPSNR($1) })
+    let numbers = String(
+        format: "performers %.2f dB, full frame %.2f dB, SSIM %.3f", moving, mean(quality.map(\.psnr)), mean(quality.map(\.ssim)))
+    print("held-out movie \(movie + 1)\(fitted): \(numbers)")
 }
 
 private func mean(_ values: [Double]) -> Double

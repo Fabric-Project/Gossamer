@@ -35,6 +35,8 @@ public final class Trainer
     /// How many there were after the last restructuring
     private var restructured = 0
     private var random: SeededRandom
+    /// Apart from the others, so that dropout doesn't change which photos come when
+    private var dropoutRandom: SeededRandom
     private var stack: [Int] = []
     private var averages: MTLBuffer?
     /// If `learnsCameras`
@@ -91,6 +93,7 @@ public final class Trainer
         poseSlopes = try PoseSlopes(gpu: gpu)
         radius = photos.isEmpty ? 1 : ColmapScene.radius(of: photos.map(\.camera))
         random = SeededRandom(state: options.seed)
+        dropoutRandom = SeededRandom(state: ~options.seed)
         targets = zip(photos.indices, try Self.pictures(photos, processor)).map { i, levels in
             levels.map { picture in
                 let camera = photos[i].camera.resized(width: picture.width, height: picture.height)
@@ -125,7 +128,7 @@ public final class Trainer
                 {
                     throw GossamerError.gpu("no memory for depth")
                 }
-                return (Target(photo: 0, lens: 0, exposure: 0, camera: map.camera, pixels: .memory(buffer), pose: map.pose), nearness)
+                return (Target(photo: 0, lens: 0, exposure: 0, camera: map.camera, pixels: .memory(buffer), pose: map.pose, clock: map.clock), nearness)
             } : []
         state = try TrainingState(device: gpu.device, geometry: splats.flatMap(\.floats), rest: nil, motion: motion, step: 0)
         // Phones are short of the memory it takes.
@@ -218,12 +221,12 @@ public final class Trainer
         let level = schedule.downscale(i).trailingZeroBitCount
         let batch = try nextBatch(schedule.batch(i)).map { try timed(posed(targets[$0][level])).loaded() }
         readAhead(i + 1)
-        let depth = depths.randomElement(using: &random).map { (target: posed($0.target), nearness: $0.nearness) }
+        let depth = depths.randomElement(using: &random).map { (target: timed(posed($0.target)), nearness: $0.nearness) }
         let slots = batch.count + (depth == nil ? 0 : 1)
         var settings = options.renderSettings
         settings.dropout = dropout * schedule.dropoutShare(i)
         var passes = try batch.enumerated().map { slot, target in
-            settings.seed = settings.dropout > 0 ? UInt32.random(in: 0...UInt32.max, using: &random) : 0
+            settings.seed = settings.dropout > 0 ? UInt32.random(in: 0...UInt32.max, using: &dropoutRandom) : 0
             return try rasterizer.encodeProjection(
                 state.model, camera: target.camera, degree: schedule.degree(i), settings: settings, slot: slot, slots: slots)
         }

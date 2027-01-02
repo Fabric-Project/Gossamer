@@ -279,7 +279,7 @@ do
             return
         }
         try trainer.learnControllers()
-        let quality = try held.map { ImageQuality(try trainer.render($0), $0.image.photo) }
+        let quality = ImageQuality.all(try held.map { try trainer.render($0) }, held.map(\.image.photo))
         let count = Double(quality.count)
         print(
             String(

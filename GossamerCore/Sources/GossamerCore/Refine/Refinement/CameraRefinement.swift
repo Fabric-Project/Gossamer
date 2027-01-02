@@ -55,6 +55,8 @@ final class CameraRefinement
     /// Per pair, the candidates its cameras agree with. Nil if not checked yet.
     var matches: [[FeatureMatcher.Match]?]
     var tracks: [Track] = []
+    /// Before the last solve let go of photos
+    var lastSolved: Snapshot?
     /// How many given cameras the first solve took back
     var looseCount = 0
 

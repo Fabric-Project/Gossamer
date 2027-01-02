@@ -38,7 +38,7 @@ extension CameraRefinement
         let late = overlaps ? pairs.indices.filter { !isPlaced(pairs[$0]) } : []
         candidates = [[FeatureMatcher.Match]](repeating: [], count: pairs.count)
         let early = late.isEmpty ? Array(pairs.indices) : pairs.indices.filter { isPlaced(pairs[$0]) }
-        setCandidates(of: early, try matcher.match(early.map { pairs[$0] }) { try progress(0.2 + 0.4 * $0) })
+        setCandidates(of: early, try compare(early.map { pairs[$0] }, with: matcher) { try progress(0.2 + 0.4 * $0) })
         lap("matching")
         guard !late.isEmpty else
         {
@@ -46,7 +46,17 @@ extension CameraRefinement
             return
         }
         let latePairs = late.map { pairs[$0] }
-        lateMatches = LateMatches(pairs: late, matcher: matcher, job: BackgroundJob { try matcher.match(latePairs) })
+        let isTake = keepsGroups
+        let job = BackgroundJob { try isTake ? matcher.match(latePairs) : matcher.matchSparingly(latePairs) }
+        lateMatches = LateMatches(pairs: late, matcher: matcher, job: job)
+    }
+
+    private func compare(
+        _ some: [(Int, Int)], with matcher: FeatureMatcher, progress: (Double) throws -> Void = { _ in }
+    ) throws -> [[FeatureMatcher.Match]]
+    {
+        // Only takes of several movies keep groups.
+        try keepsGroups ? matcher.match(some, progress: progress) : matcher.matchSparingly(some, progress: progress)
     }
 
     /// Waits for the matches that were left for later.
@@ -56,7 +66,7 @@ extension CameraRefinement
         {
             return
         }
-        setCandidates(of: late.pairs, try late.job.valueUnlessFailed() ?? late.matcher.match(late.pairs.map { pairs[$0] }))
+        setCandidates(of: late.pairs, try late.job.valueUnlessFailed() ?? compare(late.pairs.map { pairs[$0] }, with: late.matcher))
         lateMatches = nil
         gpu.forget()
         lap("matching")

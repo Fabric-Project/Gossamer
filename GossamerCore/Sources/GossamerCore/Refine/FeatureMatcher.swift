@@ -14,11 +14,14 @@ final class FeatureMatcher
     private let matchTiles: MTLComputePipelineState
     private let joinTiles: MTLComputePipelineState
     private let descriptors: FeatureDescriptorBuffer
+    /// See `matchSparingly`.
+    var partners: [Set<Int>]
 
     init(gpu: GPU, features: [Features]) throws
     {
         self.gpu = gpu
         descriptors = try FeatureDescriptorBuffer(features, gpu: gpu)
+        partners = Array(repeating: [], count: features.count)
         let constants = MTLFunctionConstantValues()
         var shortLength = UInt32(descriptors.shortLength)
         constants.setConstantValue(&shortLength, type: .uint, index: 0)
@@ -26,8 +29,11 @@ final class FeatureMatcher
         joinTiles = try gpu.pipeline("joinTiles", in: "Matching")
     }
 
-    /// The matches of each pair of photos. `progress` may throw to stop.
-    func match(_ photoPairs: [(Int, Int)], progress: (Double) throws -> Void = { _ in }) throws -> [[Match]]
+    /// How many features each photo has
+    var counts: [Int] { descriptors.counts }
+
+    /// The matches of each pair of photos, among the first `limit` features of each. `progress` may throw to stop.
+    func match(_ photoPairs: [(Int, Int)], limit: Int = .max, progress: (Double) throws -> Void = { _ in }) throws -> [[Match]]
     {
         var matches: [[Match]] = []
         var running: Batch?
@@ -39,7 +45,7 @@ final class FeatureMatcher
             try progress(Double(batchStart) / Double(photoPairs.count))
             let batchEnd = min(batchStart + Self.pairsPerBatch, photoPairs.count)
             // The GPU goes on with this batch while the CPU looks at what it found in the last.
-            let next = try submit(photoPairs[batchStart..<batchEnd], slot: batchStart / Self.pairsPerBatch % 2)
+            let next = try submit(photoPairs[batchStart..<batchEnd], limit: limit, slot: batchStart / Self.pairsPerBatch % 2)
             last = next.commands
             matches += try running.map(finish) ?? []
             running = next
@@ -56,10 +62,10 @@ final class FeatureMatcher
     }
 
     /// The last batch of the same `slot` must be finished.
-    private func submit(_ photoPairs: ArraySlice<(Int, Int)>, slot: Int) throws -> Batch
+    private func submit(_ photoPairs: ArraySlice<(Int, Int)>, limit: Int, slot: Int) throws -> Batch
     {
         try Interruption.check()
-        let pairs = locateRecords(of: photoPairs)
+        let pairs = locateRecords(of: photoPairs, limit: limit)
         let buffers = try FeatureMatchingBuffers(gpu: gpu, pairs: pairs, slot: slot)
         let commands = try gpu.makeCommands()
         let some = pairs.filter { !$0.isEmpty }
@@ -92,13 +98,13 @@ final class FeatureMatcher
     }
 
     /// Gives each pair its own place for records, one after another.
-    private func locateRecords(of photoPairs: ArraySlice<(Int, Int)>) -> [FeaturePair]
+    private func locateRecords(of photoPairs: ArraySlice<(Int, Int)>, limit: Int) -> [FeaturePair]
     {
         var recordCount = 0
         return photoPairs.map { first, second in
             let pair = FeaturePair(
-                firstPhoto: first, secondPhoto: second, firstCount: descriptors.counts[first],
-                secondCount: descriptors.counts[second], firstRecord: recordCount)
+                firstPhoto: first, secondPhoto: second, firstCount: min(descriptors.counts[first], limit),
+                secondCount: min(descriptors.counts[second], limit), firstRecord: recordCount)
             recordCount += pair.recordCount
             return pair
         }

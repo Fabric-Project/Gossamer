@@ -40,7 +40,7 @@ final class FeatureFinder
         slantedDescriptors = try pipeline("slantedDescriptors")
     }
 
-    /// At most `limit` features per photo. Large ones are the most reliable, but the largest of a photo may all sit in one
+    /// At most `limit` features per photo, the most useful first. Large ones are the most reliable, but the largest of a photo may all sit in one
     /// busy texture. So every part of the photo first gives its largest one, then its second largest, and so on.
     /// `contrast` is the least a feature must stand out, as a share of the brightest. `slanted` recognizes surfaces from other sides, but
     /// takes several times as long. `keeps` may leave some out by where they are in which image.
@@ -147,10 +147,6 @@ final class FeatureFinder
     {
         // The GPU finds them in any order, so break ties by position to always get the same result.
         let sorted = all.sorted { ($0.size, $0.y, $0.x) > ($1.size, $1.y, $1.x) }
-        guard sorted.count > limit else
-        {
-            return sorted
-        }
         let side = Float(longestSide) / Float(parts)
         var counts = [Int](repeating: 0, count: parts * parts)
         let turns = sorted.indices.map { k -> (turn: Int, k: Int) in

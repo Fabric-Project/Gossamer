@@ -42,6 +42,31 @@ import Testing
         #expect(together.map(\.count).reduce(0, +) > 1000)
     }
 
+    /// Seven photos that show the same things hold each other. The last two only share their later features, with each other.
+    @Test func comparesAllFeaturesOnlyWherePhotosAreWeaklyHeld() throws
+    {
+        var generator = SeededGenerator(state: 14)
+        let held = features(count: 600, using: &generator)
+        let shared = features(count: 300, using: &generator)
+        let lonely = (0..<2).map { _ in
+            let own = features(count: 300, using: &generator)
+            return Features(positions: own.positions + shared.positions, descriptors: own.descriptors + shared.descriptors)
+        }
+        let photos = Array(repeating: held, count: 7) + lonely
+        let pairs = photos.indices.flatMap { first in (first + 1..<photos.count).map { (first, $0) } }
+        let matcher = try FeatureMatcher(gpu: GPU(device: MTLCreateSystemDefaultDevice()!), features: photos)
+
+        let all = try matcher.match(pairs)
+        let some = try matcher.matchSparingly(pairs)
+
+        for (pair, matches) in zip(pairs, zip(all, some))
+        {
+            let isHeld = pair.1 < 7
+            #expect(matches.0.count == (isHeld ? 600 : pair.0 == 7 ? 300 : matches.0.count))
+            #expect(matches.1.map(\.a) == matches.0.map(\.a).filter { !isHeld || $0 < 300 }, "\(pair)")
+        }
+    }
+
     /// Counts that don't fill the blocks the GPU works in, against comparing all with all
     @Test(arguments: [(1003, 530), (530, 1003), (37, 40), (9, 700), (64, 64), (1, 5)])
     func matchesWhatComparingEverythingFinds(counts: (Int, Int)) throws
